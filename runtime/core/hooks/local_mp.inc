@@ -3,9 +3,16 @@
 // +0x18 and takes the AI word instead when +0x1690 is set (0x08858830: setup +0x13C == 2, CPU)
 int psp_input_local(int k, uint32_t* b, uint8_t* x, uint8_t* y);
 
+// Set when two devices enter Battle Select through the local co-op lobby.
+static bool lmp_mission_coop = false;
+
 static int lmp_n() {
     uint32_t mode = psp_l32(0x08B48A28u);
     if (mode >= 11 && mode <= 13) return 1;
+    if (lmp_mission_coop && (mode == 3 || mode == 4) && psp_l32(0x08B48A20u + 0xC0) == 1) {
+        uint32_t mgr = psp_l32(0x08A7EA50u);
+        if (guest_ptr(mgr) && psp_l32(mgr + 0x10) != 7) return 1;
+    }
     uint32_t b; uint8_t x, y;
     return psp_input_local(0, &b, &x, &y);
 }
@@ -23,6 +30,11 @@ static int lmp_player(uint32_t team, uint32_t member) {
 static int lmp_cfg_on = 0, lmp_cfg_n = 0, lmp_cfg_slot[4], lmp_cfg_cnt[2];
 
 static void lmp_map_update(int n) {
+    if (lmp_mission_coop) {
+        // The mission owns both team sizes. P2 always owns A2, including after a wave change.
+        for (int k = 0; k < 4; k++) LMP_SLOT[k] = k;
+        return;
+    }
     int cnt[2] = {(int)psp_l32(0x08B48A20u + 0xC0), (int)psp_l32(0x08B48A20u + 0x1D0 + 0xC0)};
     if (cnt[0] < 1 || cnt[0] > 2 || cnt[1] < 1 || cnt[1] > 2) return;
     static const int pref[4] = {0, 2, 1, 3};

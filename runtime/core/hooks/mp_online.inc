@@ -1401,7 +1401,7 @@ static const char* dc_mode(uint32_t md, int li) {
     switch (md) {
         case 0: case 11: return li ? "Batalla libre" : "Free Battle";
         case 3: case 12: return li ? "Supervivencia" : "Survival";
-        case 4: return li ? "Batalla 100" : "Battle 100";
+        case 4: case 13: return li ? "Batalla 100" : "Battle 100";
         default: return li ? "Combate" : "Battle";
     }
 }

@@ -50,6 +50,7 @@ static uint32_t mpm_hnd[H_N], mpm_hld[H_N], mpm_root_inst = 0;
 static int mpm_mode = MP_OFF, mpm_act = MA_NONE, mpm_phase = PH_LOAD, mpm_sel = 0, mpm_next = MA_NONE;
 static bool mpm_from_lan = false;
 static int mpm_scr = 0, mpm_lcur = 0, mpm_lmsg = 0, mpm_lteam[4], mpm_ldev[4];
+static bool mpm_lcoop = false;
 static uint32_t mpm_lprev[4];
 static int mpm_lwait[4];
 static uint32_t mpm_box_ptr = 0;
@@ -351,6 +352,10 @@ static uint32_t mpm_local_text(int r, uint32_t lang) {
 static int mpm_lmsg_id = 1;
 
 static const char* mpm_local_hint(uint32_t lang) {
+    if (mpm_lcoop) {
+        if (mpm_ldev[1] < 0) return mpm_li(lang) ? "J2: pulsa un bot\u00F3n en otro mando o en el teclado." : "P2: press a button on a second device to join.";
+        return mpm_li(lang) ? "Cruz: elegir Supervivencia o Batalla 100." : "Cross: choose Survival or Battle 100.";
+    }
     static const char* T[2][3] = {
         {"Press a button on a controller or the keyboard to join.", "Each team needs at least one fighter.", "At least 2 players are needed."},
         {"Pulsa un bot\u00F3n de un mando o del teclado para unirte.", "Cada equipo necesita al menos un luchador.", "Se necesitan al menos 2 jugadores."}
@@ -379,9 +384,9 @@ static void mpm_font_lines(const Ctx& c, uint32_t font, uint32_t slot, const cha
     }
 }
 
-static void mpm_font_at(const Ctx& c, uint32_t font, uint32_t slot, uint32_t str) {
+static void mpm_font_at(const Ctx& c, uint32_t font, uint32_t slot, uint32_t str, uint32_t dy = 0) {
     if (!slot || !str) return;
-    mpm_call(c, 0x08832530u, font, psp_l32(slot + 0xE4), psp_l32(slot + 0xE8), str, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    mpm_call(c, 0x08832530u, font, psp_l32(slot + 0xE4), psp_l32(slot + 0xE8) + dy, str, 0xFFFFFFFFu, 0xFFFFFFFFu);
 }
 
 #include "core/hooks/avatars.inc"
@@ -394,7 +399,15 @@ static void mpm_draw_text(const Ctx& c) {
     if (!font) return;
     mpm_call(c, 0x08832448u, font);
     if (mpm_scr >= 2) mo_draw_text(c, font, lang);
-    else if (!mpm_scr) mpm_font_at(c, font, mpm_slot(c, mpm_hld[H_BOX], S_TEXT), mpm_text(mpm_sel, lang));
+    else if (!mpm_scr) {
+        uint32_t slot = mpm_slot(c, mpm_hld[H_BOX], S_TEXT);
+        mpm_font_at(c, font, slot, mpm_text(mpm_sel, lang));
+        if (mpm_sel == 0) {
+            const char* coop = mpm_li(lang) ? "Pulsa Cuadrado para jugar Selecci\u00F3n de batalla en cooperativo."
+                                          : "Press Square to play Battle Select in two-player co-op.";
+            mpm_font_at(c, font, slot, mpm_utf16(coop, 3), 15);
+        }
+    }
     else {
         for (int r = 0; r < 4; r++) mpm_font_at(c, font, mpm_slot(c, mpm_hld[L_ROW0 + r], S_DEVICE), mpm_local_text(r, lang));
         mpm_font_lines(c, font, mpm_slot(c, mpm_hld[L_BOX], S_TEXT), mpm_local_hint(lang));
@@ -447,14 +460,16 @@ static void mpm_input(const Ctx& c) {
     uint32_t e = psp_l32(0x08B4E990u + 0x14);
     int n = mpm_online_locked() ? 2 : 3;
     if (mpm_sel >= n) mpm_sel = 0;
+    bool coop = mpm_sel == 0 && (e & 0x8000);   // Switch / Details: Square, Xbox X, or F by default
     if (e & 0x10) { mpm_sel = (mpm_sel + n - 1) % n; mpm_sfx(c, 1, 0); }
     else if (e & 0x40) { mpm_sel = (mpm_sel + 1) % n; mpm_sfx(c, 1, 0); }
-    else if (e & 0x4000) {
+    else if (coop || (e & 0x4000)) {
         mpm_sfx(c, 1, 6);
         mpm_next = mpm_sel == 0 ? MA_TOLOCAL : mpm_sel == 1 ? MA_LAN : MA_TOONLINE;
         if (mpm_next == MA_TOLOCAL) {
             psp_local_join(1); psp_local_manual(1);
-            mpm_lteam[0] = 0; mpm_lteam[1] = 1; mpm_lteam[2] = mpm_lteam[3] = 2;
+            mpm_lcoop = coop;
+            mpm_lteam[0] = 0; mpm_lteam[1] = mpm_lcoop ? 0 : 1; mpm_lteam[2] = mpm_lteam[3] = 2;
             for (int r = 0; r < 4; r++) { mpm_ldev[r] = -1; mpm_lprev[r] = 0; }
             mpm_lcur = 0; mpm_lmsg = 0;
         }
@@ -493,7 +508,7 @@ static void mpm_local_claim(const Ctx& c) {
 static void mpm_local_join(const Ctx& c) {
     int d = psp_local_free_pressed();
     if (d < 0) return;
-    for (int r = 1; r < 4; r++) {
+    for (int r = 1; r < (mpm_lcoop ? 2 : 4); r++) {
         if (mpm_ldev[r] >= 0) continue;
         if (mpm_lteam[r] == 2) {
             int a = mpm_count(0, r), b = mpm_count(1, r);
@@ -530,6 +545,7 @@ static void mpm_local_commit() {
     psp_local_remap(map);
     for (int r = 0; r < 4; r++) mpm_lslot[r] = slot[r];
     lmp_cfg_cnt[0] = cnt[0]; lmp_cfg_cnt[1] = cnt[1]; lmp_cfg_n = n; lmp_cfg_on = 1;
+    lmp_mission_coop = mpm_lcoop;
     printf("menu: local confirmado, %d contra %d (equipo de J1 primero), %d humanos\n", cnt[0], cnt[1], n);
     for (int r = 0; r < 4; r++)
         printf("menu: local, fila %d equipo %c %s, luchador %d, jugador %d\n", r + 1, "ABV"[mpm_lteam[r]], mpm_lteam[r] == 2 ? "vacia" : r == 0 || mpm_ldev[r] >= 0 ? "humano" : "CPU", slot[r], map[r] + 1);
@@ -540,15 +556,15 @@ static void mpm_local_input(const Ctx& c) {
     mpm_local_claim(c);
     mpm_local_join(c);
     uint32_t e = psp_l32(0x08B4E990u + 0x14);
-    if (e & 0x10) { mpm_lcur = (mpm_lcur + 3) % 4; mpm_sfx(c, 1, 0); }
-    else if (e & 0x40) { mpm_lcur = (mpm_lcur + 1) % 4; mpm_sfx(c, 1, 0); }
-    else if (e & 0xA0) {
+    if (!mpm_lcoop && (e & 0x10)) { mpm_lcur = (mpm_lcur + 3) % 4; mpm_sfx(c, 1, 0); }
+    else if (!mpm_lcoop && (e & 0x40)) { mpm_lcur = (mpm_lcur + 1) % 4; mpm_sfx(c, 1, 0); }
+    else if (!mpm_lcoop && (e & 0xA0)) {
         if (mpm_lcur != 0 && mpm_ldev[mpm_lcur] >= 0) mpm_sfx(c, 1, 3);
         else mpm_cycle(c, mpm_lcur, e & 0x20 ? 1 : -1);
     } else if (e & 0x4000) {
         int humans = 1;
         for (int r = 1; r < 4; r++) humans += mpm_ldev[r] >= 0 && mpm_lteam[r] != 2;
-        if (mpm_count(0, -1) < 1 || mpm_count(1, -1) < 1) { mpm_sfx(c, 1, 3); mpm_lmsg = 180; mpm_lmsg_id = 1; }
+        if (!mpm_lcoop && (mpm_count(0, -1) < 1 || mpm_count(1, -1) < 1)) { mpm_sfx(c, 1, 3); mpm_lmsg = 180; mpm_lmsg_id = 1; }
         else if (humans < 2) { mpm_sfx(c, 1, 3); mpm_lmsg = 180; mpm_lmsg_id = 2; }
         else { mpm_sfx(c, 1, 6); mpm_local_commit(); mpm_next = MA_LOCAL; }
     } else if (e & 0x2000) { mpm_sfx(c, 2, 0); psp_local_join(0); mpm_next = MA_TOSUB; }
@@ -559,7 +575,7 @@ static void mpm_local_input(const Ctx& c) {
         uint32_t ed = mpm_lwait[r] > 0 ? 0 : w & ~mpm_lprev[r];
         if (mpm_lwait[r] > 0) mpm_lwait[r] = w ? 8 : mpm_lwait[r] - 1;
         mpm_lprev[r] = w;
-        if (ed & 0xA0) mpm_cycle(c, r, ed & 0x20 ? 1 : -1);
+        if (!mpm_lcoop && (ed & 0xA0)) mpm_cycle(c, r, ed & 0x20 ? 1 : -1);
         else if (ed & 0x2000) {
             psp_local_release(r); mpm_ldev[r] = -1; mpm_sfx(c, 2, 0);
             printf("menu: local, la fila %d queda libre (CPU)\n", r + 1);
@@ -695,7 +711,7 @@ static void mpm_pg_enter(Ctx& c) {
     psp_s32(page + 8, 0); psp_s32(page + 0x10, 0);
     mpm_after_surv = 0;
     mpm_act = MA_NONE; mpm_next = MA_NONE; mpm_phase = PH_LOAD; mpm_sel = 0; mpm_scr = 0;
-    if (mpm_back_local) { mpm_back_local = 0; mpm_scr = 1; lmp_cfg_on = 0; mpm_local_restore(); }
+    if (mpm_back_local) { mpm_back_local = 0; mpm_scr = 1; lmp_cfg_on = 0; lmp_mission_coop = false; mpm_local_restore(); }
     if (mpm_back_online) { mpm_back_online = 0; mpm_scr = 2; mo_enter(c, true); }
     else if (mo_room_resume(c)) mpm_scr = 4;
     if (ac_entry) mpm_scr = ac_entry == AE_SETTINGS ? 6 : 5;
@@ -836,6 +852,7 @@ static bool mpm_skip_teams() {
 
 // scene after Local (TTT_LOCAL_SCENE): 3 like the main menu's Batalla, whose overlay (24_18) then requests 2
 static uint32_t mpm_local_scene() {
+    if (lmp_mission_coop) return 2;  // main menu request for Battle Select (scene 7)
     const char* e = getenv("TTT_LOCAL_SCENE");
     return e && *e ? (uint32_t)atoi(e) : 3u;
 }
@@ -1223,6 +1240,8 @@ void mpm_frame(const Ctx& c) {
             return;
         }
     } else back = 0;
+    if (lmp_mission_coop && !mpm_back_local && bk >= 0 && BANKS[bk].indice == 31)
+        mpm_back_local = 1;   // Battle Select entered. Restore the lobby on its next main-menu visit.
     if (!mpm_battle && mpm_back_local != 1) { frames = 0; return; }
     int b = psp_bank_current();
     if (b < 0 || BANKS[b].indice != 16) { frames = 0; return; }
@@ -1246,7 +1265,7 @@ void mpm_pak(uint32_t dir, Ctx& c) {
         uint32_t cap = psp_l32(c.r[5] + 0x18), need = mpm_call(c, 0x08831CACu, (uint32_t)(int32_t)(int16_t)c.r[6]);
         if (need > cap) { printf("aviso: el pak %d mide %u bytes y su buffer %u: carga con riesgo\n", (int)(int16_t)c.r[6], need, cap); fflush(stdout); }
     }
-    if (!on || !lmp_cfg_on) return;
+    if (!on || !lmp_cfg_on || lmp_mission_coop) return;
     int r = dir == 0x0882FFA4u ? 6 : 5;
     int16_t idx = (int16_t)c.r[r];
     if (idx < 24 || idx > 29) return;
@@ -1261,8 +1280,12 @@ static bool mpm_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         uint32_t s = c.r[5];
         if (s == 1 && (ac_opt == 2 || ac_back_opt)) psp_gpu_blackout(true);
         if (s == 0 || s == 2) mpm_fb_off = 1;
-        if (s == 1 && lmp_cfg_on && !mpm_battle) { mpm_back_local = 1; printf("menu: local, atras desde la seleccion de personajes: vuelve a la seleccion local\n"); }
-        else if ((s == 1 && !mpm_battle) || (s == 4 && !mpm_back_local)) { psp_local_join(0); lmp_cfg_on = 0; mpm_back_local = 0; }
+        // Battle Select also uses requests 1 and 4 between pages. Restore its lobby only
+        // after actually returning to the main menu (mpm_frame).
+        if (!lmp_mission_coop) {
+            if (s == 1 && lmp_cfg_on && !mpm_battle) { mpm_back_local = 1; printf("menu: local, atras desde la seleccion de personajes: vuelve a la seleccion local\n"); }
+            else if ((s == 1 && !mpm_battle) || (s == 4 && !mpm_back_local)) { psp_local_join(0); lmp_cfg_on = 0; mpm_back_local = 0; }
+        }
         static int n = 0;
         if (n++ < 40) printf("menu: escena -> %u (desde 0x%08X), actual %u, pagina inicial %u\n", s, c.r[31] - 8, psp_l32(c.r[4] + 0x10), psp_l32(c.r[4] + 0x14));
         orig(c);

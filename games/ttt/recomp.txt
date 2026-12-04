@@ -103,6 +103,8 @@
 0x08A03C0C 0x08A03C9C 0x08A07170 0x08858764  # map select: constructor, destructor (tail arrays), availability; battle map index (tournament)
 0x0880BBF4                        # frame end after the scene draw: Character Reference 3D viewer (objects, stage and scene modules without a battle)
 0x089F9F34                        # select grid page draw (item 43: next player cursor frame)
+0x08A0E210 0x089F8800 0x089FB6B0   # mission team names, character header and player badges
+0x08A02A3C                        # lobby draw: show the local co-op partner's profile name
 0x089FF8C8                        # select form selector draw: thumbnails and cursor at the AGS 35 slot scale (3D layout)
 0x089D1B94                        # AGS instance draw: the character select's big render shown (item 33)
 0x0885332C 0x08853290             # battle voice subtitle: start/stop handler, centred draw (item 48, BT3 bars)

@@ -60,6 +60,11 @@ Running the setup again on the same folder also updates the port and keeps your 
 
 You can remap game controls from the settings menu.
 
+### Playing Survival and Battle 100 in co-op
+
+- **On one PC**, highlight **Local** in Multiplayer and press **Square** (PlayStation), **X** (Xbox), or **F** (default keyboard binding). Have the second player press a button on a different device, then confirm with player 1. In Battle Select, choose **Survival** or **Battle 100** and field a partner. The second player appears under the local profile name with `(2)` appended and controls that partner in split screen.
+- **On two PCs**, create a **Battle Select** room in Multiplayer using LAN or Online. Once the second player joins, start the room and choose **Survival** or **Battle 100** in the game's mode selector. Both players fight on the same team. Online uses a casual room for this choice.
+
 ## Building from source (developers)
 
 The setup is a front end for `tools/build_from_iso.py`. To build by hand you need:
