@@ -14,10 +14,7 @@ static int rumble_local_slot(const Ctx& c) {
 }
 
 int psp_input_local(int k, uint32_t* b, uint8_t* x, uint8_t* y);
-static int rumble_humans() {
-    uint32_t mode = psp_l32(0x08B48A28u), b; uint8_t x, y;
-    return mode >= 11 && mode <= 13 ? 1 : psp_input_local(0, &b, &x, &y);
-}
+static int lmp_n();
 // local multiplayer: fighter slot of each player, set per battle by local_mp.inc (team sizes)
 static int LMP_SLOT[4] = {0, 2, 1, 3};
 // BT3 rumble: TTT keeps BT3's per-fighter block at +0x1A10 (+4 power, +8 frames, +0xC small motor frames) and every request
@@ -31,7 +28,7 @@ static VibShadow vib_sh[4];
 static int vib_humans() {
     static uint32_t vb = ~0u; static int n = 1;
     uint32_t v = psp_l32(0x08A78E14u);
-    if (v != vb) { vb = v; n = rumble_humans(); }
+    if (v != vb) { vb = v; n = lmp_n(); }
     return n;
 }
 static void vib_update(Ctx& c, void (*orig)(Ctx&), bool half) {
@@ -182,7 +179,7 @@ static void events_fx(const Ctx& c, uint32_t target) {
         {   // only the local players' own dashes and flights blur the screen (TTT_FX_SPEEDALL=1: every fighter, old)
             static int all = -1;
             if (all < 0) { const char* ev = getenv("TTT_FX_SPEEDALL"); all = ev && *ev == '1'; }
-            int nh = rumble_humans(); bool own = false;
+            int nh = lmp_n(); bool own = false;
             if (nh >= 2) { for (int k = 0; k < nh && k < 4; k++) if (LMP_SLOT[k] == slot) own = true; }
             else own = rumble_local_slot(c) == slot;
             static int ologs = 0;

@@ -204,6 +204,10 @@ static int sm_rand(int n) { sm_rng ^= sm_rng << 13; sm_rng ^= sm_rng >> 17; sm_r
 static bool sm_scene(uint32_t n) { uint32_t m = psp_l32(0x08A7EA50u); return sm_gp(m) && psp_l32(m + 0x10) == n; }   // 6 Free Battle (one player, local), 7 Survival / Battle 100; net selects are scene 8
 static bool sm_surv_vt(uint32_t vt) { return vt == 0x08AA7B40u || vt == 0x08AA7140u; }   // overlay 32_20: Survival, Battle 100 (EBOOT_TTT 156.4)
 static bool sm_surv(uint32_t w) { return sm_gp(w) && sm_surv_vt(psp_l32(w + 0x40)); }
+static bool sm_local_mission(uint32_t w) {
+    return lmp_mission_coop && sm_scene(7) && sm_surv(w);
+}
+
 static bool sm_vt_ok(uint32_t w) { uint32_t vt = psp_l32(w + 0x40); return vt == 0x08A905F8u || (vt == 0x08A83C50u && (lmp_cfg_on || sm_scene(6) || bm_style_on())) || (sm_surv_vt(vt) && sm_scene(7)); }
 static uint32_t sm_rec(int row) { return sm_dat(sm.w) + 0x1B4 + 0x18 * (uint32_t)row; }
 static int sm_cells() { return (int)ro_get().cells.size(); }
@@ -671,7 +675,7 @@ static bool sm_begin(uint32_t w, uint32_t o) {
     for (int t = 0; t < 2; t++) for (int i = 0; i < cnt[t]; i++) {
         SmSide& d = sm.s[n];
         bool net = sn.on && sn.w == w;
-        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : sm_surv(w) ? (r == 0 ? 0 : -1) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
+        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
         if (d.row != r || !sm.ret) d = SmSide();
         d.row = r; d.team = t; d.human = pl >= 0; d.pad = pl >= 0 ? pl : 0;
         if (net) {   // a COM row: the human of its team chooses for it, else the host (as J1 in local)
@@ -1493,7 +1497,18 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (!sm.on && mp_cursor(c)) { if (sm_probe_on()) sm_probe(o); return; }
-    orig(c);
+    // The original mission picker shares P1's cursor. Route its character pages to
+    // P2 while it edits A2, keeping the cursor and roster indices owned by the game.
+    bool partner = sm_local_mission(w) && st >= 1 && st <= 4 &&
+                   psp_l32(o + 0x88) == 1 && psp_l32(o + 0x80) == 0;
+    if (partner) {
+        uint8_t saved[0x58];
+        uint8_t* pad = psp_p(0x08B4E990u);
+        memcpy(saved, pad, sizeof(saved));
+        memcpy(pad, pad + sizeof(saved), sizeof(saved));
+        orig(c);
+        memcpy(pad, saved, sizeof(saved));
+    } else orig(c);
     if (sm_probe_on()) sm_probe(o);
     if (sm_gp(w) && !sm.on && o == sm_cu(w, 0)) {
         int rows[2][2], cnt[2];
@@ -3091,6 +3106,45 @@ static bool sm_draw(const Ctx& c) {
     }
     bh_end();
     return true;
+}
+
+static void sm_draw_mission_players(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t w = psp_l32(c.r[4] + 0xC);
+    if (!sm_local_mission(w) || !psp_l32(sm_row(w, 1) + 0x44)) {
+        orig(c);
+        return;
+    }
+
+    uint32_t row = sm_row(w, 1), type = psp_l32(row + 0x4C);
+    uint16_t saved[32], name[32] = {};
+    memcpy(saved, psp_p(row), sizeof(saved));
+    uint32_t profile = sm_row(w, 0);
+    if (!psp_l16(profile)) {
+        uint32_t data = psp_l32(0x08A7F708u);
+        profile = sm_gp(data) ? data + 0x40 : 0;
+    }
+    size_t n = 0;
+    for (size_t max = profile == sm_row(w, 0) ? 27 : 10; profile && n < max; n++) {
+        uint16_t ch = psp_l16(profile + 2 * n);
+        if (!ch) break;
+        name[n] = ch;
+    }
+    if (n && name[n - 1] >= 0xD800 && name[n - 1] <= 0xDBFF) --n;
+    if (!n) {
+        constexpr char16_t fallback[] = u"Player";
+        memcpy(name, fallback, sizeof(fallback));
+        n = sizeof(fallback) / sizeof(*fallback) - 1;
+    }
+    constexpr char16_t suffix[] = u" (2)";
+    memcpy(name + n, suffix, sizeof(suffix));
+
+    // Let the original pages draw the local partner as a human. The mission
+    // still receives its original row when it handles input and builds battles.
+    memcpy(psp_p(row), name, sizeof(name));
+    psp_s32(row + 0x4C, 0);
+    orig(c);
+    psp_s32(row + 0x4C, type);
+    memcpy(psp_p(row), saved, sizeof(saved));
 }
 // the stage page's draw (0x08A05634, page W+0x9C) becomes the map phase while the BT3 style owns the menu
 static bool mp_stage_draw(const Ctx& c) {

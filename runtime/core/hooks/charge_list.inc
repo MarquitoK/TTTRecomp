@@ -339,8 +339,7 @@ static void cl_init(const Ctx& c, uint32_t m) {
     const char* e = getenv("TTT_CHARGE_LIST");
     cl_list_on = patch_charge_list.val && !(e && *e && !atoi(e));
     if (!cl_list_on && !input_wheel_on()) return;
-    uint32_t pb, md = psp_l32(0x08B48A28u); uint8_t px, py;
-    cl_split = patch_split_screen.val && !(md >= 11 && md <= 13) && psp_input_local(0, &pb, &px, &py) >= 2;
+    cl_split = patch_split_screen.val && lmp_n() >= 2;
     if (cl_split) {
         static int h = 0;
         if (h++ < 5) printf("charge: lista y rueda de transformacion ocultas en pantalla dividida\n");

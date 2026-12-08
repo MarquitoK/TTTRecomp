@@ -56,9 +56,7 @@ int psp_net_live() { return psp_l32(0x08A78A28u) != 0 || net_online_on() ? 1 : 0
 int psp_input_local(int k, uint32_t* b, uint8_t* x, uint8_t* y);
 static int hud_split_layout() {
     if (!patch_split_screen.val || hud_wlan()) return 0;
-    uint32_t md = psp_l32(0x08B48A28u), b; uint8_t x, y;
-    if (md >= 11 && md <= 13) return 0;
-    int n = psp_input_local(0, &b, &x, &y);
+    int n = lmp_n();
     return n < 2 ? 0 : n == 2 ? 2 : 4;
 }
 static bool hud_bt3_want() {
