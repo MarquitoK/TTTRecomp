@@ -595,6 +595,7 @@ static void sm_pd_publish(Ctx& c) {   // the bench for pd_battle.inc; the game's
             int f = rd ? m.rf : m.form;
             int sys = s3d_sys_of_menu(cl.ids[f < cl.n ? f : 0]), col = rd ? 0 : m.col;
             pd_sel_mi[t][i] = cl.ids[f < cl.n ? f : 0];
+            pd_sel_dmg[t][i] = rd ? 0 : m.dmg;
             if (i) { pd_sel_ch[t][i - 1] = (uint32_t)(sys < 0 ? 0 : sys); pd_sel_co[t][i - 1] = (uint32_t)col; }
             else pd_sel_m0[t] = sys;
             if (o < (int)sizeof b - 24) o += snprintf(b + o, sizeof b - o, "%s%d/%d", i ? ", " : t ? " ; " : " ", sys, col);
