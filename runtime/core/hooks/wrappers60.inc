@@ -815,6 +815,12 @@ static bool ld_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         if ((int32_t)f < 0) return true;
         memcpy(psp_p(s), psp_p(e), 16);
         psp_s32(s + 8, nc_put((int32_t)f, psp_l32(s + 8)));
+        if (sn_okp) {   // the confirm mask is in menu bits (0x089C7008): back to the raw PSP button the entry carries
+            static const uint32_t MB[5][2] = {{0x100, 0x2000}, {0x200, 0x4000}, {0x400, 0x1000}, {0x800, 0x8000}, {0x1000, 0x8}};
+            uint32_t m = psp_l32(0x08A793D4u), r = 0;
+            for (const auto& b : MB) if (m & b[0]) r |= b[1];
+            sn_okp = 0; psp_s32(s + 8, psp_l32(s + 8) | r);
+        }
         ld_tag[k][f & (LD_RING - 1)] = LD_LOCAL;
         ld_me = (int32_t)k;
         if ((int32_t)f > ld_own) ld_own = (int32_t)f;

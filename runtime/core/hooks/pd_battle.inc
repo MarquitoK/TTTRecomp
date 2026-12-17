@@ -29,6 +29,7 @@ static void fz_split(int t, PdTeam& T);
 // network PD (online room mode 2 or ranked 5vs5): the select sends the benches (command 8) and the battle requests travel as
 // command 7 inside the lockstep input, applied on every machine at the same frame
 static bool pd_nroom = false, pd_kept = false;
+static int pd_cpu_wait[2] = {-1, -1};
 static int pd_nsw[2], pd_npk[2], pd_nslot[2];
 static void nc_send(int type, const uint8_t* d);
 bool net_online_on();
@@ -138,6 +139,7 @@ static void pd_reserve(int t, uint32_t f, int k) {
 static void pd_reset() {
     for (int t = 0; t < 2; t++) { pd_init[t] = false; pd_t[t].n = 0; pd_t[t].pend = -1; pd_nsw[t] = pd_npk[t] = pd_nslot[t] = 0; }
     pd_kept = false;
+    pd_cpu_wait[0] = pd_cpu_wait[1] = -1;
     pd_live = false;
 }
 static int pd_alive(const PdTeam& T) { int n = 0; for (int i = 0; i < T.n; i++) n += !T.m[i].dead; return n; }
@@ -387,6 +389,55 @@ static void pd_kept_tick() {   // the game's own flag of a left sync goes once t
     pd_kept = false;
     printf("pd: red: carga del cambio terminada dentro del lockstep, vblank %u\n", psp_l32(0x08A78E14u));
 }
+// CPU switch, BT3 1:1 (decomp btl_ai_act.c BtlAiSense_CheckBit58, btl_ai_cond.c BtlAiCond_TenPercent, btl_ai_seq.c
+// BtlAiPick_SwitchMember): TTT keeps the same rule (040.dat list 7 rule 30: group 58, condition 55 = TenPercent 0x0886BE5C);
+// lost health x 70 + missing ki x 30 against the AI type's level-scaled limit (profile bytes 0x2ED / 0x5F9 read by 0x088774AC),
+// then 10 % with a 90-frame wait; the member is scored health% x 0.7 + ki% x 0.3, best first 60/40, 50/35/15, 40/30/30
+static uint32_t pd_cpu_rng = 0x9E3779B9u;
+static int pd_cpu_roll(int n) { pd_cpu_rng ^= pd_cpu_rng << 13; pd_cpu_rng ^= pd_cpu_rng >> 17; pd_cpu_rng ^= pd_cpu_rng << 5; return (int)(pd_cpu_rng % (uint32_t)n); }
+static int pd_cpu_limit(uint32_t f) {
+    uint32_t blk = psp_l32(0x08A7B878u), side = psp_l32(f + 0x2C);
+    if (!guest_ptr(blk) || side > 3) return 1000;
+    uint32_t w = blk + side * 0x5B0u + 0xD0u, pt = psp_l32(0x08A7BB78u), tb = guest_ptr(pt) ? psp_l32(pt) : 0;
+    if (!guest_ptr(tb) || !psp_l32(w + 0x20)) return 1000;
+    uint32_t prof = psp_l32(tb + 4u * psp_l32(w + 4) + 0xC8u);
+    if (!guest_ptr(prof)) return 1000;
+    int lv = std::max(0, (int)psp_l32(w + 0x10)), lo = psp_l8(prof + 0x2ED), hi = psp_l8(prof + 0x5F9);
+    return lo + (int)((float)(hi - lo) / 29.0f * (float)lv + 0.01f);
+}
+static void pd_cpu_tick(int t, uint32_t f) {
+    PdTeam& T = pd_t[t];
+    if (pd_net_on() || !psp_l8(f + 0x1690) || T.sw_to >= 0 || T.pend >= 0 || pd_req.load() == t + 1) return;
+    if (psp_l8(f + 0xDDB) || psp_l8(f + 0xF7D) || !pd_can_switch(t, f)) return;
+    if (--pd_cpu_wait[t] > 0) return;
+    pd_cpu_wait[t] = -1;
+    int hp = (int)psp_l32(f + 0x1A34), mx = std::max(1, (int)psp_l32(f + 0x1A38)), ki = (int)psp_l32(f + 0x1A40), lim = pd_cpu_limit(f);
+    int score = (int)((1.0f - (float)hp / (float)mx) * 70.0f) + (int)((1.0f - (float)ki / 100000.0f) * 30.0f);
+    static int lim_log = 0;
+    if (lim_log++ < 2) { char s0[96]; snprintf(s0, sizeof s0, "pd: equipo %d CPU, limite de cambio %d (puntos ahora %d)\n", t, lim, score); pd_log_cap(s0); }
+    if (score < lim) return;
+    int roll = pd_cpu_roll(100);
+    pd_cpu_wait[t] = battle60() ? 180 : 90;
+    if (roll >= 10) return;
+    int sc[5], mb[5], n = 0;
+    for (int i = 0; i < T.n; i++) {
+        const PdMem& M = T.m[i];
+        if (i == T.act || M.dead || M.gone || (int)M.g[0] <= 0) continue;
+        int hpp = (int)((int64_t)M.g[0] * 100 / std::max(1, (int)M.g[1])), kip = (int)((int64_t)M.g[3] * 100 / std::max(1, (int)M.g[4]));
+        sc[n] = (int)(hpp * 0.7f) + (int)(kip * 0.3f); mb[n] = i; n++;
+    }
+    if (!n) return;
+    for (int i = 0; i < n - 1; i++) for (int j = n - 1; j > i; j--) if (sc[j] > sc[j - 1]) { std::swap(sc[j], sc[j - 1]); std::swap(mb[j], mb[j - 1]); }
+    int r = pd_cpu_roll(100), sel = mb[0];
+    if (n == 2) sel = r < 60 ? mb[0] : mb[1];
+    else if (n == 3) sel = r < 50 ? mb[0] : r < 85 ? mb[1] : mb[2];
+    else if (n == 4) sel = r < 40 ? mb[0] : r < 70 ? mb[1] : mb[2];
+    T.tgt = sel;
+    pd_req.store(t + 1);
+    char s[160];
+    snprintf(s, sizeof s, "pd: equipo %d CPU cambia al miembro %d (puntos %d de %d, %d candidatos)\n", t, sel, score, lim, n);
+    pd_log_cap(s);
+}
 // action update 0x0894DA3C, after the game's: one call per fighter and tick
 static void pd_tick(uint32_t f) {
     uint32_t pm = psp_l32(0x08A7D880u), ph = guest_ptr(pm) ? psp_l32(pm) : 0xFFFFFFFFu;   // battle phase manager: new battle, or intro again
@@ -460,6 +511,7 @@ static void pd_tick(uint32_t f) {
         if (T.gauge >= 100000) { T.gauge = 100000; snprintf(s, sizeof(s), "pd: equipo %d barra de cambio llena\n", t); pd_log_cap(s); }
     }
     if (T.fzk >= 0 && T.fzm >= 0 && T.fzm != T.act && T.sw_to != T.fzm && T.pend != T.fzm && T.fzt > 0 && (T.fzt -= 30.0f / tm) <= 0) fz_split(t, T);
+    pd_cpu_tick(t, f);
     pd_pick_tick(t);
     pd_slot_tick(t, f);
     pd_switch_tick(t, f);
