@@ -26,7 +26,17 @@ struct PdTeam;
 int psp_menu_of_chara(int c);
 static void fz_resume(PdTeam& T, uint32_t f);
 static void fz_split(int t, PdTeam& T);
-static bool pd_mode_ok() { uint32_t md = psp_l32(0x08B48A28u); return md != 3 && md != 12 && (md < 11 || md > 13); }
+// network PD (online room mode 2 or ranked 5vs5): the select sends the benches (command 8) and the battle requests travel as
+// command 7 inside the lockstep input, applied on every machine at the same frame
+static bool pd_nroom = false, pd_kept = false;
+static int pd_nsw[2], pd_npk[2], pd_nslot[2];
+static void nc_send(int type, const uint8_t* d);
+bool net_online_on();
+int net_online_room_mode();
+bool psp_net_lan_pd();
+static bool pd_room_is_pd() { return net_online_on() ? net_online_room_mode() == 2 : psp_net_lan_pd(); }
+static bool pd_mode_ok() { uint32_t md = psp_l32(0x08B48A28u); return md != 3 && md != 12 && (md < 11 || md > 13 || (md == 11 && pd_nroom)); }
+static bool pd_net_on() { return pd_nroom && psp_l32(0x08B48A28u) == 11; }
 static int pd_sel_n[2] = {0, 0}, pd_sel_m0[2] = {-1, -1}, pd_sel_mi[2][5] = {{-1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1}};   // mi: select menu number of each member (HUD faces)
 static uint32_t pd_sel_ch[2][4], pd_sel_co[2][4];
 static int pd_bench_cfg(int t, uint32_t* ch, uint32_t* co) {
@@ -126,11 +136,19 @@ static void pd_reserve(int t, uint32_t f, int k) {
     for (int i = 0; i < 21; i++) psp_s32(r + 0x5C + 4 * i, M.g[i]);
 }
 static void pd_reset() {
-    for (int t = 0; t < 2; t++) { pd_init[t] = false; pd_t[t].n = 0; pd_t[t].pend = -1; }
+    for (int t = 0; t < 2; t++) { pd_init[t] = false; pd_t[t].n = 0; pd_t[t].pend = -1; pd_nsw[t] = pd_npk[t] = pd_nslot[t] = 0; }
+    pd_kept = false;
     pd_live = false;
 }
 static int pd_alive(const PdTeam& T) { int n = 0; for (int i = 0; i < T.n; i++) n += !T.m[i].dead; return n; }
 // BT3 BtlAct_CanSwitch: two living members and a full gauge; the port also waits for an idle change queue and a free fighter
+static bool pd_take_sw(int t) {
+    if (pd_net_on()) { bool v = pd_nsw[t] != 0; pd_nsw[t] = 0; return v; }
+    if (pd_req.load() != t + 1) return false;
+    pd_req.store(0);
+    return true;
+}
+static void pd_ask_sw(int t) { if (pd_net_on()) pd_nsw[t] = 1; else pd_req.store(t + 1); }
 static bool pd_can_switch(int t, uint32_t f) {
     const PdTeam& T = pd_t[t];
     if (!pd_live || !pd_init[t] || T.n < 2 || T.pend >= 0 || T.sw_to >= 0 || T.gauge < 100000 || pd_alive(T) < 2) return false;
@@ -145,8 +163,7 @@ static void pd_switch_tick(int t, uint32_t f) {
     uint32_t act = psp_l32(f + 0x984), tm = battle60() ? 60u : 30u;
     char s[200];
     if (T.sw_to < 0) {
-        if (pd_req.load() != t + 1) return;
-        pd_req.store(0);
+        if (!pd_take_sw(t)) return;
         if (!pd_can_switch(t, f) || psp_l32(f) > 3) { snprintf(s, sizeof(s), "pd: equipo %d cambio rechazado (barra %d, accion 0x%X)\n", t, T.gauge, act); pd_log_cap(s); return; }
         int to = pd_target(T);
         if (to < 0) return;
@@ -296,22 +313,22 @@ static int pd_bench(const PdTeam& T, int j) {   // j-th bench member in team ord
     return -1;
 }
 static void pd_slot_tick(int t, uint32_t f) {
-    int v = pd_slot.load();
-    if (!v || v / 8 != t + 1) return;
-    pd_slot.store(0);
+    int j;
+    if (pd_net_on()) { if (!pd_nslot[t]) return; j = pd_nslot[t] - 1; pd_nslot[t] = 0; }
+    else { int v = pd_slot.load(); if (!v || v / 8 != t + 1) return; pd_slot.store(0); j = v & 7; }
     PdTeam& T = pd_t[t];
-    int j = v & 7, k = pd_bench(T, j);
+    int k = pd_bench(T, j);
     bool ok = k >= 0 && !T.m[k].dead && pd_can_switch(t, f);
     static int logs = 0;
     if (logs++ < 30) printf("pd: equipo %d panel elige la casilla %d (miembro %d)%s\n", t, j, k, ok ? "" : ", no disponible");
     if (!ok) return;
-    T.tgt = k; pd_req.store(t + 1);
+    T.tgt = k; pd_ask_sw(t);
     pd_szon[t] = j; pd_szon_n[t]++;
 }
 static void pd_pick_tick(int t) {
-    int v = pd_pk.load();
-    if (!v || v / 4 != t + 1) return;
-    pd_pk.store(0);
+    int v;
+    if (pd_net_on()) { v = pd_npk[t]; pd_npk[t] = 0; if (!v) return; }
+    else { v = pd_pk.load(); if (!v || v / 4 != t + 1) return; pd_pk.store(0); }
     PdTeam& T = pd_t[t];
     if (pd_alive(T) < 3) return;
     int was = pd_target(T);
@@ -319,6 +336,56 @@ static void pd_pick_tick(int t) {
     T.flip = v & 1 ? 1 : -1; T.flip_n++;
     static int logs = 0;
     if (logs++ < 30) printf("pd: equipo %d candidato %d -> %d (%s)\n", t, was, T.tgt, v & 1 ? "siguiente" : "anterior");
+}
+// net: the local requests of the input thread leave as command 7 (team, 1 switch, 2 next, 3 previous, 4..7 panel slot)
+static void pd_net_out() {
+    int v, t = -1, code = 0;
+    if ((v = pd_req.exchange(0))) { t = v - 1; code = 1; }
+    else if ((v = pd_pk.exchange(0))) { t = v / 4 - 1; code = v & 1 ? 2 : 3; }
+    else if ((v = pd_slot.exchange(0))) { t = v / 8 - 1; code = 4 + (v & 3); }
+    if (t < 0 || t > 1) return;
+    uint8_t d[2] = {(uint8_t)t, (uint8_t)code};
+    nc_send(7, d);
+    static int logs = 0;
+    if (logs++ < 40) printf("pd: red: pedido %d del equipo %d enviado\n", code, t);
+}
+// command 7 (request) and 8 (bench member: team, index, count, system id x3, colour, menu id x3), from nc_apply on every machine
+static void pd_net_cmd(int k, int type, const uint8_t* d, uint32_t f) {
+    int t = d[0] & 1;
+    static int logs = 0;
+    if (type == 7) {
+        int code = d[1];
+        if (code == 1) pd_nsw[t] = 1; else if (code == 2 || code == 3) pd_npk[t] = code == 2 ? 1 : 2; else if (code >= 4 && code <= 7) pd_nslot[t] = code - 3;
+        if (logs++ < 60) printf("pd: red: pedido %d del equipo %d (jugador %d) aplicado en el cuadro %u\n", code, t, k + 1, f);
+        return;
+    }
+    int i = d[1], n = d[2], sys = d[3] << 8 | d[4] << 4 | d[5], col = d[6], mi = d[7] << 8 | d[8] << 4 | d[9];
+    if (i > 4 || n < 1 || n > 5) return;
+    pd_sel_n[t] = n - 1;
+    pd_sel_mi[t][i] = mi;
+    if (i) { pd_sel_ch[t][i - 1] = (uint32_t)sys; pd_sel_co[t][i - 1] = (uint32_t)col; }
+    else pd_sel_m0[t] = sys;
+    if (logs++ < 60) printf("pd: red: equipo %d miembro %d de %d (sistema %d, color %d, menu %d) del jugador %d en el cuadro %u\n", t, i, n, sys, col, mi, k + 1, f);
+}
+static bool pd_net_alive(int t) { return pd_net_on() && pd_has_bench(t); }   // net results: a KO'd team with a living bench member has not fallen
+// net: while a fighter or the stage loads (flags 0x800 / 0x1000 / 0x2000 of 0x08B4E680) the battle manager 0x0885B304 leaves the
+// session sync every frame (0x0881158C at 0x0885B7E4, flag 0x200; back with 0x088115B0 once loaded) and the battle goes on
+// without it; a PD switch or relief stays in the lockstep (its length is in ticks, the member comes from memory)
+static bool pd_net_keep(uint32_t ra) {
+    if (!pd_net_on()) return false;
+    if (ra != 0x0885B7ECu) { static int n = 0; if (n++ < 10) printf("pd: red: el juego sale de la sincronia desde 0x%08X (cuadro de combate, vblank %u)\n", ra - 8, psp_l32(0x08A78E14u)); return false; }
+    for (int t = 0; t < 2; t++) if (pd_init[t] && (pd_t[t].sw_st || pd_t[t].pend >= 0)) {
+        if (!pd_kept) printf("pd: red: cambio del equipo %d dentro del lockstep (sin salir de la sincronia), vblank %u\n", t, psp_l32(0x08A78E14u));
+        pd_kept = true;
+        return true;
+    }
+    return false;
+}
+static void pd_kept_tick() {   // the game's own flag of a left sync goes once the load ended
+    if (!pd_kept || (psp_l32(0x08B4E680u) & 0x3800u)) return;
+    psp_s32(0x08B4E680u, psp_l32(0x08B4E680u) & ~0x200u);
+    pd_kept = false;
+    printf("pd: red: carga del cambio terminada dentro del lockstep, vblank %u\n", psp_l32(0x08A78E14u));
 }
 // action update 0x0894DA3C, after the game's: one call per fighter and tick
 static void pd_tick(uint32_t f) {
@@ -337,6 +404,7 @@ static void pd_tick(uint32_t f) {
     PdTeam& T = pd_t[t];
     if (T.n < 2) return;
     T.f = f;
+    if (pd_net_on()) { pd_net_out(); pd_kept_tick(); }
     pd_trace(t, f);
     {   // after a fusion the game re-picks the target among the team slots and may take the empty partner one (or itself): back to the opponent
         uint32_t ft = psp_l32(0x08A7DBC8u), n = guest_ptr(ft) ? psp_l32(ft) : 0, me = psp_l32(f), tg = psp_l32(f + 0x10);
