@@ -550,10 +550,10 @@ static bool pw_cam(const Ctx& c, uint32_t pe, uint32_t pa) {
     auto sm = [](float x) { x = bc_cl(x, 0.0f, 1.0f); return x * x * (3.0f - 2.0f * x); };
     // per shot: along A->B, side, up, target along A->B, roll
     float k1 = 1.0f - 0.10f * bc_cl(t / 0.40f, 0.0f, 1.0f), k2 = 1.0f - 0.08f * bc_cl((t - 0.40f) / 0.47f, 0.0f, 1.0f);
-    float a3 = 0.436f + 0.08f * bc_cl((t - 1.07f) / 3.4f, 0.0f, 1.0f);
+    float x3 = bc_cl((t - 1.07f) / 3.0f, 0.0f, 1.0f), a3 = 0.855f - 0.995f * x3, e3 = 0.70f - 0.23f * x3, d3 = (4.4f - 0.9f * x3) * h;   // wide shot: orbits from behind A to the side, lower and closer (SZ)
     float S1[5] = {-(0.5f * l + 0.9f * h) * k1, 0.55f * h * k1, 0.15f * h, 0.15f * l, 0.0f};
     float S2[5] = {-0.75f * h * k2, 0.45f * h * k2, 0.2f * h, 0.0f, 0.35f};
-    float S3[5] = {-3.47f * h * sinf(a3), 3.47f * h * cosf(a3), 2.71f * h, 0.0f, 0.0f};
+    float S3[5] = {-d3 * cosf(e3) * sinf(a3), d3 * cosf(e3) * cosf(a3), d3 * sinf(e3), 0.0f, 0.0f};
     float w12 = sm((t - 0.40f) / 0.07f), w23 = sm((t - 0.87f) / 0.20f), P[5];
     for (int i = 0; i < 5; i++) { P[i] = S1[i] + (S2[i] - S1[i]) * w12; P[i] += (S3[i] - P[i]) * w23; }
     float eye[3] = {M[0] + ux * P[0] + nx * pwc_side * P[1], M[1] - P[2], M[2] + uz * P[0] + nz * pwc_side * P[1]};
