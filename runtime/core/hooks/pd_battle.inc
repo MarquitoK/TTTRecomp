@@ -3,6 +3,8 @@
 // 0x0E -> 0x11 -> 0x1D, survival's): the gate 0x088581F8 opens it while the KO'd team has a living bench member, which the port
 // writes into the team's reserve slot (member + 2: entry +0xC, variant +0x80, gauge +0x5C, copied by state 0x1D to the fighter).
 // Bench: BT3 1:1, +100 life (up to the bar it is in) and +1000 ki per second. Members from the select (select_menu.inc sm_pd_publish)
+#include <thread>
+#include <chrono>
 struct PdMem { uint32_t ch, co, g[21]; bool dead, gone, l1 = false, dk = false; uint8_t dl = 0; };   // dl: costume chosen in the select (0 normal, 1 / 2 damaged), l1: level 1 textures on, dk: level 2 model checked   // gone: absorbed by a fusion (not listed on the bench)
 struct PdTeam { int n, act, pend, sec, sw_to, sw_st, sw_n, gauge, rate, tgt, flip, flip_n, fzc, fzk, fzcls, fzcpu, fzm, fzmi, fzoch, fzoco, fzfl_n; float fzt; uint32_t fzog[21], fzfl_vb; PdMem m[5]; uint32_t f; };   // fzm: member holding a Metamoru fusion, fzt: its time left on the bench   // fzc: bench member of the fusion being set up, fzk: fused Metamoru partner   // tgt: BT3 switch target (+0x9A0); flip: last candidate move (-1 prev, 1 next), flip_n counts them for the HUD
 static PdTeam pd_t[2];
@@ -29,8 +31,7 @@ static void fz_split(int t, PdTeam& T);
 // network PD (online room mode 2 or ranked 5vs5): the select sends the benches (command 8) and the battle requests travel as
 // command 7 inside the lockstep input, applied on every machine at the same frame
 static bool pd_nroom = false, pd_kept = false;
-static int pd_cpu_wait[2] = {-1, -1}, pd_cfz_wait[2] = {-1, -1};
-static int pd_fzwhy[2] = {-1, -1};
+static int pd_cpu_wait[2] = {-1, -1};
 static int pd_nsw[2], pd_npk[2], pd_nslot[2];
 static void nc_send(int type, const uint8_t* d);
 bool net_online_on();
@@ -141,7 +142,7 @@ static void pd_reserve(int t, uint32_t f, int k) {
 static void pd_reset() {
     for (int t = 0; t < 2; t++) { pd_init[t] = false; pd_t[t].n = 0; pd_t[t].pend = -1; pd_nsw[t] = pd_npk[t] = pd_nslot[t] = 0; }
     pd_kept = false;
-    pd_cpu_wait[0] = pd_cpu_wait[1] = pd_cfz_wait[0] = pd_cfz_wait[1] = -1;
+    pd_cpu_wait[0] = pd_cpu_wait[1] = -1;
     pd_live = false;
 }
 static int pd_alive(const PdTeam& T) { int n = 0; for (int i = 0; i < T.n; i++) n += !T.m[i].dead; return n; }
@@ -409,7 +410,7 @@ static int pd_cpu_limit(uint32_t f) {
 }
 static void pd_cpu_tick(int t, uint32_t f) {
     PdTeam& T = pd_t[t];
-    if (pd_net_on() || !psp_l8(f + 0x1690) || T.sw_to >= 0 || T.pend >= 0 || T.fzc >= 0 || pd_req.load() == t + 1) return;
+    if (pd_net_on() || !psp_l8(f + 0x1690) || T.sw_to >= 0 || T.pend >= 0 || pd_req.load() == t + 1) return;
     if (psp_l8(f + 0xDDB) || psp_l8(f + 0xF7D) || !pd_can_switch(t, f)) return;
     if (--pd_cpu_wait[t] > 0) return;
     pd_cpu_wait[t] = -1;
@@ -717,59 +718,6 @@ static float pd_fz_flash(int t) {
     return e < 0.6f ? 1 - e / 0.6f : 0;
 }
 static int pd_mi(int t, int k) { return k >= 0 && k == pd_t[t].fzm && pd_t[t].fzmi >= 0 ? pd_t[t].fzmi : k >= 0 && k < 5 ? pd_sel_mi[t][k] : -1; }
-// CPU fusion with a bench partner, BT3 1:1 (btl_ai_act.c BtlAiSense_CheckBit57, btl_ai_cond.c BtlAiCond_Rate8 arg 1, btl_capi_b.c
-// BtlCharApi_PickFusionSlot): TTT keeps the rule (040.dat list 7 rule 28: group 57, condition 54 = Rate8 0x0886BD74) but its sense
-// 0x08877428 only answers a partner's request; health% <= level limit (param 0xF / 0x107) + 20, 600 ticks after a form change,
-// then the rate (param 0x10 / 0x108) + 20 with a 90-tick wait; the slot: the only one, one of two, or 35 / 20 / 45
-static uint32_t pd_gcall(Ctx& c, uint32_t fn, uint32_t a0, uint32_t a1 = 0, uint32_t a2 = 0, uint32_t a3 = 0, uint32_t t0 = 0, uint32_t sp = 0) {
-    Ctx c2 = c; c2.r[4] = a0; c2.r[5] = a1; c2.r[6] = a2; c2.r[7] = a3; c2.r[8] = t0; c2.r[31] = 0;
-    if (sp) c2.r[29] = sp;
-    psp_call(c2, fn);
-    return c2.r[2];
-}
-static void pd_cpu_fz(Ctx& c, uint32_t f) {
-    if (!pd_live || !guest_ptr(f) || psp_l32(f + 8) != 0 || pd_net_on() || !psp_l8(f + 0x1690)) return;
-    int t = (int)psp_l32(f + 4);
-    if (t < 0 || t > 1 || !pd_init[t]) return;
-    PdTeam& T = pd_t[t];
-    if (T.f != f || T.n < 2 || T.fzk >= 0 || T.fzc >= 0 || T.pend >= 0 || T.sw_to >= 0 || pd_req.load() == t + 1) return;
-    if ((int)psp_l32(f + 0x171C) > 0 || (int)psp_l32(f + 0x1A34) <= 0) return;
-    uint32_t blk = psp_l32(0x08A7B878u), side = psp_l32(f + 0x2C);
-    if (!guest_ptr(blk) || side > 3) return;
-    uint32_t w = blk + side * 0x5B0u + 0xD0u, par = psp_l32(w + 0x20);
-    int lv = (int)psp_l32(w + 0x10), k = battle60() ? 2 : 1;
-    if (!guest_ptr(par) || lv < 0) { if (pd_fzwhy[t] != 9) { pd_fzwhy[t] = 9; printf("pd: sonda fusion CPU equipo %d: sin trabajo de IA o nivel %d\n", t, lv); } return; }
-    if (pd_gcall(c, 0x0899257Cu, side)) { pd_cfz_wait[t] = 600 * k; return; }   // changing form
-    if (--pd_cfz_wait[t] > 0) return;
-    pd_cfz_wait[t] = -1;
-    int pk[3] = {-1, -1, -1}, np = 0;
-    for (int i = 0; i < 3; i++) if ((pk[i] = fz_find(T, f, i)) >= 0) np++;
-    auto why = [&](int w, const char* m, int a, int b) { if (pd_fzwhy[t] != w) { pd_fzwhy[t] = w; printf("pd: sonda fusion CPU equipo %d: %s (%d, %d)\n", t, m, a, b); } };
-    if (!np) { why(0, "sin companero de fusion en la banca", T.act, T.n); return; }
-    int hp = (int)psp_l32(f + 0x1A34), mx = std::max(1, (int)psp_l32(f + 0x1A38));
-    int lim = (int)pd_gcall(c, 0x08863850u, lv, (uint32_t)(int)(int8_t)psp_l8(par + 0xF), (uint32_t)(int)(int8_t)psp_l8(par + 0x107)) + 20;
-    if ((float)lim < (float)hp / (float)mx * 100.0f) { why(1, "vida sobre el limite (vida %, limite)", hp * 100 / mx, lim); return; }
-    uint32_t sp = (c.r[29] - 0x200u) & ~15u;
-    int ok[3], part[3], n = 0;
-    for (int i = 0; i < 3; i++) {
-        if (pk[i] < 0) continue;
-        psp_s32(sp, 0xFFFFFFFFu);
-        if (pd_gcall(c, 0x08983E34u, f, i, 1, 1, sp, sp)) { ok[n] = i; part[n] = (int)psp_l32(sp); n++; }
-    }
-    if (!n) { why(2, "el juego rechaza la fusion (energia o estado), opciones con companero", np, (int)psp_l32(f + 0x1A40)); return; }
-    why(3, "puede fusionarse, tiradas en curso (nivel, opciones)", lv, n);
-    int roll = pd_cpu_roll(100), ch = (int)pd_gcall(c, 0x08863850u, lv, (uint32_t)(int)(int8_t)psp_l8(par + 0x10), (uint32_t)(int)(int8_t)psp_l8(par + 0x108)) + 20;
-    bool force = pd_gcall(c, 0x089938DCu, side) != 0;
-    pd_cfz_wait[t] = 90 * k;
-    if (roll >= ch && !force) return;
-    int r = pd_cpu_roll(100), j = 0;
-    if (n == 2) j = pd_cpu_roll(2);
-    else if (n == 3) j = r < 35 ? 0 : r < 55 ? 1 : 2;
-    uint32_t got = pd_gcall(c, 0x08984278u, f, ok[j], part[j], 0, 0, sp);
-    char s[160];
-    snprintf(s, sizeof s, "pd: equipo %d CPU pide la fusion %d (vida %d%%, limite %d, tirada %d de %d, %d opciones)%s\n", t, ok[j], hp * 100 / mx, lim, roll, ch, n, got ? "" : " rechazada");
-    pd_log_cap(s);
-}
 static bool pd_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x08983E34u || dir == 0x08984278u || dir == 0x0890FBD0u) && fz_wrap(dir, c, orig)) return true;
     if (dir == 0x08858C7Cu) {
@@ -798,8 +746,28 @@ static bool pd_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
             c.r[2] = 0;
             static int logs = 0;
             if (logs++ < 4) printf("pd: equipo %d derrotado para el juego con banca viva: el combate sigue\n", t);
+        } else if (c.r[2] && t >= 0 && t < 2 && pd_live && pd_init[t] && pd_t[t].n > 1) {
+            static int logs = 0;
+            if (logs++ < 6) {
+                const PdTeam& T = pd_t[t];
+                printf("pd: equipo %d derrotado (ra 0x%08X): %d miembros, activo %d, relevo %d, cambio %d, fusion %d |", t, c.r[31] - 8, T.n, T.act, T.pend, T.sw_to, T.fzk);
+                for (int i = 0; i < T.n; i++) printf(" %d: %u vida %d%s%s", i, T.m[i].ch, (int)T.m[i].g[0], T.m[i].dead ? " caido" : "", T.m[i].gone ? " fuera" : "");
+                printf("\n"); fflush(stdout);
+            }
         }
         return true;
+    }
+    if (dir == 0x08A5DDE0u) {   // the game's abort(): the call chain once, then the thread stops (it would loop _exit for ever)
+        printf("aborto del juego: ra 0x%08X, sp 0x%08X, pd %d, escena %u, llamadas:", c.r[31] - 8, c.r[29], pd_live ? 1 : 0, psp_l32(0x08B48A28u));
+        int n = 0;
+        for (uint32_t a = c.r[29]; n < 32 && a < c.r[29] + 0xC00u && guest_ptr(a); a += 4) {
+            uint32_t w = psp_l32(a);
+            if (w < 0x08804008u || w >= 0x08B40000u || (w & 3) || !guest_ptr(w - 8)) continue;
+            uint32_t op = psp_l32(w - 8);
+            if ((op >> 26) == 3 || ((op >> 26) == 0 && (op & 0x3F) == 9)) { printf(" 0x%08X", w - 8); n++; }
+        }
+        printf("\n"); fflush(stdout);
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     return false;
 }
