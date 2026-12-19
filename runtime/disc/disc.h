@@ -1366,6 +1366,35 @@ static void roster_assets(const std::string& root_d) {
     std::string cache = disc_dir + "/cache/roster";
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::u8path(cache), ec);
+    // a new character without its own small / mid / big image gets a transparent one: a cell of its own, where the generated render goes
+    auto blank = [&](int w, int h) {
+        std::string f = cache + "/blank_" + std::to_string(w) + "x" + std::to_string(h) + ".png";
+        if (is_file(f)) return f;
+        std::vector<uint8_t> raw((size_t)h * (1 + 4 * (size_t)w), 0), z = {0x78, 0x01}, o = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        uint32_t a1 = 1, a2 = 0;
+        for (uint8_t v : raw) { a1 = (a1 + v) % 65521; a2 = (a2 + a1) % 65521; }
+        for (size_t p = 0; p < raw.size(); p += 65535) {
+            size_t n = std::min<size_t>(65535, raw.size() - p);
+            z.push_back(p + n == raw.size()); z.push_back(n & 255); z.push_back(n >> 8); z.push_back(~n & 255); z.push_back((~n >> 8) & 255);
+            z.insert(z.end(), raw.begin() + p, raw.begin() + p + n);
+        }
+        for (int k = 3; k >= 0; k--) z.push_back((uint8_t)(((a2 << 16 | a1) >> (8 * k)) & 255));
+        auto be = [&](uint32_t v) { for (int k = 3; k >= 0; k--) o.push_back((uint8_t)(v >> (8 * k))); };
+        auto chunk = [&](const char* t, const std::vector<uint8_t>& d) {
+            be((uint32_t)d.size());
+            size_t st = o.size();
+            o.insert(o.end(), t, t + 4); o.insert(o.end(), d.begin(), d.end());
+            uint32_t c = 0xFFFFFFFFu;
+            for (size_t q = st; q < o.size(); q++) { c ^= o[q]; for (int b = 0; b < 8; b++) c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1))); }
+            be(~c);
+        };
+        std::vector<uint8_t> hd = {(uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w, (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, 6, 0, 0, 0};
+        chunk("IHDR", hd); chunk("IDAT", z); chunk("IEND", {});
+        FILE* fp = fopen(f.c_str(), "wb");
+        if (!fp) return std::string();
+        fwrite(o.data(), 1, o.size(), fp); fclose(fp);
+        return f;
+    };
     int files = 0;
     // the five per-number descriptors (mid, small, name, both form labels) keep the same state count (his rule: a
     // shorter one crashes the game); images retarget the new states of the first three, the rest copy number 0
@@ -1389,6 +1418,7 @@ static void roster_assets(const std::string& root_d) {
                     if (!base) break;
                     std::string f = k == 2 ? img(c, std::string("name_") + pk[1] + ".png") : std::string();
                     if (f.empty()) f = img(c, std::string(K[k].png) + ".png");
+                    if (f.empty() && k < 2) f = blank(k == 0 ? 46 : 68, k == 0 ? 30 : 48);
                     if (f.empty()) continue;
                     int w = 0, h = 0, cols = 0;
                     if (!png_cabecera(f, &w, &h, &cols)) { printf("roster: %s no es un png valido\n", f.c_str()); continue; }
@@ -1438,6 +1468,7 @@ static void roster_assets(const std::string& root_d) {
     if (sel0.empty() || room0.empty()) { printf("roster: faltan 041.ags o 112.ags en %s\n", ra.c_str()); return; }
     for (auto* c : cs) {
         std::string f = img(c, "big.png");
+        if (f.empty()) f = blank(264, 172);
         if (f.empty()) continue;
         uint32_t a = (uint32_t)top + 1;
         char n1[64], n2[64], n3[64];

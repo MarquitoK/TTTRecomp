@@ -131,10 +131,14 @@ static int re_parent(int s) {   // base of the cell where s is a transformation,
     return -1;
 }
 static std::string re_inherit(int s, int l);
+static std::string re_form_own(int s);
 static std::string re_label(int s) {
     if (s == -1) return "Random";
     if (s == RE_NEWITEM) return "+ New character";
-    if (ReChar* c = re_find(s)) return !c->name[0].empty() ? c->name[0] : re_parent(s) >= 0 ? re_inherit(s, 0) : c->id;
+    if (ReChar* c = re_find(s)) {   // a new character that is a transformation: its name and its form
+        std::string n = !c->name[0].empty() ? c->name[0] : re_parent(s) >= 0 ? re_inherit(s, 0) : c->id, t = re_parent(s) >= 0 ? re_form_own(s) : "";
+        return t.empty() ? n : n + " - " + t;
+    }
     auto it = re_orig.find(s);
     if (it != re_orig.end() && !it->second.name[0].empty()) return it->second.name[0];
     return re_bt3_name(s);
@@ -364,6 +368,7 @@ static std::string re_form_txt(int id, int l) {
     auto& r = roster::form_rows();
     return id >= 0 && id < (int)r.size() ? r[id][l] : "";
 }
+static std::string re_form_own(int s) { auto f = re_fref.find(s); return f != re_fref.end() && f->second >= 0 ? re_form_txt(f->second, 0) : ""; }
 static void re_form_fill(int s) {   // the list of texts (the game's rows and the new ones) and the chosen one's EN / ES
     HWND cb = GetDlgItem(cm, IDR_FTC);
     SendMessageW(cb, CB_RESETCONTENT, 0, 0);

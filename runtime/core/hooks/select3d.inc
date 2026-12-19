@@ -551,7 +551,7 @@ static void gen_check(const Ctx& c) {
     gen_jobs.clear(); gen_i = 0;
     std::set<int> seen;
     int all = 0, dmg_all = 0, dmg_n = 0, lim = gen_env("TTT_GEN_LIMIT", 0);
-    for (int n = 0; n < 0xA7; n++) {
+    for (int n = 0; n < roster::MENU_N; n++) {   // also the new characters of the mods (menu numbers 0xA7..)
         int s = s3d_sys_of_menu(n);
         if (s < 0 || !seen.insert(s).second) continue;
         int nc = std::max(1, psp_col_count(s));
