@@ -1,7 +1,7 @@
 // item 64, stage 1: Ctrl+R rereads changed files from assets/Packfile and mods/*/Packfile without a restart
 // a watcher thread per root collects changed paths (ReadDirectoryChangesW, no polling); the game thread applies them between frames:
 // mod listing updated, BT3 sources dropped, containers listed again, held/built copies dropped, sizes, sectors and the game's index
-// (0x08AF3240 or the roster copy) updated. New entries, damaged (#dmg) entries and audio containers still need a restart
+// (0x08AF3240 or the roster copy) updated. New entries (a colour's first 1_p_dmg too), closed damaged paks and audio containers still need a restart
 static std::mutex rl_mx;
 static std::set<std::string> rl_paths;
 static std::atomic<bool> rl_over(false), rl_req(false);
@@ -217,7 +217,11 @@ static void rl_apply() {
         else rels.push_back(rel);
         bool found = false, gone = false;
         for (auto& r : rels) {
-            if (mod && !rl_mod_file(real, r)) { if (lost.size() < 64) lost.push_back(r); gone = true; continue; }
+            if (mod && !rl_mod_file(real, r)) {
+                bool extra = r.find("/pre_cman/") != std::string::npos || r.find("/transform/") != std::string::npos || r.find("/charge/") != std::string::npos;   // read from the mod's folder when used
+                if (!extra && lost.size() < 64) lost.push_back(r);
+                gone = true; continue;
+            }
             for (size_t pos = r.size(); pos != std::string::npos && pos > 0; pos = r.find_last_of('/', pos - 1)) {
                 std::string pre = r.substr(0, pos);
                 auto it = by_key.find(pre);
@@ -243,12 +247,12 @@ static void rl_apply() {
         if (x0.folder) {
             const Container* oc = container_of(x0.key);
             int type = oc ? oc->type : 1;
-            if (dmg_key(x0.key) || type == 3 || type == 5 || !oc) { skipped += (int)gk.second.size(); continue; }
+            if ((dmg_key(x0.key) && dmg_raw.count(x0.key)) || type == 3 || type == 5 || !oc) { skipped += (int)gk.second.size(); continue; }
             for (auto it = disc_containers.lower_bound(x0.key); it != disc_containers.end() && (it->first == x0.key || rl_prefix(it->first, kp)); ++it) saved.push_back(*it);
             tex_ids(*oc, x0.key, rl_ids0);
             Container c;
             bool rs = disc_rescan; disc_rescan = true;
-            bool ok = list_container(c, x0.key, disc_dir + "/Packfile/" + x0.key, type);
+            bool ok = list_container(c, x0.key, disc_dir + "/Packfile/" + dmg_strip(x0.key), type);
             disc_rescan = rs;
             if (!ok) { skipped += (int)gk.second.size(); continue; }
             resolve_txt1(disc_dir + "/Packfile/");

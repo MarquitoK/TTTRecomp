@@ -7386,6 +7386,17 @@ std::string psp_char_sub(uint32_t pak, const std::string& sub, const std::string
     return "";
 }
 std::string psp_pre_cman(uint32_t pak, const std::string& name, std::string* where) { return psp_char_sub(pak, "pre_cman", name, where); }
+int psp_disc_reload_gen() { return rl_gen; }
+bool psp_file_sig(const std::string& f, uint64_t* sz, int64_t* date) {
+    std::error_code ec;
+    auto p = std::filesystem::u8path(f);
+    uintmax_t n = std::filesystem::file_size(p, ec);
+    if (ec) return false;
+    auto t = std::filesystem::last_write_time(p, ec);
+    if (ec) return false;
+    *sz = (uint64_t)n; *date = (int64_t)t.time_since_epoch().count();
+    return true;
+}
 // the game has that file of an original character (group k; kinds as psp_original_path)
 bool psp_original_exists(int k, int kind) {
     if (!disc_ready || k < 0 || kind < 0 || kind > 5) return false;
