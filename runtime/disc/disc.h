@@ -4528,6 +4528,12 @@ static void bt3_conv_make(const std::string& real, int kind, Bt3Conv& b) {
     if (kind == 1) b.ok = bt3::anim_tanm(d.data(), (uint32_t)d.size(), false, b.out) >= 0;
     else if (kind == 2) b.ok = bt3::vfx_pak(d.data(), (uint32_t)d.size(), b.out, b.st);
     else if (kind == 3) b.ok = bt3::common_pak(d.data(), (uint32_t)d.size(), b.out, b.st);
+    if (!b.ok && kind == 2) {   // not a VFX pak in any format: the game gets an unused VFX, never the raw bytes
+        bt3::be_pak(std::vector<std::vector<uint8_t>>(1), b.out);
+        b.st = bt3::EffStats(); b.ok = true;
+        static int bad_logs = 0;
+        if (bad_logs++ < 20) printf("disc: %s no es un pak de VFX valido (%u bytes), se sirve vacio\n", real.c_str(), (unsigned)d.size());
+    }
     static int logs = 0;
     if (b.st.models && logs++ < 40) printf("disc: %s: %d modelos de VFX traducidos%s\n", real.c_str(), b.st.models, b.st.bad ? ", con errores" : "");
 }
@@ -4548,8 +4554,12 @@ static int bt3_file_kind(const std::string& key, const Part& q, const std::strin
     if (q.sz < 8) return 0;
     bool rd = head_bytes(real, h, 8) == 8;
     uint32_t le = bt3::u32(h), be = (uint32_t)h[0] << 24 | (uint32_t)h[1] << 16 | (uint32_t)h[2] << 8 | h[3];
-    if (!rd || le >= be) return 0;
-    return ends_with(l, "_effect_common.pak") ? 3 : 2;
+    int bt = ends_with(l, "_effect_common.pak") ? 3 : 2;
+    if (!rd) return 0;
+    if (le < be) return bt;
+    uint32_t first = (uint32_t)h[4] << 24 | (uint32_t)h[5] << 16 | (uint32_t)h[6] << 8 | h[7];
+    if (be && be <= 4096 && first >= 4 + 4 * (be + 1) && first <= q.sz) return 0;
+    return bt;   // neither a TTT pak nor a BT3 one: the conversion rejects it and it is served empty
 }
 
 // a container inside a new character's colour that takes what it lacks from its colour 1 (link): the mod files are colour 1's
@@ -4609,7 +4619,12 @@ static void bt3_file_scan(Container& c, const std::string& key, const std::strin
             if (have[j] == 2) continue;
             if (!have[j]) bt3_conv_cache[reals[j]] = made[j];
             Part& q = c.parts[idx[j]];
-            if (!made[j].ok) { bad++; continue; }
+            if (!made[j].ok) {
+                bad++; q.type = 9; q.id = kinds[j]; q.sz = 0;
+                static int bad_logs = 0;
+                if (bad_logs++ < 20) printf("disc: %s: %s no se pudo leer o convertir, queda vacio\n", key.c_str(), q.fpath.c_str());
+                continue;
+            }
             q.type = 9; q.id = kinds[j]; q.sz = (uint32_t)made[j].out.size();
             if (Bt3Size* z = bt3_size_of("C" + std::to_string(kinds[j]), reals[j], true)) { z->num[0] = q.sz; z->hud = 0; bt3_sizes_dirty = true; }
             if (kinds[j] == 1) anm++; else { vfx += std::max(1, made[j].st.paks); tex += made[j].st.tex; }

@@ -318,13 +318,42 @@ static void rl_apply() {
     disc_cache_write();
     printf("recarga: %d archivos cambiados, %d entradas recargadas%s%s, %d sin recargar, %.0f ms\n", files, done, shown.empty() ? "" : ": ", shown.c_str(), skipped,
            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    for (size_t k = 0; k < paths.size() && k < 6; k++) printf("recarga: cambiado %s\n", paths[k].c_str());
     for (size_t k = 0; k < lost.size() && k < 8; k++) printf("recarga: %s no pertenece a ninguna entrada actual (necesita reiniciar)\n", lost[k].c_str());
+}
+
+// a changed file still being written (saved under 400 ms ago, or not readable yet) delays the reload, 3 s at most
+static bool rl_settled() {
+    static std::chrono::steady_clock::time_point t0;
+    static bool waiting = false;
+    std::vector<std::string> paths;
+    { std::lock_guard<std::mutex> g(rl_mx); if (rl_paths.size() <= 64) paths.assign(rl_paths.begin(), rl_paths.end()); }
+    auto fnow = std::filesystem::file_time_type::clock::now();
+    std::string busy;
+    for (auto& s : paths) {
+        std::error_code ec;
+        auto p = std::filesystem::u8path(s);
+        if (!std::filesystem::is_regular_file(p, ec)) continue;
+        auto t = std::filesystem::last_write_time(p, ec);
+        if (!ec && fnow - t < std::chrono::milliseconds(400)) { busy = s; break; }
+        FILE* f = open_file(s, "rb", true);
+        if (!f) { busy = s; break; }
+        fclose(f);
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (!busy.empty()) {
+        if (!waiting) { waiting = true; t0 = now; }
+        if (now - t0 < std::chrono::seconds(3)) return false;
+        printf("recarga: %s sigue ocupado tras 3 s, se recarga igual\n", busy.c_str());
+    } else if (waiting) printf("recarga: espera de %.0f ms a que terminara de guardarse un archivo\n", std::chrono::duration<double, std::milli>(now - t0).count());
+    waiting = false;
+    return true;
 }
 
 void psp_disc_reload_poll(bool blocked) {
     if (!rl_req || !disc_ready) return;
     if (blocked) { rl_req = false; printf("recarga: no disponible en combates en red\n"); return; }
-    if (disc_reading > 0 || hold_busy >= 0) return;
+    if (disc_reading > 0 || hold_busy >= 0 || !rl_settled()) return;
     rl_req = false;
     rl_apply();
 }

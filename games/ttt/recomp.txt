@@ -37,7 +37,7 @@
 0x088F7140 0x088871A4             # transformation effect start, night moon sprite draw: stage sprite loaded in battle (core/hooks/wrappers60.inc moon_*)
 0x088F5600 0x088F70EC 0x088F7080  # transformation kind->set, manager update, manager term: artificial moon set from a mod (wrappers60.inc tfm_*)
 0x0892A9A0                        # transformation effect spawn: a kit aura with effect byte 0 (wrappers60.inc tk_spawn)
-0x0891A464 0x08919EB4             # fighter camera cut request, fighter demo camera update: pre-animation CMAN (wrappers60.inc pc_*)
+0x0891A464 0x08919EB4 0x0891A49C  # fighter camera cut request, fighter demo camera update, cut end: pre-animation CMAN (wrappers60.inc pc_*)
 0x089A6F28                        # stage collision BVH descent: depth guard (a cycle in the map data overflowed the stack)
 0x089DC2A0                        # HUD clash prompt
 0x0880E0C8                        # bone-matrix block size of objects (bone_room)

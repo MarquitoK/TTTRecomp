@@ -68,7 +68,14 @@ static bool ar_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     ar_spill[id].push_back(r);
     c.r[2] = r;
     static int logs = 0;
-    if (logs++ < 12) { printf("memoria: arena %u llena (%u de %u bytes), %u bytes van a la reserva 0x%08X (desde 0x%08X)\n", id, used, cap, size, r, c.r[31] - 8); fflush(stdout); }
+    if (logs++ < 12) { printf("memoria: arena %u llena (%u de %u bytes), %u bytes van a la reserva 0x%08X (desde 0x%08X)\n", id, used, cap, size, r, c.r[31] - 8);
+        if (size > cap) {   // a request bigger than the whole arena: the guest return addresses name who parsed what
+            printf("memoria: pedido mayor que la arena, a2 0x%08X a3 0x%08X s0 0x%08X s1 0x%08X s2 0x%08X, pila:", c.r[6], c.r[7], c.r[16], c.r[17], c.r[18]);
+            for (uint32_t k = 0, n = 0; k < 256 && n < 12; k++) { uint32_t v = psp_l32(c.r[29] + 4 * k); if (v >= 0x08804000u && v < 0x08A70000u && !(v & 3)) { printf(" 0x%08X", v); n++; } }
+            printf("\n");
+        }
+        fflush(stdout);
+    }
     return true;
 }
 bool psp_heap_arena(uint32_t* a, uint32_t* e);
@@ -1722,7 +1729,8 @@ static bool tfm_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
 }
 // CMAN in pre-animations: the camera cut of a technique (0x0896F3D8: class 2..4 -> attack 1..3, 0..1 -> skill), of the ultimate's start
 // (cut 0/3) and of a cinematic skill (cut 1/5) is replaced by the character's pre_cman file played on cman 0 like the event cameras
-// (0x089AAC30), relative to where the fighter was at the start, stopping at its end or when the fighter leaves the action
+// (0x089AAC30), relative to where the fighter was at the start, stopping at its end or when the fighter leaves the action.
+// A technique cut holds its last frame instead, until the game ends the cut (0x0891A49C, when the charge loop gives way to the fire)
 std::string psp_pre_cman(uint32_t pak, const std::string& name, std::string* where);
 static const char* const PC_NAME[6] = {"attack_1.cma", "attack_2.cma", "attack_3.cma", "attack_3_start.cma", "skill_1.cma", "skill_2.cma"};
 struct PreCam { uint32_t cma = 0, act = 0; };
@@ -1762,7 +1770,8 @@ static bool pc_cut(Ctx& c, void (*orig)(Ctx&)) {   // 0x0891A464(combatant, tabl
     mpm_callf(c, 0x089AA57Cu, 0, 0, 0.0f);
     mpm_call(c, 0x089AA8E4u, 0);
     uint32_t dm = psp_l32(0x08A7E248u);
-    if (dm) psp_s32(dm + 0x7E8, psp_l32(dm + 0x7E8) | 0x18);   // 8: ends at its end, 0x10: the fighter's matrix frozen at the start (0x089AB094)
+    bool hold = ra == 0x0896F42Cu;   // without 8 the player (0x089AA5D4) clamps the frame to the last one and keeps playing
+    if (dm) psp_s32(dm + 0x7E8, psp_l32(dm + 0x7E8) | (hold ? 0x10u : 0x18u));   // 8: ends at its end, 0x10: the fighter's matrix frozen at the start (0x089AB094)
     if (slot < 8) { pc_on[slot].cma = cma; pc_on[slot].act = psp_l32(cb + 0x984); }
     return true;
 }
@@ -1772,6 +1781,13 @@ static void pc_tick(Ctx& c, uint32_t cb) {   // 0x08919EB4(combatant), per fight
     uint32_t dm = psp_l32(0x08A7E248u);
     if (!dm || psp_l32(dm + 0x7A0) != pc_on[slot].cma || !(psp_l32(dm + 0x7E8) & 1)) { pc_on[slot] = PreCam(); return; }
     if (psp_l32(cb + 0x984) != pc_on[slot].act) { mpm_call(c, 0x089AA53Cu, 0); pc_on[slot] = PreCam(); }
+}
+static void pc_end(Ctx& c, uint32_t cb) {   // 0x0891A49C(combatant): the game ends the fighter's camera cut
+    uint32_t slot = cb ? psp_l32(cb) : 99;
+    if (slot >= 8 || !pc_on[slot].cma) return;
+    uint32_t dm = psp_l32(0x08A7E248u);
+    if (dm && psp_l32(dm + 0x7A0) == pc_on[slot].cma && (psp_l32(dm + 0x7E8) & 1)) mpm_call(c, 0x089AA53Cu, 0);
+    pc_on[slot] = PreCam();
 }
 // transformation kits: <colour>/1_p/transform/form{N}_in.tanm, form{N}.tanm (loop), form{N}_aura.pak, form{N}.cma for transformation N
 // (1..4) of the parameters, each optional: a missing file keeps the original (375/376, the effect byte's aura set, event camera 036); 377 stays
@@ -2085,6 +2101,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088871A4u) { moon_draw(c, orig); return; }
     if (dir == 0x0891A464u && pc_cut(c, orig)) return;
     if (dir == 0x08919EB4u) { pc_tick(c, c.r[4]); tk_tick(c.r[4]); ro_fighter(c.r[4]); }
+    if (dir == 0x0891A49Cu) pc_end(c, c.r[4]);
     if (dir == 0x088F5600u && tk_kind(c, orig)) return;
     if (dir == 0x0892A9A0u) { tk_spawn(c, orig); return; }
     if ((dir == 0x088F5600u || dir == 0x088F70ECu || dir == 0x088F7080u) && tfm_wrap(dir, c, orig)) return;
