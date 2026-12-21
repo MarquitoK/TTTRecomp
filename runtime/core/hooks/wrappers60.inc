@@ -1816,6 +1816,38 @@ static void pc_tick(Ctx& c, uint32_t cb) {   // 0x08919EB4(combatant), per fight
     if (!dm || psp_l32(dm + 0x7A0) != pc_on[slot].cma || !(psp_l32(dm + 0x7E8) & 1)) { pc_on[slot] = PreCam(); return; }
     if (psp_l32(cb + 0x984) != pc_on[slot].act) { mpm_call(c, 0x089AA53Cu, 0); pc_on[slot] = PreCam(); }
 }
+// technique CMAN (effect_common sub-pak 8, entry T - 1) for a cinematic whose node is not class 2 or 9: those start it themselves
+// (0x088A3D40, 0x088AA834) with 0x0887EC84, and 0x0887F058 stops it when the attacker leaves the attack states. TTT_TECH_CMAN=0 turns it off
+static uint32_t tc_act[8], tc_n[8];
+static void tc_tick(Ctx& c, uint32_t cb) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("TTT_TECH_CMAN"); on = !(e && *e == '0'); }
+    uint32_t slot = cb ? psp_l32(cb) : 99;
+    if (!on || slot >= 8) return;
+    uint32_t act = psp_l32(cb + 0x984);
+    if (act < 0x13Cu || act > 0x13Eu) { tc_act[slot] = 0; return; }
+    if (tc_act[slot] != act) { tc_act[slot] = act; tc_n[slot] = 0; }
+    if (tc_n[slot] >= 2 || ++tc_n[slot] != 2) return;   // second tick of the state: the fighter's own entry tick is done
+    auto ok = [](uint32_t p) { return p >= 0x08800000u && p < 0x10000000u; };
+    auto be = [](uint32_t a) { uint32_t v = psp_l32(a); return v >> 24 | (v >> 8 & 0xFF00u) | (v << 8 & 0xFF0000u) | v << 24; };
+    uint32_t id = psp_l32(cb + 0x2C), ent = id < 64 ? psp_l32(0x08B61178u + 4u * id) : 0, t = act - 0x13Cu;
+    uint32_t bp = ok(ent) ? psp_l32(ent + 0x92C) : 0, pak = ok(ent) ? psp_l32(ent + 0x50) : 0;
+    if (!ok(bp) || !ok(pak)) return;
+    int cls = (int8_t)psp_l8(bp + 0x138 + t);
+    if (cls == 2 || cls == 9) return;
+    uint32_t cma = 0, s0 = be(pak + 32), s1 = be(pak + 36);
+    if (be(pak) >= 8 && s1 > s0 + 0x10 && s0 < 0x1000000u) {
+        uint32_t sub = pak + (s0 & ~3u), o0 = be(sub + 4 * (t + 1)), o1 = be(sub + 4 * (t + 2));
+        if (be(sub) >= t + 1 && o1 > o0 + 0x20 && o1 <= s1 - s0) cma = sub + (o0 & ~3u);
+    }
+    static int logs = 0;
+    if (logs++ < 20) { printf("cman tecnica: luchador %u accion 0x%X clase %d, %s\n", id, act, cls, cma ? "arranca la camara 07 de la tecnica" : "sin camara 07 para esta tecnica"); fflush(stdout); }
+    if (!cma) return;
+    static uint32_t d = 0;
+    if (!d) d = psp_reserve(0x10);
+    psp_s32(d, cma); psp_s32(d + 4, id); psp_s32(d + 8, (uint32_t)(int32_t)(int16_t)psp_l16(bp + 0x18 + 2 * t));
+    mpm_call(c, 0x0887EC84u, d);
+}
 static void pc_end(Ctx& c, uint32_t cb) {   // 0x0891A49C(combatant): the game ends the fighter's camera cut
     uint32_t slot = cb ? psp_l32(cb) : 99;
     if (slot >= 8 || !pc_on[slot].cma) return;
@@ -2134,7 +2166,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088F7140u) { moon_start(c, orig); return; }
     if (dir == 0x088871A4u) { moon_draw(c, orig); return; }
     if (dir == 0x0891A464u && pc_cut(c, orig)) return;
-    if (dir == 0x08919EB4u) { pc_tick(c, c.r[4]); tk_tick(c.r[4]); ro_fighter(c.r[4]); }
+    if (dir == 0x08919EB4u) { pc_tick(c, c.r[4]); tk_tick(c.r[4]); ro_fighter(c.r[4]); tc_tick(c, c.r[4]); }
     if (dir == 0x0891A49Cu) pc_end(c, c.r[4]);
     if (dir == 0x088F5600u && tk_kind(c, orig)) return;
     if (dir == 0x0892A9A0u) { tk_spawn(c, orig); return; }
@@ -2167,11 +2199,35 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089AECE0u) {                 // 53: entity +0xA60 bit 0x02000000 (mini camera) turns on the camera-inside-box test that draws the
         static int n = 0, on = 0;             // fighter as a flat silhouette (render flag 0x200000); TTT_CAM_SILHOUETTE=1 keeps it
         if ((n++ & 255) == 0) { const char* e = getenv("TTT_CAM_SILHOUETTE"); on = e && *e ? atoi(e) : 0; }
-        uint32_t a = c.r[4] + 0xA60, v = c.r[4] && c.r[4] < 0x10000000u ? psp_l32(a) : 0;
-        if (on || !(v & 0x02000000u)) { orig(c); return; }
-        psp_s32(a, v & ~0x02000000u);
-        orig(c);
-        psp_s32(a, psp_l32(a) | 0x02000000u);
+        uint32_t ent = c.r[4];
+        auto run = [&]() {
+            uint32_t a = ent + 0xA60, v = ent && ent < 0x10000000u ? psp_l32(a) : 0;
+            c.r[4] = ent;
+            if (on || !(v & 0x02000000u)) { orig(c); return; }
+            psp_s32(a, v & ~0x02000000u);
+            orig(c);
+            psp_s32(a, psp_l32(a) | 0x02000000u);
+        };
+        if (!(c6_obj && ent == c6_obj && battle_tick - c6_obj_tick < 8u && c6_log_on() && (psp_l32(ent + 0xA60) & 2u))) { run(); return; }
+        // TTT_C6_LOG=1: the class 6 model object per drawn frame: view verdict, cull box, matrix, skin of bone 8 and body submissions
+        auto okp = [](uint32_t p) { return p >= 0x08800000u && p < 0x10000000u; };
+        auto fv = [](uint32_t p) { uint32_t u = psp_l32(p); float x; memcpy(&x, &u, 4); return (double)x; };
+        uint32_t vp = psp_l32(ent + 0xB10);
+        run();
+        uint32_t f1 = okp(vp) ? psp_l32(vp) : 0;
+        static int ln = 0;
+        if (ln < 400) {
+            ln++;
+            uint32_t tb = psp_l32(ent + 0x16B0), ix = psp_l32(ent + 0x16B4), cp = psp_l32(0x08A7E25Cu);
+            tb = okp(tb) && ix < 8 ? psp_l32(tb + 4u * ix + 0xC) : 0;
+            uint32_t b8 = okp(tb) ? tb + 8u * 0x80u : 0;
+            printf("c6d: tick %u vb %u A60 0x%X vista 0x%X (%s) | caja (%.1f %.1f %.1f) (%.1f %.1f %.1f) | matriz (%.1f %.1f %.1f) piel8 (%.1f %.1f %.1f) | cuerpos %d | camara (%.1f %.1f %.1f)\n",
+                   battle_tick, psp_l32(0x08A78E14u), psp_l32(ent + 0xA60), f1, f1 & 2u ? "se dibuja" : "recortado",
+                   fv(ent + 0xB14), fv(ent + 0xB18), fv(ent + 0xB1C), fv(ent + 0xB20), fv(ent + 0xB24), fv(ent + 0xB28), fv(ent + 0x9F0), fv(ent + 0x9F4), fv(ent + 0x9F8),
+                   b8 ? fv(b8 + 0x30) : 0.0, b8 ? fv(b8 + 0x34) : 0.0, b8 ? fv(b8 + 0x38) : 0.0, psp_c6_calls,
+                   okp(cp) ? fv(cp + 544) : 0.0, okp(cp) ? fv(cp + 548) : 0.0, okp(cp) ? fv(cp + 552) : 0.0);
+            fflush(stdout);
+        }
         return;
     }
     if (dir == 0x0880740Cu) {                 // 54/86: animated map parts (group 7) add speed x 0.1 to their UV phase (+0x1C) on every draw;
