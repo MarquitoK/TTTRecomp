@@ -481,8 +481,8 @@ static const uint32_t PWF_OFF[8] = {0x40, 0x44, 0x48, 0x50, 0x54, 0x58, 0xD0, 0x
 static void pw_button(uint32_t cb, uint32_t k) {
     if (psp_l32(cb + 0x984) != 0x109u || psp_l8(cb + 0x1690)) return;
     // input condition 0x33 reads +0x780 bit 0x2000000, raised by a press of any face button; pressed word +0x778: Triangle
-    // 0x10900004, Circle 0x04100001 (measured s206)
-    uint32_t tri = psp_l32(cb + 0x778) & 0x10900004u, w = psp_l32(cb + 0x780);
+    // 0x10900004, Circle 0x04100001 (measured s206): 0x100000 comes with both, so only Triangle's own bits count
+    uint32_t tri = psp_l32(cb + 0x778) & SP_TRI, w = psp_l32(cb + 0x780);
     if (!tri) psp_s32(cb + 0x780, w & ~0x2000000u);
     static int blogs = 0;
     if (tri && blogs < 12) { blogs++; printf("power: lado %u pulsa triangulo en el forcejeo (marcador %d)\n", k, (int)psp_l32(cb + 0xB64)); }

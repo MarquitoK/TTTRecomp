@@ -29,6 +29,7 @@ struct S3dSwitch { int sys = -1, n = -1, f0 = 0, created = -1, landed = -1; uint
 static S3dSwitch s3d_sw;
 
 static bool sc_blocks();
+static bool sm_gen_host();
 static bool s3d_enabled() {
     static int v = 0, n = 0;
     if ((n++ & 63) == 0) { const char* e = getenv("TTT_SELECT_3D"); v = e && *e ? atoi(e) : 0; }
@@ -567,7 +568,7 @@ static void gen_check(const Ctx& c) {
     printf("render: %d de %d renders por generar (calidad x%d%s), trajes danados nivel 2: %d de %d\n", (int)gen_jobs.size(), all, gen_q, force ? ", regenerar" : "", dmg_n, dmg_all); fflush(stdout);
     if (gen_jobs.empty()) return;
     gen_run = true; gen_state = 0; gen_tries = 0; gen_t0 = gen_tj = psp_time_us(); gen_jf = s3d_frame;
-    if (cv.on) { cv_term(c); s3d_cache_free(c); }
+    if (cv.on && cv_owner() != 5) { cv_term(c); s3d_cache_free(c); }
     s3d_last_obj = -1; s3d_last_n = -1;
 }
 static void gen_end(const Ctx& c, const char* why) {
@@ -782,7 +783,11 @@ static void s3d_tick(const Ctx& c) {
     s3d_frame++;
     tn_fill(c);
     sv_tick(c);
-    if (cv_owner() == 3 || cv_owner() == 4 || cv_owner() == 5) return;   // the game room, the map select 3D (map3d.inc), the BT3 style scene (scene3d.inc)
+    if (cv_owner() == 3 || cv_owner() == 4) return;   // the game room, the map select 3D (map3d.inc)
+    bool host = s3d_alive() && sm_gen_host();   // the port's BT3 / Sparking select: the game's page is never drawn, its big render neither
+    if (host && !gen_run && (cv_owner() == 0 || cv_owner() == 5) && !cv_busy()) gen_check(c);
+    if (host && gen_run) { if (s3d_rn < 0) s3d_rn = 0; s3d_seen = s3d_frame; }
+    if (cv_owner() == 5) return;   // the BT3 style scene (scene3d.inc): it closes while renders are generated
     if (!gen_run && !s3d_enabled() && s3d_alive() && gen_env("TTT_GEN_RENDERS", 0)) { int cn = s3d_cursor(c); if (cn >= 0) s3d_n = cn; }   // without the 3D the big render still follows the colour
     if (s3d_alive() && s3d_rn >= 0 && cv_owner() != 1 && !cv_busy()) gen_check(c);
     if (gen_run && !s3d_alive()) gen_end(c, "interrumpida (select cerrada)");

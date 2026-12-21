@@ -186,6 +186,7 @@ static bool sm_new() { int s = sm_style(); return s == 1 || s == 2; }   // 1 BT3
 struct MzRow { int kind, idx; };   // rules tab: 0 time, 1 senzu (team), 2 team header, 3 CPU level (index)
 struct MzState { bool on = false, done = false, train = false; int tab = 1, cur[3] = {}, top[3] = {}, song = 0, tsel = 0, sz[2] = {}, ncpu = 0, crow[4] = {}, cteam[4] = {}, cnum[4] = {}, lv[4] = {}, lock = 0, pm = -1, tdir = 0, adir = 0; float t0 = 0, mt = -99, tt = -99, at = -99, nt = -99, xt = -1, ftop[3] = {}; std::vector<int> cells; std::vector<std::vector<int>> vars; std::vector<int> vsel; std::vector<MzRow> rules; };
 static MzState mz;
+static bool sm_gen_host() { return sm.on && !mz.on && !mp.vis && !sn.on; }   // characters of the BT3 / Sparking select, not in a net room
 struct McState { int k = -1, lock = 0, kd = 0, top = 0; uint32_t gv = 0; float t0 = 0, kt = -99, mt = -99, ht = -1, ftop = 0, go = -1; bool rel = false, all = false, glow = false, d3 = false; };   // go: Start held, the battle loads   // Sparking character select: k = the active slot
 static McState mc;
 static int mz_map() { int k = mz.cur[1]; return k < (int)mz.cells.size() ? mz.vars[(size_t)k][(size_t)mz.vsel[(size_t)k]] : 0; }
@@ -213,6 +214,7 @@ static bool sm_open(int pos) {
     int m = sm_cell(pos).ids[0];
     uint32_t s = psp_l32(0x08A7F708u);
     if (m == RO_RANDOM || !sm_gp(s)) return true;
+    if (int f = ro_force(m)) return f > 0;   // a new character: Unlocked in the mod creator (on or off)
     return (psp_l32(s + 0x184 + (m >> 5) * 4) >> (m & 31)) & 1;
 }
 static int sm_ncol(int menu) {

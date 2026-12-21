@@ -202,6 +202,46 @@ static void c6_cine(uint32_t o) {
         *h = Hold();
     }
 }
+// TTT_C6_LOG=1: the support (extra character) of a cinematic per drawn frame: view verdict, body submissions, its animation, its
+// matrix and bones against the right hand of its owner
+extern uint32_t psp_sup_ent; extern int psp_sup_calls;
+static uint32_t sup_last_obj = 0;
+static uint32_t sup_owner(uint32_t ent) {
+    uint32_t ft = psp_l32(0x08A7DBC8u);
+    if (ft < 0x08800000u || ft >= 0x10000000u) return 0;
+    uint32_t fn = psp_l32(ft), fb = psp_l32(ft + 4), cine = 0;
+    if (fb < 0x08800000u || fb >= 0x10000000u) return 0;
+    for (uint32_t i = 0; i < fn && i < 8; i++) {
+        uint32_t f = fb + 0x1A90u * i, id = psp_l32(f + 0x1778), act = psp_l32(f + 0x984);
+        if (act >= 0x13Cu && act <= 0x147u && !cine) cine = f;
+        if (psp_l8(f + 0x1770) && id < 64 && psp_l32(0x08B61178u + 4u * id) == ent) return f;
+    }
+    return ent == sup_last_obj ? cine : 0;
+}
+static void sup_log(uint32_t ent, uint32_t cb) {
+    static int ln = 0;
+    psp_sup_ent = ent;
+    if (ln >= 500) return;
+    ln++;
+    auto ok = [](uint32_t p) { return p >= 0x08800000u && p < 0x10000000u; };
+    auto fv = [](uint32_t p) { uint32_t u = psp_l32(p); float x; memcpy(&x, &u, 4); return (double)x; };
+    auto node = [&](uint32_t e, uint32_t b) { uint32_t n = ok(e) ? psp_l32(e + 0xDAC + 4u * b) : 0; return ok(n) ? n + 0x40u : 0u; };
+    auto p3 = [&](uint32_t a, double* v) { for (int i = 0; i < 3; i++) v[i] = a ? fv(a + 4 * i) : 0.0; };
+    uint32_t vp = psp_l32(ent + 0xB10), vf = ok(vp) ? psp_l32(vp) : 0, oid = psp_l32(cb + 0x2C), oe = oid < 64 ? psp_l32(0x08B61178u + 4u * oid) : 0;
+    uint32_t tb = psp_l32(ent + 0x16B0), ix = psp_l32(ent + 0x16B4), cp = psp_l32(0x08A7E25Cu);
+    tb = ok(tb) && ix < 8 ? psp_l32(tb + 4u * ix + 0xC) : 0;
+    double n0[3], n3[3], n40[3], s40[3], hd[3], rt[3], cm[3];
+    p3(node(ent, 0), n0); p3(node(ent, 3), n3); p3(node(ent, 0x40), n40); p3(ok(tb) ? tb + 0x40u * 0x80u + 0x30u : 0u, s40);
+    p3(node(oe, 0x15), hd); p3(ok(oe) ? oe + 0x9F0 : 0u, rt); p3(ok(cp) ? cp + 544 : 0u, cm);
+    double sx = fv(ent + 0x9C0), sy = fv(ent + 0x9C4), sz = fv(ent + 0x9C8);
+    printf("sup: tick %u A60 0x%X vista 0x%X (%s) cuerpos %d | anim %d cuadro %.1f de %.0f | matriz (%.1f %.1f %.1f) escala %.2f | nodo0 (%.1f %.1f %.1f) nodo3 (%.1f %.1f %.1f) nodo40 (%.1f %.1f %.1f) piel40 (%.1f %.1f %.1f) | caja (%.1f %.1f %.1f) (%.1f %.1f %.1f)\n",
+           battle_tick, psp_l32(ent + 0xA60), vf, vf & 2u ? "se dibuja" : "recortado", psp_sup_calls, (int)(int16_t)psp_l16(ent + 0xB68), fv(ent + 0xC98), fv(ent + 0xB64),
+           fv(ent + 0x9F0), fv(ent + 0x9F4), fv(ent + 0x9F8), std::sqrt(sx * sx + sy * sy + sz * sz), n0[0], n0[1], n0[2], n3[0], n3[1], n3[2], n40[0], n40[1], n40[2], s40[0], s40[1], s40[2],
+           fv(ent + 0xB14), fv(ent + 0xB18), fv(ent + 0xB1C), fv(ent + 0xB20), fv(ent + 0xB24), fv(ent + 0xB28));
+    printf("sup:   Panzy accion 0x%X anim %d cuadro %.1f de %.0f raiz (%.1f %.1f %.1f) mano der (%.1f %.1f %.1f) | camara (%.1f %.1f %.1f)\n",
+           psp_l32(cb + 0x984), ok(oe) ? (int)(int16_t)psp_l16(oe + 0xB68) : -1, ok(oe) ? fv(oe + 0xC98) : 0.0, ok(oe) ? fv(oe + 0xB64) : 0.0, rt[0], rt[1], rt[2], hd[0], hd[1], hd[2], cm[0], cm[1], cm[2]);
+    fflush(stdout);
+}
 static void c6_probe(uint32_t o) {
     static int n = 0, vis = 0;
     static uint32_t last[4];

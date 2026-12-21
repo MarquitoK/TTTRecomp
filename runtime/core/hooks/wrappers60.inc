@@ -1706,6 +1706,7 @@ static void hw_mark(uint32_t dir, bool after) {
 static void sup_play(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t o = c.r[4], ra = c.r[31], n = c.r[5];
     orig(c);
+    if (ra == 0x08930A98u) sup_last_obj = o;
     if (!patch_support_anim60.val || !psp_fps60() || !battle_active() || o < 0x08800000u || o >= 0x10000000u) return;
     float sp = lf(o + 0xB60 + 0x140);
     bool fix = sp == 2.0f;
@@ -2208,6 +2209,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
             orig(c);
             psp_s32(a, psp_l32(a) | 0x02000000u);
         };
+        if (c6_log_on() && ent >= 0x08800000u && ent < 0x10000000u) { uint32_t scb = sup_owner(ent); if (scb) { run(); sup_log(ent, scb); return; } }
         if (!(c6_obj && ent == c6_obj && battle_tick - c6_obj_tick < 8u && c6_log_on() && (psp_l32(ent + 0xA60) & 2u))) { run(); return; }
         // TTT_C6_LOG=1: the class 6 model object per drawn frame: view verdict, cull box, matrix, skin of bone 8 and body submissions
         auto okp = [](uint32_t p) { return p >= 0x08800000u && p < 0x10000000u; };
