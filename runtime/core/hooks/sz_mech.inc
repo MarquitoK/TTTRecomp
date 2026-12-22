@@ -356,10 +356,6 @@ static void sp_input(uint32_t cb, uint32_t k) {
         if (en >= SP_COST && (int32_t)ki > 0) { sp_st[k] = true; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u %s entra en postura (energia %u, ki %d)\n", k, cpu ? "cpu" : "jugador", en, (int)ki); } }
         else { sp_lock[k] = true; if (sp_logs < 40) { sp_logs++; printf("percepcion: lado %u sin recursos (energia %u, ki %d)\n", k, en, (int)ki); } }
     }
-    if (sp_st[k] && !cpu) {
-        static const uint32_t W[6] = {0x770, 0x778, 0x77C, 0x780, 0x788, 0x78C};
-        for (uint32_t o : W) psp_s32(cb + o, psp_l32(cb + o) & ~SP_TRI);
-    }
 }
 
 static void sp_timers(Ctx& c, void (*orig)(Ctx&)) {
@@ -376,7 +372,9 @@ static void sp_dodge(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t atk = c.r[4], def = c.r[5], k = psp_l32(def);
     bool st = k < 4 && sp_st[k];
     uint32_t keep = psp_l32(def + 0xDB8);
-    bool behind = st && kai_guest(c, 0x0891B084u, atk, def) != 0;
+    uint32_t act = psp_l32(def + 0x984);
+    bool pose = act >= 0x75u && act <= 0x78u;   // the game's own Guard + Triangle pose: the hit goes on to its parry
+    bool behind = st && (pose || kai_guest(c, 0x0891B084u, atk, def) != 0);
     if (behind) psp_s32(def + 0xDB8, (uint32_t)-30);
     orig(c);
     if (behind) psp_s32(def + 0xDB8, keep);

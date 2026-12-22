@@ -30,6 +30,7 @@
 0x089B303C 0x089AECE0             # team glow colour, render flags (close camera silhouette) (53)
 0x0880740C                        # animated map parts UV phase at 30 Hz (54/86)
 0x0893CECC                        # BtlCharSnd_Request (BT3 stage sounds, item 65)
+0x0893DB24                        # technique voices: sfx 1-4 events in skills 1 and 2 of new characters (wrappers60.inc skill_sfx)
 0x0888C56C                        # EftWater_AddSplashAt (BT3 stage debris splash, item 65)
 0x08942A48                        # BtlChar_UpdateVibration: BT3 rumble (rumble.inc vib_update)
 0x089C6CA0 0x089C6DB4 0x089C6D60 0x089C6D9C  # model index (damaged variant, colours 5..10), index to character, model index by the loader, extra character (support) entry

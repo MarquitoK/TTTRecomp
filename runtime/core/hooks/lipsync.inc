@@ -7,7 +7,8 @@ void psp_lip_voice_start(int slot, uint32_t idx);
 int psp_lip_shout_level(int slot);
 extern std::atomic<int> lip_shout_n;
 static int cv_lip(uint32_t ent);
-struct LipSave { uint32_t ctrl = 0, face = 0, mtx = 0; float m[16], o[16]; bool face_set = false, bone_set = false; };
+struct LipSave { uint32_t ctrl = 0, face = 0, mtx = 0; float m[16], o[16]; bool face_set = false, bone_set = false; uint32_t ent = 0; float r[9], t[3]; };
+void psp_lip_native(uint32_t ent, const float* r, const float* t);
 static int lip_on() {
     static int v = 1, n = 0;
     if ((n++ & 255) == 0) { const char* e = getenv("TTT_LIPSYNC"); v = e && *e ? atoi(e) : 1; }
@@ -27,7 +28,14 @@ static uint32_t lip_pak(uint32_t hdr) {   // character pak that holds the model:
     ch[k] = hdr; cp[k] = pak; k = (k + 1) & 7;
     return pak;
 }
+static void lip_why(int slot, int lv, const char* w, uint32_t a, uint32_t b) {
+    static const char* last[8]; static int n = 0;
+    if (lv <= 0 || slot < 0 || slot >= 8 || last[slot] == w || n >= 40) return;
+    last[slot] = w; n++;
+    printf("lip: boca del luchador %d nivel %d: %s (cara %u, id %u)\n", slot, lv, w, a, b);
+}
 static void lip_begin(Ctx& c, LipSave& s) {
+    s.ent = c.r[4];
     if (lip_on() <= 0) return;
     uint32_t ent = c.r[4];
     if (!ent || ent >= 0x10000000u) return;
@@ -53,7 +61,9 @@ static void lip_begin(Ctx& c, LipSave& s) {
                known ? "con voces" : "sin voces conocidas", talk & 1, (talk >> 1) & 1, (talk >> 2) & 1, psp_l32(ent + 0x16A8) ? "si" : "no");
     }
     uint32_t ctrl = psp_l32(ent + 0x16A8);
-    if (lv > 0 && ctrl && ctrl < 0x10000000u && psp_l32(ctrl + 0x1C)) return;   // a face from the animation wins
+    if (ctrl >= 0x10000000u) ctrl = 0;
+    uint32_t cf = ctrl ? psp_l32(ctrl + 0x1C) : 0, ci = ctrl ? psp_l32(ctrl + 0x18) : 0;
+    if (lv > 0 && cf && cf <= 8 && psp_l32(ent + 0x50 + 4 * cf)) { lip_why(slot, lv, "manda la cara de la animacion", cf, ci); return; }   // 0x089B35B4: a face without model is not drawn
     int best = 0;
     for (int i = 1; i <= 3; i++) if (psp_l32(ent + 0x54 + 4 * i) && (i <= lv || !best)) best = i;
     if (lv > 0 && best && ctrl && ctrl < 0x10000000u) {
@@ -80,7 +90,7 @@ static void lip_begin(Ctx& c, LipSave& s) {
         if (id[i] == 0x32) it = (int)i;
     }
     uint32_t mb = psp_l32(ent + 0x16B0);
-    if (ij < 0 || !mb || mb >= 0x10000000u) return;
+    if (ij < 0 || !mb || mb >= 0x10000000u) { lip_why(slot, lv, "sin hueso 0x31", cf, ci); return; }
     uint32_t tbl = psp_l32(mb + 4 * psp_l32(ent + 0x16B4) + 0xC);
     if (!tbl || tbl >= 0x10000000u) return;
     uint32_t m = tbl + 0x31 * 128;
@@ -102,10 +112,11 @@ static void lip_begin(Ctx& c, LipSave& s) {
         float dr = 0, dt = 0;
         for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) dr = std::max(dr, std::fabs(lip_f(pm + 4 * (4 * i + k)) / S[i] - U[i][k]));
         for (int i = 12; i < 15; i++) dt = std::max(dt, std::fabs(lip_f(pm + 4 * i) - s.m[i]));
-        if (dr > 0.02f || dt > 0.02f * head) return;
+        if (dr > 0.02f || dt > 0.02f * head) { lip_why(slot, lv, "la mueve la animacion o el juego", cf, ci); return; }
     }
     if (lv <= 0) return;
     s.mtx = m; s.bone_set = true;
+    lip_why(slot, lv, "movida por el port", cf, ci);
     bool hinge = pj >= 0 && dist(ij, pj) > 0.05f * head;   // a jaw with its own hinge turns; a jaw sitting on the head pivot only drops
     float R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, t[3] = {0, 0, 0};
     if (hinge) {
@@ -118,6 +129,8 @@ static void lip_begin(Ctx& c, LipSave& s) {
         const char* e = getenv("TTT_LIP_DROP");
         t[1] = (e && *e ? (float)atof(e) : 0.05f) * head * (float)lv / 3.0f;   // model +Y is down
     }
+    for (int i = 0; i < 9; i++) s.r[i] = R[i / 3][i % 3];
+    for (int i = 0; i < 3; i++) s.t[i] = t[i];
     static int lg = 0;
     if (lg < 8 && (lg == 0 || lv == 3)) { lg++; printf("lip: boca por hueso, %s, padre 0x%02X, cabeza %.2f, escala %.0f %.0f %.0f\n", hinge ? "bisagra (giro)" : "sobre la cabeza (baja)", pj >= 0 ? id[pj] : 0xFF, head, S[0], S[1], S[2]); }
     // model space x' = x R + t, vertices x_i = v_i S_i: row_i = S_i sum_k R[i][k] U_k, translation += sum_k t_k U_k
@@ -138,6 +151,7 @@ static void lip_voice_start(const Ctx& c) {
     if (id > 0) psp_lip_voice_start(slot, (uint32_t)id);
 }
 static void lip_end(LipSave& s) {
+    psp_lip_native(s.ent, s.bone_set ? s.r : nullptr, s.t);
     if (s.face_set) psp_s32(s.ctrl + 0x1C, s.face);
     if (s.bone_set) for (int i = 0; i < 16; i++) lip_w(s.mtx + 4 * i, s.o[i]);
 }

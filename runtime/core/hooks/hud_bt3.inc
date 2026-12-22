@@ -441,6 +441,11 @@ static void vw_event(const Ctx& c, uint32_t op, uint32_t ch, int32_t snd) {
     vw_ch[ch].snd = snd; vw_ch[ch].on = true;
     vw_ch[ch].end = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(sec * 1000.0) + ms);
 }
+static void vw_request(const Ctx& c) {   // 0x0883A430(mgr, 1, channel, id): a voice asked on a watched channel starts some ticks later (event 1 sets its own end); the old one's end must not stop it
+    uint32_t ch = c.r[6];
+    if (c.r[5] != 1 || ch >= 8 || !vw_ch[ch].on) return;
+    vw_ch[ch].end = std::max(vw_ch[ch].end, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500));
+}
 static void vw_tick(const Ctx& c) {
     uint32_t mgr = psp_l32(0x08A78EE8u);
     if (mgr < 0x08800000u || mgr >= 0x10000000u) return;

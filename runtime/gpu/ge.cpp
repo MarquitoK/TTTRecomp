@@ -3,6 +3,8 @@
 void psp_gpu_flush();
 #include <cstdio>
 #include <cstring>
+#include <chrono>
+#include <string>
 
 // Walks the GE display lists and takes the command census.
 // Format: one 32-bit word per command, 8 bits of opcode and 24 of argument.
@@ -76,6 +78,15 @@ static const char* nombre(int c) {
 
 // the active list is walked in chunks: on enqueue and whenever the stall address moves
 static struct { uint32_t pc, stop, base; uint32_t stack[32]; int sp; bool live; } L;
+static uint32_t gw_list, gw_word, gw_prim, gw_n;
+void psp_gpu_dbg_state(uint32_t* va, uint32_t* vt);
+uint32_t psp_pak_holding(uint32_t addr, std::string* key);
+void psp_ge_hang_report(bool pak) {
+    uint32_t va = 0, vt = 0; psp_gpu_dbg_state(&va, &vt);
+    printf("GE: estado lista 0x%08X pc 0x%08X pila %d viva %d palabra 0x%08X ultima prim 0x%08X (%u) vaddr 0x%08X vtype 0x%06X comandos en curso %u\n", gw_list, L.pc, L.sp, (int)L.live, gw_word, gw_prim, gw_prim & 0xFFFF, va, vt, gw_n);
+    if (!pak) return;
+    for (uint32_t a : {L.pc, va}) { std::string k; uint32_t b = psp_pak_holding(a, &k); if (b) printf("GE:   0x%08X esta en %s +0x%X\n", a, k.c_str(), a - b); }
+}
 static uint64_t lists_nonempty = 0;
 
 // split screen (item 20c): the battle draw builds its packets in a per-frame buffer; each pass registers its range.
@@ -268,12 +279,14 @@ static void ge_advance() {
     psp_gpu_split_time(1);
     long before = commands;
     if (fb_sp) fb_t0 = perf_clock();
+    gw_n = 0;
     for (long i = 0; i < 2000000; i++) {
         if (L.stop && L.pc == (L.stop & 0x0FFFFFFC)) break;
         if (split_cur >= 5 || hud_on || hud_full) hud_check();
         if (ic_n) icon_check();
         uint32_t w = psp_l32(L.pc);
         int c = w >> 24;
+        gw_word = w; gw_n++; if (c == 0x04) gw_prim = w;
         uint32_t arg = w & 0xFFFFFF;
         count_n[c]++;
         commands++;
@@ -335,6 +348,7 @@ void psp_ge_list(uint32_t start, uint32_t stop) {
     psp_gpu_tex_memo_bump();
     lists++;
     L.pc = start & 0x0FFFFFFC;
+    gw_list = L.pc;
     L.stop = stop;
     L.base = 0;
     L.sp = 0;

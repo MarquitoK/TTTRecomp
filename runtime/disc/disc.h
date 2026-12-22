@@ -1902,6 +1902,23 @@ static int32_t sfx_sample(const uint8_t* p, int bits, int float_v) {
     return v >> 16;
 }
 
+// character audio at 32 kHz or more: peak-normalized audio is quieter on average than the original, so it is raised through a limiter
+// (attack 1.5 ms, release 60 ms, peaks at 0.98)
+static void hq_limit(std::vector<int16_t>& p, int rate, float db) {
+    const float g = std::pow(10.0f, db / 20.0f), top = 0.98f * 32767.0f;
+    const float att = 1.0f - std::exp(-1.0f / (0.0015f * (float)rate)), rel = 1.0f - std::exp(-1.0f / (0.060f * (float)rate));
+    std::vector<float> k(p.size());
+    float e = 1.0f;
+    for (size_t i = 0; i < p.size(); i++) { float a = std::fabs((float)p[i]) * g; e = std::min(a > top ? top / a : 1.0f, e + (1.0f - e) * rel); k[i] = e; }
+    e = 1.0f;
+    for (size_t i = p.size(); i-- > 0;) { e = std::min(k[i], e + (1.0f - e) * att); p[i] = (int16_t)((float)p[i] * g * e); }
+}
+static void sfx_hq_gain(SfxWav& w) {   // TTT_SFX_HQ dB (8 by default, 0 = off)
+    static const float db = [] { const char* e = getenv("TTT_SFX_HQ"); return e && *e ? (float)atof(e) : 8.0f; }();
+    if (db <= 0.0f || w.rate < 32000 || !w.freq || w.freq >= 32000u || strncasecmp(w.pak.c_str(), "characters/", 11)) return;
+    hq_limit(w.pcm, w.rate, std::min(db, 24.0f));
+}
+
 static bool sfx_load(SfxWav& w, bool base_only = false) {
     std::vector<uint8_t> d;
     if (!read_file(w.fpath, d, base_only) || d.size() < 44 || memcmp(d.data(), "RIFF", 4) || memcmp(d.data() + 8, "WAVE", 4)) return false;
@@ -1943,6 +1960,7 @@ static bool sfx_load(SfxWav& w, bool base_only = false) {
     }
     w.n = frames;
     if (w.loop_end > w.n) w.loop_end = w.n;
+    sfx_hq_gain(w);
     return true;
 }
 
@@ -2055,6 +2073,7 @@ struct At3Wav {
     FILE* f = nullptr;
     std::vector<uint8_t> buf;
     int64_t buf_start = 0, buf_n = 0;
+    std::shared_ptr<const std::vector<int16_t>> hq;    // raised mono samples of an HQ character voice (at3_hq), used instead of the file
     std::shared_ptr<const std::vector<uint8_t>> mem;   // samples read ahead by at3_voices_ahead (no file on the game thread)
 };
 static std::vector<At3Wav> at3_reg;
@@ -2132,6 +2151,7 @@ static uint32_t at3_register(const std::string& key, const std::string& fpath, b
 
 static void at3_frame(At3Wav& w, int64_t i, int32_t* lr) {
     lr[0] = lr[1] = 0;
+    if (w.hq) { if (i >= 0 && (size_t)i < w.hq->size()) lr[0] = lr[1] = (*w.hq)[(size_t)i]; return; }
     if (i < 0 || (uint64_t)i >= w.frames || (!w.f && !w.mem)) return;
     int step = (w.bits / 8) * w.channels;
     if (w.mem) {
@@ -2157,6 +2177,35 @@ static void at3_frame(At3Wav& w, int64_t i, int32_t* lr) {
     lr[1] = w.channels > 1 ? sfx_sample(p + w.bits / 8, w.bits, w.is_float) : lr[0];
 }
 
+// character voices at 32 kHz or more: each one is raised to TTT_VOICE_HQ dB (7 by default, 0 = off) over the average level of the
+// original voices (-12.5 dB, silences left out), 12 dB at most; never lowered. Needs w.mem
+static float at3_hq_db() {
+    static const float db = [] { const char* e = getenv("TTT_VOICE_HQ"); return e && *e ? (float)atof(e) : 7.0f; }();
+    return db;
+}
+static size_t lip_wants(const std::string& key);
+static bool at3_hq_wants(const At3Wav& w) {
+    return at3_hq_db() > 0.0f && w.rate >= 32000 && w.frames && w.frames * (uint64_t)(w.bits / 8) * (uint64_t)w.channels <= ((uint64_t)8 << 20) &&
+           !strncasecmp(w.key.c_str(), "characters/", 11) && lip_wants(w.key) != std::string::npos;
+}
+static std::shared_ptr<const std::vector<int16_t>> at3_hq(At3Wav& w) {
+    if (!w.mem || !at3_hq_wants(w)) return nullptr;
+    auto p = std::make_shared<std::vector<int16_t>>((size_t)w.frames);
+    size_t win = (size_t)w.rate / 20;
+    std::vector<double> e(p->size() / win + 1, 0.0);
+    for (size_t i = 0; i < p->size(); i++) {
+        int32_t lr[2]; at3_frame(w, (int64_t)i, lr);
+        double v = (lr[0] + lr[1]) / 2; (*p)[i] = (int16_t)v; e[i / win] += v * v;
+    }
+    double top = *std::max_element(e.begin(), e.end()), acc = 0; int n = 0;
+    for (double x : e) if (x > top * 1e-3) { acc += x; n++; }
+    if (!n || top <= 0) return nullptr;
+    float lv = (float)(10.0 * std::log10(acc / n / (double)win / (32768.0 * 32768.0))), db = std::min(-12.5f + at3_hq_db() - lv, 12.0f);
+    if (db <= 0.5f) return nullptr;
+    hq_limit(*p, w.rate, db);
+    return p;
+}
+
 static int16_t at3_trim(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
 // a frame is always 2048 int16: 1024 stereo frames for music, 2048 plain samples for voice
@@ -2175,13 +2224,17 @@ static bool at3_fill(uint32_t id, int64_t frame, int16_t* dst, bool stereo) {
     struct SlowT { uint64_t t; bool& fr; bool first; const std::string& k; ~SlowT() {
         uint64_t ms = (disc_us() - t) / 1000; static int logs = 0;
         if (ms >= 4 && logs++ < 20) printf("at3: %s tardo %llu ms en el hilo del juego (%s%s)\n", k.c_str(), (unsigned long long)ms, first ? "primera apertura" : "lectura", fr ? ", boca calculada aqui" : ""); } } slow_{tf0, lip_fresh, first, w.key};
-    if (!w.state && w.mem) w.state = 1;
+    if (!w.state && (w.mem || w.hq)) w.state = 1;
     if (!w.state) {
         uint64_t t0 = psp_stall_on ? disc_us() : 0;
         w.f = open_file(w.fpath, "rb");
         if (t0) psp_stall_note(7, disc_us() - t0, 0);
         w.state = w.f ? 1 : -1;
         if (w.state < 0) printf("at3: no puedo abrir %s\n", w.fpath.c_str());
+        else if (at3_hq_wants(w)) {   // not read ahead yet
+            auto v = std::make_shared<std::vector<uint8_t>>((size_t)(w.frames * (uint64_t)(w.bits / 8) * (uint64_t)w.channels));
+            if (!fseek(w.f, (long)w.data_, SEEK_SET) && fread(v->data(), 1, v->size(), w.f) == v->size()) { w.mem = v; w.hq = at3_hq(w); w.mem = nullptr; }
+        }
     }
     if (w.state < 0) return false;
     if (!stereo) lip_fill(id, w, frame);
@@ -2493,11 +2546,11 @@ static void at3_voices_ahead(const std::string& pk_fpath) {
             auto it = at3_alt.find((uint32_t)i + 1);
             if (it != at3_alt.end()) for (uint32_t x : it->second) if (x) ids.push_back(x);
         }
-        int got = 0; uint64_t bytes = 0;
+        int got = 0, raised = 0; uint64_t bytes = 0;
         for (uint32_t id : ids) {
             if (total.load() > ((uint64_t)384 << 20)) break;
             At3Wav w;
-            { std::lock_guard<std::mutex> g(at3_mutex); const At3Wav& x = at3_reg[id - 1]; if (x.state || x.mem) continue; w.fpath = x.fpath; w.key = x.key; w.rate = x.rate; w.channels = x.channels; w.bits = x.bits; w.is_float = x.is_float; w.data_ = x.data_; w.frames = x.frames; }
+            { std::lock_guard<std::mutex> g(at3_mutex); const At3Wav& x = at3_reg[id - 1]; if (x.state || x.mem || x.hq) continue; w.fpath = x.fpath; w.key = x.key; w.rate = x.rate; w.channels = x.channels; w.bits = x.bits; w.is_float = x.is_float; w.data_ = x.data_; w.frames = x.frames; }
             uint64_t len = w.frames * (uint64_t)(w.bits / 8) * (uint64_t)w.channels;
             if (!len || len > ((uint64_t)8 << 20)) continue;
             FILE* f = open_file(w.fpath, "rb");
@@ -2510,12 +2563,14 @@ static void at3_voices_ahead(const std::string& pk_fpath) {
             std::vector<uint8_t> lv;
             bool lip = lip_wants(w.key) != std::string::npos;
             if (lip) lip_analyze(w, lv);
-            { std::lock_guard<std::mutex> g(at3_mutex); At3Wav& x = at3_reg[id - 1]; if (!x.state && !x.mem) x.mem = v; }
+            auto h = at3_hq(w);
+            if (h) raised++;
+            { std::lock_guard<std::mutex> g(at3_mutex); At3Wav& x = at3_reg[id - 1]; if (!x.state && !x.mem) { if (h) x.hq = h; else x.mem = v; } }
             if (lip) { std::lock_guard<std::mutex> g(lip_mx); lip_env.emplace(id, std::move(lv)); }
             total += len; bytes += len; got++;
         }
-        printf("at3: voces de %s leidas por adelantado: %d de %d en %.0f ms (%.1f MB)\n", dir.c_str(), got, (int)ids.size(),
-               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), bytes / 1048576.0);
+        printf("at3: voces de %s leidas por adelantado: %d de %d en %.0f ms (%.1f MB), %d subidas de volumen\n", dir.c_str(), got, (int)ids.size(),
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), bytes / 1048576.0, raised);
         fflush(stdout);
     }).detach();
 }
@@ -3330,6 +3385,22 @@ static std::shared_ptr<std::vector<std::vector<uint8_t>>> bt3_stage_make(const S
     else if (id0 && !si.layers.empty()) psp_gpu_layers_set(id0, si.layers);   // BT3 layers (clouds, surfaces) kept on the port side, found by token
     if (info) *info = si;
     return r;
+}
+// fighter slot (5 per battle, 4 MB fixed in 0x089AF9A0, the pak is read in whole without a bound): the biggest character pak
+// sets it, up to 8 MB (a bigger pak is named in the log and still overflows). TTT_CHAR_BUF=0 keeps 4 MB
+uint32_t psp_char_buf_size(std::string* who) {
+    const uint32_t base = 0x400000u, cap = 0x800000u;
+    if (const char* e = getenv("TTT_CHAR_BUF")) if (*e == '0') return base;
+    uint32_t m = base;
+    static std::set<std::string> told;
+    for (auto& x : disc_pk) {
+        const std::string& k = x.key.empty() ? x.fpath : x.key;
+        if (x.sz <= m || k.compare(0, 11, "Characters/")) continue;
+        if (x.sz > cap) { if (told.insert(k).second) printf("memoria: AVISO, %s mide %u KB y no cabe en el hueco de luchador (tope %u KB)\n", k.c_str(), x.sz / 1024, cap / 1024); continue; }
+        m = x.sz;
+        if (who) *who = k;
+    }
+    return (m + 0xFFFFu) & ~0xFFFFu;
 }
 // battle map buffer: 4 MB in TTT; with BT3 stages it grows to the biggest built stage pak (TTT_MAP_BUF=0 keeps 4 MB)
 uint32_t psp_map_buf_size() {
@@ -7347,6 +7418,18 @@ std::string psp_voice_wav(int s, int n, int lang) {
     return is_file(p) ? p : "";
 }
 // character folder (Packfile-relative) of a character pak read at guest address pak: the folder of its group's SFX pak
+// the character pak read at a guest address range holding addr: its start and its key (0 = none)
+uint32_t psp_pak_holding(uint32_t addr, std::string* key) {
+    std::lock_guard<std::mutex> g(lip_mx);
+    auto it = lip_paks.upper_bound(addr);
+    if (it == lip_paks.begin()) return 0;
+    --it;
+    if (it->second < 0 || (size_t)it->second >= disc_pk.size()) return 0;
+    const PkEntry& x = disc_pk[(size_t)it->second];
+    if (addr >= it->first + x.sz) return 0;
+    if (key) *key = x.key.empty() ? x.fpath : x.key;
+    return it->first;
+}
 std::string psp_pak_char_dir(uint32_t pak) {
     int idx = -1;
     { std::lock_guard<std::mutex> g(lip_mx); auto it = lip_paks.find(pak); if (it != lip_paks.end()) idx = it->second; }
@@ -7902,7 +7985,7 @@ static uint32_t disc_read(uint64_t pos, uint8_t* dst, uint32_t n) {
         }
         uint8_t* d = dst + (a - pos);
         uint32_t amount = (uint32_t)(b - a);
-        if (t.type == 2 && d >= psp_mem + 0x08000000u && d < psp_mem + 0x0C000000u) { psp_bt3_pak_clear((uint32_t)(d - psp_mem), (uint32_t)(d - psp_mem) + amount); if (a == start) bt3_pak_read((uint32_t)(d - psp_mem), t.idx); }
+        if (t.type == 2 && d >= psp_mem + 0x08000000u && d < psp_mem + 0x10000000u) { psp_bt3_pak_clear((uint32_t)(d - psp_mem), (uint32_t)(d - psp_mem) + amount); if (a == start) bt3_pak_read((uint32_t)(d - psp_mem), t.idx); }
         const std::string* vr = t.type == 2 ? voice_raw_file((size_t)t.idx) : nullptr;
         if (t.type == 1) {
             memcpy(d, disc_index.data() + (a - start), std::min<uint64_t>(amount, disc_index.size() - (a - start)));

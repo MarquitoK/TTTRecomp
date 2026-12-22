@@ -162,7 +162,7 @@ static void c6_cine(uint32_t o) {
     static int on = -1;
     if (on < 0) { const char* e = getenv("TTT_C6_CINE"); on = !(e && *e == '0'); }
     if (!on) return;
-    struct Hold { uint32_t o = 0, n4 = 0, hit = 0, held = 0, pos[4] = {}; };
+    struct Hold { uint32_t o = 0, n4 = 0, hit = 0, held = 0, tick = 0, pos[4] = {}; };
     static Hold tab[4];
     static uint32_t act0[8];
     auto ok = [](uint32_t p) { return p >= 0x08800000u && p < 0x10000000u; };
@@ -175,13 +175,15 @@ static void c6_cine(uint32_t o) {
         act0[own] = act;
     }
     Hold* h = nullptr;
+    for (auto& x : tab) if (x.o && battle_tick - x.tick > 90u) x = Hold();   // its node died out of here (END, battle over): a new one may take its address
     for (auto& x : tab) if (x.o == o) h = &x;
+    if (h) h->tick = battle_tick;
     if (fl & 1u) { if (h) *h = Hold(); return; }
     if (!(fl & 0x40u) || !(psp_l32(ty + 0x3C) & 0x20u)) return;
     if (!h) {
         for (auto& x : tab) if (!x.o && !h) h = &x;
         if (!h) return;
-        *h = Hold(); h->o = o; h->n4 = psp_l32(o + 4);
+        *h = Hold(); h->o = o; h->n4 = psp_l32(o + 4); h->tick = battle_tick;
     }
     uint32_t n4 = psp_l32(o + 4);
     if (!h->hit && !h->held && (n4 & ~h->n4 & 0x200u)) { h->hit = 1; for (int i = 0; i < 4; i++) h->pos[i] = psp_l32(D + 0x50 + 4 * i); }

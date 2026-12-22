@@ -1135,7 +1135,7 @@ static bool toon_only_nrm = false;   // cel shading off: the fighter marker stil
 static bool toon_dmg1 = false;   // the fighter being drawn is at costume damage level 1 (marker 0xE3 bit 9)
 // fighter part from its vertex address: pMdl header, part (material +0, flag +0xC, 6 = face), face blocks after it = 254
 struct ToonPart { uint32_t va, hdr; int part, mat, flag; uint32_t ep, own; int opart; };
-uint32_t psp_fig_mdl[8][9];
+uint32_t psp_fig_mdl[48][9];   // by object id: the game has 48 objects and hands their ids out in turn
 static uint32_t toon_st_hint = 0, toon_st_scan = 0; static uint64_t toon_st_us = 0;   // per fighter from cel_wrap: pMdl [ent+0x14] and the extra face pMdF [ent+0x54+4i]
 static uint32_t toon_hdrs[8]; static int toon_hn = 0;
 static uint32_t toon_last_hdr = 0;
@@ -1171,7 +1171,7 @@ static int toon_part(uint32_t va, int* mat, int* flag) {
     if (c.va == va && c.hdr && toon_part_in(c.own, va, mat, flag) == c.opart) { toon_last_hdr = c.hdr; return c.part; }
     if (c.va == va && !c.hdr && toon_epoch - c.ep < 600) return -1;
     PERF_SUB("cel: buscar parte");
-    if (toon_who >= 1 && toon_who <= 8) {   // the model pointers of the fighter being drawn: no memory scan
+    if (toon_who >= 1 && toon_who <= 48) {   // the model pointers of the fighter being drawn: no memory scan
         const uint32_t* h = psp_fig_mdl[toon_who - 1];
         for (int i = 0; i < 9; i++) {
             if (h[i] < 0x08000000u || h[i] >= 0x10000000u) continue;
@@ -8389,6 +8389,33 @@ struct NfSub { uint32_t va, vt; uint16_t n, nb, st; uint8_t bone[4]; int part, k
 struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0, maxid = -1; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; };
 static std::unordered_map<uint32_t, NfMdl> nf_mdls;
 static uint64_t nf_ck_n[8];
+// jaw turn of the lip sync (model space x' = x R + t): the bone table is already restored when the native body reads it
+struct NfJaw { uint32_t ent = 0; float r[9], t[3]; };
+static NfJaw nf_jaw[8];
+void psp_lip_native(uint32_t ent, const float* r, const float* t) {
+    int k = -1;
+    for (int i = 0; i < 8; i++) if (nf_jaw[i].ent == ent) { k = i; break; }
+    if (!r) { if (k >= 0) nf_jaw[k].ent = 0; return; }
+    for (int i = 0; i < 8 && k < 0; i++) if (!nf_jaw[i].ent) k = i;
+    if (k < 0) return;
+    memcpy(nf_jaw[k].r, r, sizeof nf_jaw[k].r); memcpy(nf_jaw[k].t, t, sizeof nf_jaw[k].t); nf_jaw[k].ent = ent;
+}
+static void nf_jaw_turn(uint32_t ent, float* m) {   // m: 4 rows x 3, rows carry the model scale
+    for (auto& j : nf_jaw) {
+        if (!ent || j.ent != ent) continue;
+        float s[3], u[3][3];
+        for (int i = 0; i < 3; i++) {
+            s[i] = sqrtf(m[3 * i] * m[3 * i] + m[3 * i + 1] * m[3 * i + 1] + m[3 * i + 2] * m[3 * i + 2]);
+            if (s[i] < 1e-6f) return;
+            for (int c = 0; c < 3; c++) u[i][c] = m[3 * i + c] / s[i];
+        }
+        for (int c = 0; c < 3; c++) {
+            for (int i = 0; i < 3; i++) m[3 * i + c] = s[i] * (j.r[3 * i] * u[0][c] + j.r[3 * i + 1] * u[1][c] + j.r[3 * i + 2] * u[2][c]);
+            m[9 + c] += j.t[0] * u[0][c] + j.t[1] * u[1][c] + j.t[2] * u[2][c];
+        }
+        return;
+    }
+}
 static inline bool nf_gp(uint32_t a) { return a >= 0x08000000u && a < 0x10000000u; }
 static int nf_read(uint32_t hdr, int part0, NfMdl& M) {
     uint32_t mg = psp_l32(hdr);
@@ -8569,6 +8596,7 @@ static bool nf_bones() {   // the fighter's bone table as the body sends it: two
         for (int h = 0; h < 2; h++)
             for (int r = 0; r < 4; r++)
                 for (int c = 0; c < 3; c++) { uint32_t u = psp_l32(tb + (uint32_t)id * 0x80u + h * 0x40u + r * 0x10u + c * 4u) & 0xFFFFFF00u; memcpy(o++, &u, 4); }
+    if (nb > 0x31) nf_jaw_turn(ent, nf_bt.data() + 0x31 * 24);
     nf_bt_ent = ent; nf_bt_gen = 0;
     return true;
 }
@@ -8877,3 +8905,4 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     return 0;
 #endif
 }
+void psp_gpu_dbg_state(uint32_t* va, uint32_t* vt) { *va = v_addr; *vt = R[0x12]; }

@@ -10,6 +10,7 @@ static double limit_s = 20.0;
 #include <thread>
 unsigned long psp_game_os_tid();
 // hang report: where every system thread is (exe offsets, resolved with nm/objdump of the same build)
+void psp_ge_hang_report(bool pak);
 static void hang_stacks() {
     uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr), top = base + ((const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew))->OptionalHeader.SizeOfImage;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -46,8 +47,10 @@ static void hang_stacks() {
         bool in = r.rip >= base && r.rip < top;
         printf("colgado: hilo del sistema %lu%s rip %s+0x%llX pila:", (unsigned long)r.tid, r.tid == game ? " (juego)" : "", in ? "exe" : "fuera", (unsigned long long)(in ? r.rip - base : r.rip));
         for (int i = 0; i < r.n; i++) printf(" +0x%llX", (unsigned long long)r.hit[i]);
+        if (!in) { HMODULE hm = nullptr; char mn[MAX_PATH] = "?"; if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)r.rip, &hm)) GetModuleFileNameA(hm, mn, MAX_PATH); const char* sl = strrchr(mn, '\\'); printf(" [%s+0x%llX]", sl ? sl + 1 : mn, (unsigned long long)(r.rip - (uintptr_t)hm)); }
         printf("\n");
     }
+    psp_ge_hang_report(false);
     fflush(stdout);
 }
 // TTT_GEN_PROF=1: samples the game thread ~1000 times per second while it runs generated code; muestras_gen.txt = exe offsets

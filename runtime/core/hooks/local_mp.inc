@@ -248,15 +248,28 @@ static uint64_t lmp_now_us() { return (uint64_t)std::chrono::duration_cast<std::
 static const uint32_t LMP_PK_MUL = 5;
 static uint32_t lmp_pk_new[2] = {0, 0}, lmp_pk_cap = 0, lmp_pk_peak = 0, lmp_pk_orig = 0;
 
+static void lmp_pk_set(uint32_t big, uint32_t old) {
+    uint32_t n0 = psp_reserve(big), n1 = n0 ? psp_reserve(big) : 0;
+    if (!n1) { static int lg = 0; if (lg++ < 4) printf("paquetes: AVISO, sin memoria para %u KB\n", big / 1024); return; }
+    lmp_pk_new[0] = n0; lmp_pk_new[1] = n1; lmp_pk_cap = big;
+    printf("paquetes: capacidad %u KB -> %u KB\n", old / 1024, big / 1024);
+}
 static void lmp_pk_grow() {
     uint32_t cap = psp_l32(0x08AF320Cu), b0 = psp_l32(0x08AF3200u);
-    if (!cap || !b0 || (b0 == lmp_pk_new[0] && cap == lmp_pk_cap)) return;
-    uint32_t big = ((cap * LMP_PK_MUL) + 63) & ~63u;
-    lmp_pk_orig = b0;
-    if (lmp_pk_cap != big) { lmp_pk_new[0] = psp_reserve(big); lmp_pk_new[1] = psp_reserve(big); lmp_pk_cap = big; }
-    psp_s32(0x08AF3200u, lmp_pk_new[0]); psp_s32(0x08AF3204u, lmp_pk_new[1]); psp_s32(0x08AF320Cu, big);
-    printf("local: paquetes reubicados, capacidad %u KB -> %u KB\n", cap / 1024, big / 1024);
+    if (!cap || !b0) return;
+    if (b0 == lmp_pk_new[0]) {
+        uint32_t used = psp_l32(0x08AF3218u);
+        if (used <= lmp_pk_cap / 2 || lmp_pk_cap >= 0x1000000u) return;
+        lmp_pk_set(lmp_pk_cap * 2, lmp_pk_cap);
+    } else {
+        lmp_pk_orig = b0;
+        uint32_t big = ((cap * LMP_PK_MUL) + 63) & ~63u;
+        if (lmp_pk_cap < big) lmp_pk_set(big, cap);
+    }
+    if (!lmp_pk_new[0]) return;
+    psp_s32(0x08AF3200u, lmp_pk_new[0]); psp_s32(0x08AF3204u, lmp_pk_new[1]); psp_s32(0x08AF320Cu, lmp_pk_cap);
 }
+void psp_pk_grow() { if (patch_split_packets.val) lmp_pk_grow(); }
 
 // per-player HUD (20.9): the HUD container (class 0x089D3930) children that follow the local player get a copy per extra
 // human, the manager's target rings two per extra human; every node runs with its owner as the local player. The HUD

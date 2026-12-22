@@ -4,6 +4,7 @@ static long census_base = -1;
 volatile uint32_t psp_ctrl_inject = 0;
 
 void psp_stack_note(uint32_t lo, uint32_t hi);
+void psp_pk_grow();
 
 void psp_census_report() {
     int idx[4096], n = 0;
@@ -357,6 +358,7 @@ static void psp_hle_(Ctx& c, int id) {
     } else if (!strncmp(n, "sceUtility", 10) && strstr(n, "Update")) {
         res = 0;
     } else if (!strcmp(n, "sceGeListEnQueue") || !strcmp(n, "sceGeListEnQueueHead")) {
+        psp_pk_grow();
         psp_ge_list(a0, a1);
         res = 0x10;
     } else if (!strcmp(n, "sceGeListUpdateStallAddr")) {
@@ -576,12 +578,12 @@ static void psp_hle_(Ctx& c, int id) {
     } else if (!strcmp(n, "sceGeEdramGetSize")) {
         res = 0x00200000u;
     } else if (!strcmp(n, "sceKernelVolatileMemLock") || !strcmp(n, "sceKernelVolatileMemTryLock")) {
-        // 32 MB volatile zone at 0x0E000000: the GE only addresses 28 bits, so it must stay below 0x10000000
+        // 20 MB volatile zone at 0x0E000000 (the port reserve goes on at 0x0F400000): the GE only addresses 28 bits, so it must stay below 0x10000000
         static int vol_psp = -1, vol_warned = 0;
         if (vol_psp < 0) { const char* e = getenv("TTT_VOLATILE"); vol_psp = e && !strcmp(e, "psp"); }
         if (a1) psp_s32(a1, vol_psp ? 0x08400000u : 0x0E000000u);
-        if (a2) psp_s32(a2, vol_psp ? 0x00400000u : 0x02000000u);
-        if (!vol_warned++) printf("volatile: base 0x%08X, %u MB\n", vol_psp ? 0x08400000u : 0x0E000000u, vol_psp ? 4u : 32u);
+        if (a2) psp_s32(a2, vol_psp ? 0x00400000u : 0x01400000u);
+        if (!vol_warned++) printf("volatile: base 0x%08X, %u MB\n", vol_psp ? 0x08400000u : 0x0E000000u, vol_psp ? 4u : 20u);
         res = 0;
     } else if (!strcmp(n, "sceKernelLibcClock")) {
         res = (uint32_t)psp_time_us();

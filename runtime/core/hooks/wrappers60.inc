@@ -7,6 +7,7 @@ static std::vector<std::pair<uint32_t, uint32_t>> hs_regions;
 static std::map<uint32_t, uint32_t> hs_free, hs_used;
 static uint32_t hs_total = 0;
 uint32_t psp_map_buf_size();
+uint32_t psp_char_buf_size(std::string* who);
 uint32_t psp_reserve_left();
 uint32_t psp_alloc(uint32_t n);
 static bool hs_mine(uint32_t p) { for (auto& r : hs_regions) if (p - r.first < r.second) return true; return false; }
@@ -114,6 +115,12 @@ static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (ra == 0x08856050u && size == 0x400000u && (rm_on || cv.on)) printf("mapas: AVISO, vista 3D %s aun abierta al reservar el buffer del mapa\n", rm_on ? "de la sala" : "del visor");
     if (ra == 0x08856050u && size == 0x400000u && (mb = psp_map_buf_size()) > size) c.r[4] = size = mb;   // battle map buffer (4 MB) sized for the biggest map
+    if (ra == 0x089AFA14u && size == 0x400000u) {   // fighter slot (4 MB): sized for the biggest character pak
+        std::string who;
+        uint32_t cb = psp_char_buf_size(&who);
+        static uint32_t told = 0;
+        if (cb > size) { c.r[4] = size = cb; if (told != cb) { told = cb; printf("memoria: huecos de luchador de %u KB (original 4096 KB) por %s\n", cb / 1024, who.c_str()); fflush(stdout); } }
+    }
     orig(c);
     if (mb > 0x400000u) {
         if (c.r[2]) psp_s32(c.r[17] + 0x34, mb);
@@ -884,7 +891,7 @@ static bool sh_wrap(Ctx& c, void (*orig)(Ctx&)) {
 }
 
 // cel shading: aura colour per fighter (0x088B540C, +0x400) and GE NOP markers around each fighter draw (0x0880CAF4)
-extern uint32_t psp_fig_mdl[8][9];
+extern uint32_t psp_fig_mdl[48][9];
 static uint32_t cel_node[8];
 static uint32_t cel_seen[8], cel_draws[8];
 static int cel_on() {
@@ -916,10 +923,11 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     bool rlv1 = ent && (rm_lv1(ent) || sc_lv1(ent)), vlv1 = cv_lv1(ent) || rlv1, veyes = cv_blink(ent);   // Character Reference viewer / game room: level 1 textures and closed eyes on demand
     if (rlv1) { static int logs = 0; if (logs++ < 4) printf("room3d: nivel 1, modelo %s\n", k >= 0 ? "con marcador propio" : "marcado como el visor"); }
     if (k < 0 && (cv_is(ent) || rlv1)) k = 0;
+    for (int i = 8; i < 48 && k < 0 && ent; i++) if (psp_l32(0x08B61178u + 4 * i) == ent) k = i;   // supports and technique models: ids go up to 47
     if (k < 0 || !p || p >= 0x10000000u) return false;
     for (int i = 0; i < 9; i++) psp_fig_mdl[k][i] = psp_l32(i ? ent + 0x50 + 4 * i : ent + 0x14);
-    cel_draws[k]++;
-    uint32_t n = cel_node[k];
+    if (k < 8) cel_draws[k]++;
+    uint32_t n = k < 8 ? cel_node[k] : 0;
     int r = 0, g = 0, b = 0, in = 0, ty = 0;
     if (n && cel_draws[k] - cel_seen[k] < 30) { r = cel_b(n + 0x400); g = cel_b(n + 0x404); b = cel_b(n + 0x408); in = cel_b(n + 0x4C); ty = (int)(psp_l32(n + 0x14) & 0xFF); }
     int phs = cel_phase(ty), kl = kai_slot_lv((uint32_t)k), kbd = 0;
@@ -938,7 +946,7 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     if (e && e < 0x10000000u) { psp_s32(e, 0x00E40000u); c.r[2] = e + 4; }
     static int logs = 0; static uint32_t last[8];
     uint32_t key = (uint32_t)(r << 16 | g << 8 | b) ^ (uint32_t)((in > 128) << 24) ^ (uint32_t)(ty << 25);
-    if (logs < 24 && key != last[k]) {
+    if (logs < 24 && k < 8 && key != last[k]) {
         last[k] = key; logs++;
         printf("cel: luchador %d personaje %u aura tipo %d (%d %d %d) intensidad %d kaioken %d nodo %s\n", k, psp_l32(ent + 8), ty, r, g, b, in,
                (psp_l32(ent + 0xA60) >> 18) & 1, n ? "si" : "no");
@@ -1173,6 +1181,47 @@ void psp_gpu_water_sound(int id, const float* pos);
 bool psp_bt3_snd_pcm(int id, const int16_t** pcm, int* n, int* rate);
 static float wt_feet[8][3], wt_h[8];
 static bool wt_have[8];
+// skills 1 and 2 (animations 259, 260): the game reads the sfx 1-4 events (bits 16..19) only in blasts, skills sound from VFX1/VFX2/sfx 3.
+// New characters: sfx N asks bank sound 37 + N - 1 (skill 1) or 41 + N - 1 (skill 2); the automatic ones are muted in those animations
+static bool sk_own = false;
+static int sk_first(uint32_t f) {   // first sound of the skill of fighter f, 0 = the original way
+    uint32_t e = entity_of(f);
+    int id = e ? (int)psp_l16(e + 0xB68) : 0;
+    if (id != 259 && id != 260) return 0;
+    int kind = (int)psp_l32(e + 8);
+    uint32_t anim = psp_l32(e + 0xB60);
+    if ((kind < 161 && roster::rank(kind) < 0) || anim < 0x08800000u || anim >= 0x10000000u) return 0;
+    for (uint32_t i = 0, n = psp_l8(anim + 1); i < n; i++) if (psp_l32(anim + 0x94 + i * 16) & 0xF0000u) return id == 259 ? 37 : 41;
+    return 0;
+}
+static void skill_sfx(const Ctx& c, uint32_t f) {
+    static uint32_t was[8];
+    static int logs = 0;
+    uint32_t own = psp_l32(f);
+    if (own >= 8) return;
+    int first = sk_first(f);
+    if (!first) { was[own] = 0; return; }
+    uint32_t e = entity_of(f), now = 0;
+    for (int i = 0, n = (int8_t)psp_l8(e + 0xCDE); i < n && i < 12; i++) now |= psp_l32(e + 0xCE8 + 8 * i);
+    now = now >> 16 & 15;
+    uint32_t fire = now & ~was[own];
+    was[own] = now;
+    for (int k = 0; k < 4; k++) if (fire >> k & 1) {
+        Ctx c2 = c; c2.r[4] = f; c2.r[5] = (uint32_t)(first + k); c2.r[31] = 0;
+        sk_own = true; psp_call(c2, 0x0893D9A4u); sk_own = false;
+        if (logs < 40) { logs++; printf("sfx: habilidad %d del luchador %u: sfx %d pide el sonido %d\n", first == 37 ? 1 : 2, own, k + 1, first + k); }
+    }
+}
+static bool sk_auto(const Ctx& c) {   // the automatic sound of a skill whose animation has its own sfx events
+    uint32_t o = c.r[5], id = c.r[7], t = psp_l32(0x08A7DBC8u);
+    if (sk_own || id < 37 || id > 44 || o >= 8 || (c.r[6] & 0xFF) != o + 2 || !t) return false;
+    uint32_t base = psp_l32(t + 4), n = psp_l32(t);
+    for (uint32_t j = 0; base && j < n && j < 8; j++) {
+        uint32_t f = base + 0x1A90u * j;
+        if (psp_l32(f + 0xC) && psp_l32(f) == o) { int first = sk_first(f); return first && id - (uint32_t)first < 4u; }
+    }
+    return false;
+}
 // BT3 BtlAct_DashMoveHandler: dash start 0x23 at the water surface (flag 0x12), 0x39 submerged (flag 0x11); TTT asks 0x1E
 static bool wt_dash_sub(const Ctx& c) {
     int id = (int)c.r[7], o = (int)c.r[5];
@@ -1991,6 +2040,22 @@ static bool box_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
 // TTT_OBJ_LOG=1: object create / destroy with the pak handed in (model 002, textures 011) and the caller
 static bool obj_log_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_OBJ_LOG"); v = e && *e == '1'; } return v == 1; }
 static uint32_t obj_be32(uint32_t a) { uint32_t v = psp_l32(a); return v >> 24 | (v >> 8 & 0xFF00u) | (v << 8 & 0xFF0000u) | v << 24; }
+uint32_t psp_pak_holding(uint32_t addr, std::string* key);
+static void sk_log(const Ctx& c) {   // class 6 owner init (a technique starts): which technique pak of which character, and its main.dat
+    static int logs = 0;
+    if (logs >= 60) return;
+    uint32_t sk = psp_l32(c.r[5] + 0x20);
+    if (!sk || sk >= 0x10000000u) return;
+    logs++;
+    std::string key;
+    uint32_t base = psp_pak_holding(sk, &key);
+    int ent = -1;
+    if (base) { uint32_t n = obj_be32(base); for (uint32_t i = 0; i < n && i < 1024; i++) if (base + obj_be32(base + 4 + 4 * i) == sk) { ent = (int)i + 1; break; } }
+    uint32_t n = obj_be32(sk), o3 = n > 3 ? obj_be32(sk + 16) : 0, z3 = n > 3 ? obj_be32(sk + 20) - o3 : 0;
+    printf("tecnica: pak 0x%08X de %s (entrada %d del color), %u entradas, main.dat %u bytes, tipos %u partes %u\n", sk, base ? key.c_str() : "ninguna entrada conocida", ent, n, z3,
+           z3 >= 6 ? psp_l8(sk + o3 + 4) : 0, z3 >= 6 ? psp_l8(sk + o3 + 5) : 0);
+    fflush(stdout);
+}
 static void obj_pak(char* m, size_t n, uint32_t pak) {   // a model pak as the object loader reads it (entries 3 and 0xC, 1-based)
     uint32_t cnt = obj_be32(pak), o3 = obj_be32(pak + 12), z3 = obj_be32(pak + 16) - o3, oc = obj_be32(pak + 48), zc = obj_be32(pak + 52) - oc;
     uint32_t e3 = pak + o3, ec = pak + oc, w = psp_l32(ec + 0x48);
@@ -2074,6 +2139,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A82B1Cu) { boot_credits(c, orig); return; }
     if ((dir == 0x089BFD60u || dir == 0x089BFDB0u) && hs_wrap(dir, c, orig)) return;
     if ((dir == 0x088FE410u || dir == 0x088FE4E8u || dir == 0x088FE3BCu) && ar_wrap(dir, c, orig)) return;
+    if (dir == 0x088A0584u && !obj_log_on()) sk_log(c);
     if ((dir == 0x089AE0A4u || dir == 0x089AE1FCu || dir == 0x088A0584u) && obj_log_on()) { obj_log(dir, c, orig); return; }
     if (dir == 0x0880E0C8u) { orig(c); if (patch_bone_room.val && c.r[2] == 0x7700u) c.r[2] = 0xBC00u; return; }   // table 1 at +0x3BC0 fits bone ids up to 255
     AwScope aw_scope(dir);
@@ -2260,7 +2326,8 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x0892424Cu) { uint32_t v = c.r[4], info = c.r[6]; orig(c); be_hit(v, info); return; }   // 52b: hit receive
     if (dir == 0x08894ACCu) { if (be_on() && be_skip(c.r[4])) return; orig(c); return; }               // 52b: attacker release
-    if (dir == 0x0893CECCu) { if (wt_dash_sub(c)) return; orig(c); return; }   // BtlCharSnd_Request
+    if (dir == 0x0893CECCu) { if (sk_auto(c) || wt_dash_sub(c)) return; orig(c); return; }   // BtlCharSnd_Request
+    if (dir == 0x0893DB24u) { uint32_t f = c.r[4]; orig(c); skill_sfx(c, f); return; }   // technique voices
     if (dir == 0x0888C56Cu) { if (wt_piece(c)) return; orig(c); return; }   // EftWater_AddSplashAt
     if (dir == 0x088C9EF8u) {                 // ki blast carrier at real 60: life countdown +0x5A4 steps on even ticks only
         uint32_t d = psp_l32(c.r[4] + 0x38), life = psp_l32(d + 0x5A4);

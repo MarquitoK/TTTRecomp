@@ -19,6 +19,7 @@
 static uint32_t GP = 0;
 static uint32_t STACK_SIZE = 0x0A000000u;
 static uint32_t brk_free = 0x08C00000u;
+static const uint32_t VOL_LO = 0x0E000000u, VOL_HI = 0x0F400000u;   // the game's part of the volatile zone (20 MB): the reserve goes on above it
 static jmp_buf exit_jmp;
 static int last_hle = -1;
 static long total_hle = 0;
@@ -82,20 +83,26 @@ static uint32_t pa_take(uint32_t n, uint32_t align) {
 static uint32_t reserve_mem(uint32_t size_b, uint32_t align) {
     if (align < 64) align = 64;
     uint32_t n = (size_b + 63) & ~63u, d = (brk_free + align - 1) & ~(align - 1);
-    if (d + n > 0x0E000000u && !pa_in) {   // no room under the volatile zone: droppable caches first, then the pool's free runs
+    auto over = [&](uint32_t x) { return x + n > VOL_LO && x < VOL_HI; };
+    if (over(d) && !pa_in) {   // no room under the volatile zone: droppable caches first, then the pool's free runs
         static int logs = 0;
         if (psp_on_low) psp_on_low();
         pa_trim();
         d = (brk_free + align - 1) & ~(align - 1);
-        uint32_t p = d + n > 0x0E000000u ? pa_take(n, align) : 0;
-        if (logs++ < 30) { printf("memoria: bloque de %u KB sin sitio bajo 0x0E000000 (tope 0x%08X): %s\n", size_b / 1024, brk_free, p ? "servido del fondo del port" : d + n > 0x0E000000u ? "NO HAY SITIO" : "servido tras liberar"); fflush(stdout); }
+        uint32_t p = over(d) ? pa_take(n, align) : 0;
+        if (logs++ < 30) { printf("memoria: bloque de %u KB sin sitio bajo 0x0E000000 (tope 0x%08X): %s\n", size_b / 1024, brk_free, p ? "servido del fondo del port" : over(d) ? "va sobre la zona volatil del juego" : "servido tras liberar"); fflush(stdout); }
         if (p) {
             if (n_blocks < 512) { blocks[n_blocks].dir = p; blocks[n_blocks].size_b = size_b; n_blocks++; }
             return p;
         }
     }
+    if (over(d)) {
+        d = (VOL_HI + align - 1) & ~(align - 1);
+        static bool told = false;
+        if (!told) { told = true; printf("memoria: reserva llena bajo 0x0E000000 (tope 0x%08X), sigue en 0x%08X\n", brk_free, d); }
+    }
     brk_free = d + n;
-    if (brk_free > 0x0E000000u) printf("aviso: la memoria del juego pasa de 0x0E000000 y pisa la zona volatil (baja TTT_HEAP_KB)\n");
+    if (brk_free > 0x10000000u) printf("aviso: la memoria del port pasa de 0x10000000 (baja TTT_HEAP_KB)\n");
     if (n_blocks < 512) { blocks[n_blocks].dir = d; blocks[n_blocks].size_b = size_b; n_blocks++; }
     return d;
 }
@@ -109,12 +116,16 @@ static void pa_trim() {
     while (n_blocks > 0 && blocks[n_blocks - 1].dir >= brk_free) n_blocks--;
 }
 // port reserve: grows from the game's blocks up to the volatile zone (0x0E000000)
-uint32_t psp_reserve_left() { return brk_free < 0x0E000000u ? 0x0E000000u - brk_free : 0; }
+uint32_t psp_reserve_left() {
+    uint32_t hi = brk_free > VOL_HI ? brk_free : VOL_HI;
+    return (brk_free < VOL_LO ? VOL_LO - brk_free : 0) + (hi < 0x10000000u ? 0x10000000u - hi : 0);
+}
 uint32_t psp_reserve(uint32_t n) {
     static int logs = 0;
     pa_trim();
     if (n > psp_reserve_left() && pa_in && logs++ < 20) { printf("memoria: el fondo del port pide %u KB con solo %u KB libres (tope 0x%08X)\n", n / 1024, psp_reserve_left() / 1024, brk_free); fflush(stdout); }
-    if ((uint64_t)brk_free + n + 128 > 0x10000000ull) { printf("memoria: reserva de %u KB imposible, no se da\n", n / 1024); fflush(stdout); return 0; }
+    uint32_t rb = brk_free + n + 128 > VOL_LO && brk_free < VOL_HI ? VOL_HI : brk_free;
+    if ((uint64_t)rb + n + 128 > 0x10000000ull) { printf("memoria: reserva de %u KB imposible, no se da\n", n / 1024); fflush(stdout); return 0; }
     uint32_t d = reserve_mem(n, 64); memset(psp_p(d), 0, n); return d;
 }
 uint32_t psp_alloc(uint32_t n) {
