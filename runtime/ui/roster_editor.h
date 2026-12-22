@@ -25,7 +25,7 @@ enum { IDR_NEW = 3200, IDR_COPY, IDR_FORM, IDR_DEL, IDR_MOD_L, IDR_MOD, IDR_RESE
 
 struct ReRefs { std::string tfk[4], fuk[3][2]; std::vector<roster::VsLine> vs;   // characters named by key or id (roster.txt transform, fusion_N, intro, victory)
     bool any() const { for (auto& k : tfk) if (!k.empty()) return true; for (auto& f : fuk) if (!f[0].empty() || !f[1].empty()) return true; return !vs.empty(); } };
-struct ReChar { bool pcm = false, keyed = false, unlocked = true; std::string raw; int sysid = -1, donor = 3; std::string id, name[3], img[4], file[14], bt3[10], dmg[10], tex1[10], cname[10][2], tk[10][4][4]; std::map<std::string, std::string> lang; };   // cname: optional colour names (EN, ES)   // tex1: level 1 damage textures per colour ("on" = made on export, "mod:" = on disk)   // dmg: damaged costume per colour ("ttt:", "bt3:" or "dir:")   // file: "ttt:" pak or "dir:" folder; bt3: BT3 paks over a folder (\n)
+struct ReChar { bool pcm = false, keyed = false, unlocked = true; std::string raw, dir; int sysid = -1, donor = 3; std::string id, name[3], img[4], file[14], bt3[10], dmg[10], tex1[10], cname[10][2], tk[10][4][4]; std::map<std::string, std::string> lang; };   // cname: optional colour names (EN, ES)   // tex1: level 1 damage textures per colour ("on" = made on export, "mod:" = on disk)   // dmg: damaged costume per colour ("ttt:", "bt3:" or "dir:")   // file: "ttt:" pak or "dir:" folder; bt3: BT3 paks over a folder (\n)
 struct ReOrig { std::string name[3]; int newid = -1; };   // an original character: own names, own BT3 id
 struct ReItem { int sys, kind; };
 struct ReGrid { HWND h = nullptr; int mode = 0, cols = 4, scroll = 0, sel = -1, marker = -1; std::vector<ReItem> items; int locked = -1; int cw = 118, ch = 98, iw = 110, ih = 62; };   // mode 2 picker, 3 label picker
@@ -130,6 +130,23 @@ static int re_parent(int s) {   // base of the cell where s is a transformation,
     for (auto& c : re_cells) for (size_t j = 1; j < c.size(); j++) if (c[j] == s) return c[0];
     return -1;
 }
+// folder of a new character inside Packfile, grouped as the grid: <base>/1_Base and <base>/<n>_<ID> for the transformations of a new
+// character; alone, or under an original or BT3 character, Characters/<ID>
+static std::string re_folder(const ReChar& c) {
+    std::string flat = "Characters/" + c.id;
+    if (!c.keyed || c.id.empty()) return flat;
+    for (auto& cell : re_cells) {
+        size_t at = std::find(cell.begin(), cell.end(), c.sysid) - cell.begin();
+        if (at == cell.size()) continue;
+        const ReChar* b = re_find(cell[0]);
+        if (!b || !b->keyed || b->id.empty()) return flat;
+        if (at) return "Characters/" + b->id + "/" + std::to_string(at + 1) + "_" + c.id;
+        for (size_t j = 1; j < cell.size(); j++) { const ReChar* f = re_find(cell[j]); if (f && f->keyed) return flat + "/1_Base"; }
+        return flat;
+    }
+    return flat;
+}
+static std::string re_disk_folder(const ReChar& c) { return c.dir.empty() ? re_folder(c) : c.dir; }   // where its files are now in the edited mod
 static std::string re_inherit(int s, int l);
 static std::string re_form_own(int s);
 static std::string re_label(int s) {
@@ -897,7 +914,7 @@ static void re_panel() {
     if (!any) { re_grows.clear(); re_set_text(IDR_TITLE, "Select a cell"); re_filling = false; InvalidateRect(cm, nullptr, TRUE); return; }
     re_set_text(IDR_TITLE, re_label(s));
     if (s == -1) re_set_text(IDR_SUB, "Random cell, always the last one");
-    else if (nw) re_set_text(IDR_SUB, "New character\nPackfile/Characters/" + (c->id.empty() ? std::string("<ID>") : c->id));
+    else if (nw) re_set_text(IDR_SUB, "New character\nPackfile/" + (c->id.empty() ? std::string("Characters/<ID>") : re_folder(*c)));
     else re_set_text(IDR_SUB, "Original character" + std::string(re_final(s) != s ? ", originally BT3 id " + std::to_string(s) : ""));
     HWND sys = GetDlgItem(cm, IDR_SYS);
     SendMessageW(sys, CB_RESETCONTENT, 0, 0);
@@ -1393,7 +1410,7 @@ static std::string re_tex1_here(int s, int j, bool make = false) {   // the 1_p 
     int k = roster::group_vanilla(s);
     std::error_code ec;
     auto isd = [&](const std::string& p) { return !p.empty() && std::filesystem::is_directory(std::filesystem::u8path(p), ec); };
-    std::string col = n ? (n->id.empty() ? "" : "Characters/" + n->id + "/color_" + std::to_string(j + 1)) : psp_colour_folder(k, j);
+    std::string col = n ? (n->id.empty() ? "" : re_disk_folder(*n) + "/color_" + std::to_string(j + 1)) : psp_colour_folder(k, j);
     std::string mc = re_mod_src.empty() || col.empty() ? "" : re_mod_root + "/" + re_mod_src + "/Packfile/" + col;
     if (isd(mc + "/1_p")) return mc + "/1_p";
     if (!mc.empty() && make && isd(re_mod_root + "/" + re_mod_src)) { std::filesystem::create_directories(std::filesystem::u8path(mc + "/1_p"), ec); if (isd(mc + "/1_p")) return mc + "/1_p"; }
@@ -1479,7 +1496,7 @@ static void re_pre_cman() {
     auto isd = [&](const std::string& p) { return !p.empty() && std::filesystem::is_directory(std::filesystem::u8path(p), ec); };
     auto isf = [&](const std::string& p) { return !p.empty() && std::filesystem::is_regular_file(std::filesystem::u8path(p), ec); };
     for (int j = 0; j < RE_COLS; j++) {
-        std::string col = n ? (n->id.empty() ? "" : "Characters/" + n->id + "/color_" + std::to_string(j + 1)) : psp_colour_folder(k, j);
+        std::string col = n ? (n->id.empty() ? "" : re_disk_folder(*n) + "/color_" + std::to_string(j + 1)) : psp_colour_folder(k, j);
         if (col.empty()) continue;
         std::string mc = re_mod_src.empty() ? "" : re_mod_root + "/" + re_mod_src + "/Packfile/" + col, d;
         if (isd(mc)) d = isd(mc + "/1_p") ? mc + "/1_p" : mc;
@@ -1818,7 +1835,7 @@ static void re_command(int id, int code) {
             cm_notify(L"The ID is the character's folder name: letters, numbers, _ and - only, no spaces");
         }
         c->id = clean;
-        re_set_text(IDR_SUB, "New character, BT3 id " + std::to_string(s) + "\nPackfile/Characters/" + (clean.empty() ? std::string("<ID>") : clean));
+        re_set_text(IDR_SUB, "New character, BT3 id " + std::to_string(s) + "\nPackfile/" + (clean.empty() ? std::string("Characters/<ID>") : re_folder(*c)));
         for (int l = 0; l < 3; l++) SendMessageW(GetDlgItem(cm, IDR_N0 + l), EM_SETCUEBANNER, TRUE, (LPARAM)mw_w(clean).c_str());
         if (c->name[0].empty()) re_set_text(IDR_TITLE, re_label(s));
         InvalidateRect(re_main.h, nullptr, FALSE); InvalidateRect(re_forms.h, nullptr, FALSE);
@@ -1931,7 +1948,9 @@ static std::vector<std::string> re_load_mod(const std::string& root, const std::
             rf.vs = x.vs;
             if (rf.any()) re_refs[c.sysid] = rf;
         }
-        if (!x.folder.empty() && x.folder != "Characters/" + x.id) c.raw += "folder = " + x.folder + "\n";
+        size_t fsl = x.folder.compare(0, 11, "Characters/") ? 0 : x.folder.find('/', 11);
+        bool fok = x.folder.empty() || (fsl && (fsl == std::string::npos || (c.keyed && x.folder.find('/', fsl + 1) == std::string::npos)));   // Characters/<ID> or <base>/<n>_<ID>
+        if (!fok) c.raw += "folder = " + x.folder + "\n";
         for (const std::string& sub : {c.id, c.keyed ? std::string() : std::to_string(x.sysid)}) {
             if (sub.empty()) continue;
             std::string b = root + "/" + mod + "/Roster/" + sub + "/";
@@ -1944,7 +1963,8 @@ static std::vector<std::string> re_load_mod(const std::string& root, const std::
         }
         for (int k = 0; k < 3; k++) for (int l = 0; l < 4; l++) re_lab[c.sysid].ref[k][l] = x.lab.ref[k][l];
         std::string folder = !x.folder.empty() ? x.folder : c.id.empty() ? "" : "Characters/" + c.id;
-        if (!folder.empty() && folder.compare(0, 11, "Characters/") == 0 && folder.find('/', 11) == std::string::npos) {
+        if (!folder.empty() && fok) {
+            c.dir = folder;
             std::string b = root + "/" + mod + "/Packfile/" + folder + "/";
             folders.push_back(folder);
             for (int j = 0; j <= RF_SFX; j++) {
@@ -2215,6 +2235,50 @@ static void re_sync_gone() {
         for (auto& l : o.second.lang) keep(l.second);
     }
 }
+// after a save in the mod's folder: the sources read from a character's old folder point to its new one
+static void re_saved() {
+    if (re_mod_src.empty()) return;
+    std::string base = re_mod_root + "/" + re_mod_src + "/", bn = re_norm(base) + "/";
+    std::vector<std::pair<std::string, std::string>> mv;
+    for (auto& c : re_chars) {
+        std::string now = c.raw.find("folder = ") == std::string::npos ? re_folder(c) : "Characters/" + c.id;
+        if (!c.dir.empty() && c.dir != now) mv.push_back({c.dir, now});
+        c.dir = now;
+    }
+    if (mv.empty()) return;
+    auto one = [&](const std::string& p) {
+        std::string n = re_norm(p);
+        if (n.compare(0, bn.size(), bn)) return p;
+        for (auto& m : mv) {
+            std::string k = "packfile/" + roster::low(m.first);
+            size_t a = n.compare(bn.size(), 9, "packfile/") ? n.find("/packfile/", bn.size()) : bn.size() - 1;
+            if (a == std::string::npos || n.compare(a + 1, k.size(), k)) continue;
+            size_t e = a + 1 + k.size();
+            if (e < n.size() && n[e] != '/') continue;
+            std::string r = n.substr(e), s = p;
+            for (auto& ch : s) if (ch == '\\') ch = '/';
+            if (s.size() >= r.size() && roster::low(s.substr(s.size() - r.size())) == r) r = s.substr(s.size() - r.size());
+            return base + n.substr(bn.size(), a + 1 - bn.size()) + "Packfile/" + m.second + r;
+        }
+        return p;
+    };
+    auto fix = [&](std::string& v) {   // a 4-letter kind, then one path per line
+        if (v.size() <= 4) return;
+        std::string o = v.substr(0, 4);
+        for (size_t a = 4; a <= v.size();) { size_t b = v.find('\n', a); if (b == std::string::npos) b = v.size(); o += (a > 4 ? "\n" : "") + one(v.substr(a, b - a)); a = b + 1; }
+        v = o;
+    };
+    auto list = [&](std::string& v) { std::string t = "xxx:" + v; if (!v.empty()) { fix(t); v = t.substr(4); } };
+    for (auto& c : re_chars) {
+        for (auto& f : c.file) fix(f);
+        for (auto& f : c.bt3) list(f);
+        for (auto& f : c.dmg) fix(f);
+        for (auto& f : c.tex1) if (f.size() > 4 && f[3] == ':') fix(f); else if (f.size() > 5 && f[4] == ':') { std::string t = "xxx:" + f.substr(5); fix(t); f = f.substr(0, 5) + t.substr(4); }
+        for (auto& a : c.tk) for (auto& b : a) for (auto& f : b) fix(f);
+        for (auto& l : c.lang) fix(l.second);
+    }
+    printf("mods: %d personajes cambiaron de carpeta\n", (int)mv.size());
+}
 static bool pe_export(const ReAdd& add, int& files, std::wstring& err);
 static std::string re_refs_keys(int s) {
     auto it = re_refs.find(s);
@@ -2256,6 +2320,7 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
         t += re_form_keys(c.sysid);
         t += re_lab_keys(c.sysid);
         t += re_refs_keys(c.sysid);
+        if (c.raw.find("folder = ") == std::string::npos && re_folder(c) != "Characters/" + c.id) t += "folder = " + re_folder(c) + "\n";
         t += c.raw;
     }
     std::set<int> origs;
@@ -2290,7 +2355,7 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
         }
     }
     for (auto& c : re_chars) {
-        std::string pf = "Packfile/Characters/" + c.id;
+        std::string cf = c.raw.find("folder = ") == std::string::npos ? re_folder(c) : "Characters/" + c.id, pf = "Packfile/" + cf;
         for (int j = 0; j < 4; j++) if (!c.img[j].empty() && !re_add_file(add, "Roster/" + c.id + "/" + RE_IMG[j] + ".png", c.img[j], files)) { err = L"Cannot read " + mw_w(c.img[j]); return false; }
         for (int j = 0; j < RF_N; j++) {
             if (c.file[j].empty()) continue;
@@ -2324,7 +2389,7 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
             if (!ok) { err = L"Cannot read the files of " + mw_w(c.id) + L" " + RE_FILE_N(j); return false; }
         }
         for (auto& l : c.lang)
-            if (l.second.size() > 4 && !re_add_dir(add, "Lang/" + l.first + "/Packfile/Characters/" + c.id + "/Voices", l.second.substr(4), files)) { err = L"Cannot read the " + mw_w(l.first) + L" voices of " + mw_w(c.id); return false; }
+            if (l.second.size() > 4 && !re_add_dir(add, "Lang/" + l.first + "/Packfile/" + cf + "/Voices", l.second.substr(4), files)) { err = L"Cannot read the " + mw_w(l.first) + L" voices of " + mw_w(c.id); return false; }
         for (int j = 0; j < RE_COLS; j++)
             if (!re_dmg_export(add, pf + "/color_" + std::to_string(j + 1) + "/1_p_dmg", c.dmg[j], files)) { err = L"Cannot read the files of " + mw_w(c.id) + L" " + RE_DMG_N(j); return false; }
         for (int j = 0; j < RE_COLS; j++)

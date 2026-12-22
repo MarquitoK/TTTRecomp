@@ -382,6 +382,7 @@ static void cm_create(bool restart = true, bool install = false) {
             if (d.generic_u8string().size() > pr.generic_u8string().size() && std::filesystem::is_empty(d, e2) && std::filesystem::remove(d, e2)) up.insert(d.parent_path().u8string());
         }
         printf("mods: guardado en su carpeta %s: %d copiados, %d escritos, %d sin cambios, %d borrados\n", id.c_str(), n_copy, n_write, n_same, n_del);
+        if (roster) re_saved();
         mt_saved();
     } else if (ok) ok = z.finish(); else if (z.f) fclose(z.f);
     lap(3);
@@ -454,6 +455,17 @@ static void cm_load_mod(int k) {
     cm_content.clear();
     std::string base = root + "/" + mod;
     if (std::filesystem::is_directory(std::filesystem::u8path(base + "/Shared"), ec)) cm_push(base + "/Shared", "", "Shared", true);
+    auto chars = [&](const std::filesystem::path& q, const std::string& r, const std::string& rel, const std::string& top, bool dir) {   // a character folder the roster does not carry; a grouped one, by its members
+        if (std::find(skip.begin(), skip.end(), r) != skip.end()) return;
+        bool group = false;
+        for (auto& x : skip) group = group || !x.compare(0, r.size() + 1, r + "/");
+        if (!group) { cm_push(q.u8string(), rel, top, dir); return; }
+        std::error_code e2;
+        for (auto& w : std::filesystem::directory_iterator(q, e2)) {
+            std::string wn = "/" + w.path().filename().u8string();
+            if (std::find(skip.begin(), skip.end(), r + wn) == skip.end()) cm_push(w.path().u8string(), rel + wn, top, w.is_directory(e2));
+        }
+    };
     std::string pk = base + "/Packfile";
     for (auto& p : std::filesystem::directory_iterator(std::filesystem::u8path(pk), ec)) {
         std::string n = p.path().filename().u8string();
@@ -489,8 +501,7 @@ static void cm_load_mod(int k) {
         if (n != "Characters" || !p.is_directory(ec)) { cm_push(p.path().u8string(), n, "Packfile", p.is_directory(ec)); continue; }
         for (auto& q : std::filesystem::directory_iterator(p.path(), ec)) {
             std::string r = "Characters/" + q.path().filename().u8string();
-            if (std::find(skip.begin(), skip.end(), r) != skip.end()) continue;
-            cm_push(q.path().u8string(), r, "Packfile", q.is_directory(ec));
+            chars(q.path(), r, r, "Packfile", q.is_directory(ec));
         }
     }
     auto isf = [&](const std::string& p) { return std::filesystem::is_regular_file(std::filesystem::u8path(p), ec); };
@@ -519,7 +530,7 @@ static void cm_load_mod(int k) {
                     if (yn != "Characters" || !y.is_directory(ec)) { cm_push(y.path().u8string(), r + "/" + yn, n, y.is_directory(ec)); continue; }
                     for (auto& z : std::filesystem::directory_iterator(y.path(), ec)) {
                         std::string c = "Characters/" + z.path().filename().u8string();
-                        if (std::find(skip.begin(), skip.end(), c) == skip.end()) cm_push(z.path().u8string(), r + "/" + c, n, z.is_directory(ec));
+                        chars(z.path(), c, r + "/" + c, n, z.is_directory(ec));
                     }
                 }
             }

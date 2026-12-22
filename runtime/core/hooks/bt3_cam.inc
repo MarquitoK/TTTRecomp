@@ -540,6 +540,7 @@ static bool pw_cam(const Ctx& c, uint32_t pe, uint32_t pa) {
     float A[3], B[3], LA[3], LB[3];
     bc_v(pwc_a + 0x40, A); bc_v(pwc_b + 0x40, B); bc_look(pwc_a, LA); bc_look(pwc_b, LB);
     float M[3] = {(A[0] + B[0]) * 0.5f, (LA[1] + LB[1]) * 0.5f, (A[2] + B[2]) * 0.5f};
+    if (pw_midok) { M[0] = pw_mid[0]; M[2] = pw_mid[1]; }   // the palms, not the middle of two bodies of different size
     float h = std::max(bc_h(pwc_a), bc_h(pwc_b)), dx = B[0] - A[0], dz = B[2] - A[2], l = sqrtf(dx * dx + dz * dz);
     float ux = l > 0.01f ? dx / l : 0.0f, uz = l > 0.01f ? dz / l : 1.0f, nx = uz, nz = -ux;
     if (pwc_side == 0.0f) {

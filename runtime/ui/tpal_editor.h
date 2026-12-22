@@ -66,7 +66,7 @@ static MtCol mt_col(int s, int j) {
     bool any = false;
     if (ReChar* n = re_find(s)) {
         if (n->file[j].size() <= 4 || n->id.empty()) return c;
-        c.rel = "Packfile/Characters/" + n->id + "/color_" + std::to_string(j + 1);
+        c.rel = "Packfile/" + re_folder(*n) + "/color_" + std::to_string(j + 1);
         if (!take(n, n->file[j], false)) return c;
         any = true;
     } else {

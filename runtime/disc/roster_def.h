@@ -380,7 +380,7 @@ inline void load(const std::string& root, const std::vector<std::string>& ids) {
                 if (vanilla(o)) { c.parent = o; continue; }   // an original base: its name is served by the text hook
                 c.parent = -1;
             }
-            for (int l = 0; l < 3; l++) if (c.name[l].empty()) c.name[l] = p ? p->name[l] : !c.name[0].empty() ? c.name[0] : c.folder.substr(c.folder.find_last_of('/') + 1);
+            for (int l = 0; l < 3; l++) if (c.name[l].empty()) c.name[l] = p ? p->name[l] : !c.name[0].empty() ? c.name[0] : !c.key.empty() ? c.key : c.folder.substr(c.folder.find_last_of('/') + 1);
         }
 }
 

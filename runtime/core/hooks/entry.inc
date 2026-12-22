@@ -2,7 +2,6 @@ int psp_song_play_id(int id);
 void psp_hook(uint32_t dir, Ctx& c) {
     if (dir == 0x08A3B28Cu) mpm_box(c);
     if (dir == 0x08A2F7CCu) box_note(c.r[4], c.r[5]);
-    if (dir == 0x0883A430u) vw_request(c);
     if (dir == 0x0883A430u) lip_voice_start(c);   // which fighter speaks (lip sync)
     if (dir == 0x0883A430u && c.r[5] == 0) {   // a new song of the stage select (battle start, original menu preview): its own entry
         int id = (int16_t)c.r[7], to = psp_song_play_id(id);
@@ -14,6 +13,7 @@ void psp_hook(uint32_t dir, Ctx& c) {
                              dir == 0x0883A430u ? (" id " + std::to_string(c.r[7])).c_str() : "", c.r[31] - 8, psp_bank_current() >= 0 ? BANKS[psp_bank_current()].indice : -1);
     }
     if (dir == 0x089B1A58u) { anim_vb = psp_l32(0x08A78E14u); events_note(c.r[4]); events_fx(c, c.r[4]); }
+    if (dir == 0x089B29ECu && pw_plan) pw_arms(c.r[4]);
     if (dir == 0x089D8148u) pw_prompt(c);   // rush clash prompt with Triangle (sz_mech.inc)
     if (dir == 0x089D8148u || dir == 0x089D82A0u) prompt_note(c, dir, lmp_hk < 0 ? 0 : lmp_hk);
     // TTT_SCREENS=1: traces the screen manager of the name overlay

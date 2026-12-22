@@ -470,7 +470,7 @@ static bool pwc_on = false;
 static bool pwc_arm = false;
 static int pwc_t0 = -1;
 static const float PW_SEP = 20.4f;   // root separation the power_in / power_loop animations were made for
-static uint32_t pw_opp[4], pw_own = 0;
+static uint32_t pw_opp[4], pw_own = 0, pw_big = 9;   // pw_big: the fighter that keeps its height
 static float pw_mid[2], pw_dir[2];
 static bool pw_midok = false;
 static uint32_t pwf_v[4][8];   // pose at the start of the struggle: position +0x40..+0x48, facing +0x50..+0x58, direction +0xD0 / +0xD4
@@ -493,16 +493,168 @@ static void pw_flag(uint32_t cb, int n) {
     psp_s8(p, 1);
     psp_s8(p + 0x4E6, st);
 }
+static bool pw_no_grab(Ctx& c, uint32_t atk, uint32_t def) {   // the throw test's own rules: size 4 (giants), or ability 0x4000 against a grab that has the bit
+    uint32_t e = entity_of(def), p = e ? psp_l32(e + 0x91C) : 0;
+    if (!guest_ptr(p)) return false;
+    return (int8_t)psp_l8(p + 2) == 4 || ((psp_l32(p + 0x18) & 0x4000u) && (kai_guest(c, 0x0899DBC8u, atk) & 0x4000u));
+}
 static void pw_throw(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t a = c.r[4], b = c.r[5], ka = guest_ptr(a) ? psp_l32(a) : 9, kb = guest_ptr(b) ? psp_l32(b) : 9;
     if (!pw_on() || ka >= 4 || kb >= 4 || pw_st[ka] || pw_st[kb] || !pw_grab_act(psp_l32(a + 0x984)) || !pw_grab_act(psp_l32(b + 0x984))) { orig(c); return; }
     uint32_t id = kai_guest(c, 0x0899AC48u, a), behind = kai_guest(c, 0x0891B084u, a, b);
     if (pw_logs < 40) { pw_logs++; printf("power: tick %u, agarre del lado %u contra %u que tambien agarra (ataque 0x%X, por la espalda %u)\n", pw_tk, ka, kb, id, behind); }
     if (id != 0x55u || behind) { orig(c); return; }
+    if (pw_no_grab(c, a, b) || pw_no_grab(c, b, a)) {
+        if (pw_logs < 40) { pw_logs++; printf("power: uno de los dos no puede recibir agarres, sin forcejeo\n"); }
+        orig(c); return;
+    }
     pw_flag(a, 0x85); pw_flag(b, 0x85);
     pwc_arm = true; pwc_t0 = -1; pw_midok = false; pw_opp[ka] = b; pw_opp[kb] = a;
     pw_st[ka] = pw_st[kb] = 1; pw_wait[ka] = pw_wait[kb] = 0; pw_win[ka] = pw_win[kb] = false; pw_inph[ka] = pw_inph[kb] = true;
     c.r[2] = 1;
+}
+// hands of the pair: the last pose of power_in (= the loop pose) on each fighter's own skeleton gives where its palms end; the root
+// distance to the contact point, the height of the smaller fighter and a small turn of both arms make the four palms meet
+static float pw_q[71][4], pw_p[71][3];
+static bool pw_hasp[71], pw_pose = false;
+static float pw_dist[4], pw_dy[4], pw_yaw[4], pw_corr[2], pw_w[4];
+static uint32_t pw_ent[4], pw_y0[4], pw_qa[4][2][4];
+static int pw_loopn = 0, pw_down[4];
+static bool pw_plan = false;
+static const float PW_PALM = 10.2f / 9.58f;   // Goku: palm 10.2 ahead of the root with the wrist at 9.58
+static void pw_qmul(const float* a, const float* b, float* o) {
+    float r[4] = {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+    memcpy(o, r, 16);
+}
+static void pw_read_pose(uint32_t an) {   // unpacked ANM: length +2, track offsets +6 (x4), last key of each
+    if (pw_pose || !guest_ptr(an) || (psp_l32(an) & 0xFF) != 0x61) return;
+    for (int b = 0; b < 71; b++) {
+        uint32_t o = an + 4u * (uint32_t)(psp_l16(an + 6 + 2 * b) & 0xFFFF), n;
+        pw_q[b][0] = pw_q[b][1] = pw_q[b][2] = 0; pw_q[b][3] = 1; pw_hasp[b] = false;
+        if (o == an || !(n = psp_l16(o + 2) & 0xFFFF) || n > 4000) continue;
+        bool rot = psp_l16(o) & 1;
+        uint32_t q = rot ? o + 4 + 8 * (n - 1) : o + 4 + 24 * (n - 1) + 16;
+        uint64_t v = (uint64_t)psp_l32(q + 4) << 32 | psp_l32(q);
+        float e[3], m = 1;
+        for (int i = 0; i < 3; i++) { e[i] = (float)((v >> (20 * i)) & 0xFFFFF) * (1.41421356f / 1048576.0f) - 0.70710678f; m -= e[i] * e[i]; }
+        int k = (int)(v >> 60) & 3, j = 0;
+        for (int i = 0; i < 4; i++) pw_q[b][i] = i == k ? sqrtf(std::max(0.0f, m)) : e[j++];
+        if (!rot) { for (int i = 0; i < 3; i++) pw_p[b][i] = lf(q - 16 + 4 * i); pw_hasp[b] = true; }
+    }
+    pw_pose = true;
+}
+// {ahead, up, half width} of the wrists 0x15 / 0x23 from the root, arms turned by yaw at the shoulders 0x13 / 0x21
+static bool pw_hands(uint32_t ent, float yaw, float* out) {
+    uint32_t hdr = guest_ptr(ent) ? psp_l32(ent + 0x14) : 0, bt = guest_ptr(hdr) ? psp_l32(hdr + 0x50) : 0, nb = bt ? psp_l32(hdr + 8) : 0;
+    if (!pw_pose || !bt || nb > 256) return false;
+    if (bt < 0x08000000u) bt += hdr;
+    struct N { float q[4], p[3]; } st[64], cur = {{0, 0, 0, 1}, {0, 0, 0}};
+    int sp = 0, got = 0;
+    float h[2][3];
+    for (uint32_t i = 0; i < nb; i++) {
+        uint32_t o = bt + 0xA0 * i, b = psp_l16(o + 0xA) & 0xFF, pop = psp_l16(o + 4) & 0xFFFF;
+        if (sp >= 64) return false;
+        st[sp++] = cur;
+        float v[3], t[3], id[4] = {0, 0, 0, 1};
+        for (int j = 0; j < 3; j++) v[j] = b < 71 && pw_hasp[b] ? pw_p[b][j] : lf(o + 0x30 + 4 * j);
+        const float* q = cur.q;
+        for (int j = 0; j < 3; j++) t[j] = 2 * (q[(j + 1) % 3] * v[(j + 2) % 3] - q[(j + 2) % 3] * v[(j + 1) % 3]);
+        for (int j = 0; j < 3; j++) cur.p[j] += v[j] + q[3] * t[j] + q[(j + 1) % 3] * t[(j + 2) % 3] - q[(j + 2) % 3] * t[(j + 1) % 3];
+        pw_qmul(st[sp - 1].q, b < 71 ? pw_q[b] : id, cur.q);
+        if (b == 0x13 || b == 0x21) { float a = (b == 0x13 ? yaw : -yaw) * 0.5f, r[4] = {0, sinf(a), 0, cosf(a)}; pw_qmul(r, cur.q, cur.q); }
+        if (b == 0x15 || b == 0x23) { memcpy(h[b == 0x23], cur.p, 12); got |= b == 0x15 ? 1 : 2; }
+        if (got == 3) break;
+        for (; pop; pop--) { if (!sp) return false; cur = st[--sp]; }
+    }
+    if (got != 3) return false;
+    float s = sqrtf(lf(ent + 0x9C0) * lf(ent + 0x9C0) + lf(ent + 0x9C4) * lf(ent + 0x9C4) + lf(ent + 0x9C8) * lf(ent + 0x9C8));
+    if (!(s > 0.2f && s < 5.0f)) s = 1;
+    out[0] = -0.5f * (h[0][2] + h[1][2]) * s; out[1] = -0.5f * (h[0][1] + h[1][1]) * s; out[2] = 0.5f * (h[1][0] - h[0][0]) * s;
+    return out[0] > 1.0f && out[0] < 60.0f;
+}
+static void pw_make_plan(uint32_t a, uint32_t ka, uint32_t b, uint32_t kb) {
+    uint32_t cb[2] = {a, b}, k[2] = {ka, kb};
+    float h[2][3], y[2];
+    pw_plan = false; pw_corr[0] = pw_corr[1] = 0; pw_loopn = 0;
+    for (int i = 0; i < 2; i++) {
+        pw_ent[k[i]] = entity_of(cb[i]); pw_yaw[k[i]] = pw_dy[k[i]] = pw_w[k[i]] = 0; pw_dist[k[i]] = PW_SEP * 0.5f; pw_down[k[i]] = 0;
+        memset(pw_qa[k[i]], 0, sizeof pw_qa[0]);
+        if (!pw_hands(pw_ent[k[i]], 0, h[i])) { printf("power: lado %u sin pose de manos, separacion fija\n", k[i]); return; }
+        y[i] = lf(cb[i] + 0x44);
+    }
+    float w = 0.5f * (h[0][2] + h[1][2]);
+    for (int i = 0; i < 2; i++) for (int n = 0; n < 4; n++) {   // arm turn that puts the palms at the common width
+        float u[3], v[3], g = pw_yaw[k[i]];
+        if (!pw_hands(pw_ent[k[i]], g, u) || !pw_hands(pw_ent[k[i]], g + 0.02f, v) || fabsf(v[2] - u[2]) < 1e-4f) break;
+        pw_yaw[k[i]] = std::min(0.35f, std::max(-0.35f, g + (w - u[2]) * 0.02f / (v[2] - u[2])));
+    }
+    for (int i = 0; i < 2; i++) { pw_hands(pw_ent[k[i]], pw_yaw[k[i]], h[i]); pw_dist[k[i]] = h[i][0] * PW_PALM; }
+    float hy[2] = {y[0] - h[0][1], y[1] - h[1][1]};   // up is -Y
+    int big = fabsf(h[0][0] - h[1][0]) < 0.05f ? (hy[0] <= hy[1] ? 0 : 1) : h[0][0] > h[1][0] ? 0 : 1;
+    if (hy[big] > hy[1 - big] && y[1 - big] > y[big] - 0.5f) big = 1 - big;   // on level ground nobody goes down
+    pw_big = k[big];
+    pw_dy[k[1 - big]] = hy[big] - hy[1 - big];
+    pw_plan = true;
+    for (int i = 0; i < 2; i++) printf("power: manos del lado %u: delante %.2f, altura %.2f, ancho %.2f, giro %.3f, sube %.2f\n", k[i], h[i][0], h[i][1], h[i][2], pw_yaw[k[i]], -pw_dy[k[i]]);
+}
+static float pw_sm(float x) { x = std::min(1.0f, std::max(0.0f, x)); return x * x * (3 - 2 * x); }
+// each tick of the struggle: height, distance and arm turn come in with power_in (contact at frame 24) and leave with the result
+static void pw_hold(uint32_t cb, uint32_t k, uint32_t an) {
+    if (!pw_plan) return;
+    uint32_t o = pw_opp[k], ent = pw_ent[k];
+    float fr = guest_ptr(ent) ? lf(ent + 0xC98) : 0, up = pw_inph[k] ? pw_sm(fr / 22.0f) : 1.0f;
+    pw_w[k] = pw_inph[k] ? pw_sm((fr - 16.0f) / 8.0f) : 1.0f;
+    if (an != 0x173u && an != 0x174u) {
+        float d = 1.0f - pw_sm((float)++pw_down[k] / (battle60() ? 16.0f : 8.0f));
+        up = d; pw_w[k] = d;
+    } else if (k == pw_own && guest_ptr(o) && !pw_inph[k] && ++pw_loopn > 6) {   // what is left between the real palms
+        float H[2][3]; bool ok = true;
+        for (int i = 0; i < 2; i++) {
+            uint32_t e = pw_ent[i ? psp_l32(o) & 3 : k], r = guest_ptr(e) ? psp_l32(e + 0xDAC + 4 * 0x15) : 0, l = guest_ptr(e) ? psp_l32(e + 0xDAC + 4 * 0x23) : 0;
+            if (!guest_ptr(r) || !guest_ptr(l)) { ok = false; break; }
+            for (int j = 0; j < 3; j++) H[i][j] = 0.5f * (lf(r + 0x40 + 4 * j) + lf(l + 0x40 + 4 * j));
+        }
+        if (ok) {
+            uint32_t ko = psp_l32(o) & 3;
+            float gap = (H[1][0] - H[0][0]) * pw_dir[0] + (H[1][2] - H[0][2]) * pw_dir[1] - (pw_dist[k] + pw_dist[ko]) * (1 - 1 / PW_PALM);
+            float ey = pw_big == k ? H[0][1] - H[1][1] : H[1][1] - H[0][1];
+            if (pw_loopn == 7 && pw_logs < 40) { pw_logs++; printf("power: manos medidas, separacion sobrante %.2f, altura %.2f\n", gap, ey); }
+            float g = battle60() ? 0.06f : 0.12f;
+            pw_corr[0] = std::min(4.0f, std::max(-4.0f, pw_corr[0] + g * gap));
+            pw_corr[1] = std::min(4.0f, std::max(-4.0f, pw_corr[1] + g * ey));
+        }
+    }
+    FReg v;
+    float sg = k == pw_own ? -1.0f : 1.0f, d = pw_dist[k] - 0.5f * pw_corr[0];
+    v.f = pw_mid[0] + pw_dir[0] * d * sg; pwf_v[k][0] = v.u;
+    v.f = pw_mid[1] + pw_dir[1] * d * sg; pwf_v[k][2] = v.u;
+    v.u = pw_y0[k]; v.f += (pw_dy[k] + (k == pw_big ? 0.0f : pw_corr[1])) * up; pwf_v[k][1] = v.u;
+}
+// bone walk 0x089B29EC, before it: the arm turn goes into the local rotation of both shoulders (once per sampled pose)
+static void pw_arms(uint32_t ent) {
+    for (int k = 0; k < 4; k++) {
+        if (pw_st[k] != 2 || !pw_plan || pw_ent[k] != ent) continue;
+        for (int i = 0; i < 2; i++) {
+            float a = (i ? -pw_yaw[k] : pw_yaw[k]) * pw_w[k];
+            uint32_t b = psp_l32(ent + 0xDAC + 4 * (i ? 0x21 : 0x13));
+            if (fabsf(a) < 1e-4f || !guest_ptr(b)) continue;
+            uint32_t now[4]; for (int j = 0; j < 4; j++) now[j] = psp_l32(b + 0xA0 + 4 * j);
+            if (!memcmp(now, pw_qa[k][i], 16)) continue;
+            float ax[3], n = 0;   // the vertical axis seen from the parent
+            for (int j = 0; j < 3; j++) {
+                float r0 = lf(b + 0x50 + 16 * j), r1 = lf(b + 0x54 + 16 * j), r2 = lf(b + 0x58 + 16 * j), l = sqrtf(r0 * r0 + r1 * r1 + r2 * r2);
+                ax[j] = l > 1e-4f ? r1 / l : 0; n += ax[j] * ax[j];
+            }
+            if (!(n > 0.9f && n < 1.1f)) continue;
+            float s = sinf(a * 0.5f) / sqrtf(n), r[4] = {ax[0] * s, ax[1] * s, ax[2] * s, cosf(a * 0.5f)}, q[4];
+            memcpy(q, now, 16);
+            pw_qmul(r, q, q);
+            for (int j = 0; j < 4; j++) ef(b + 0xA0 + 4 * j, q[j]);
+            memcpy(pw_qa[k][i], q, 16);
+        }
+        return;
+    }
 }
 static void pw_place(uint32_t cb, uint32_t k) {
     uint32_t o = pw_opp[k];
@@ -512,10 +664,12 @@ static void pw_place(uint32_t cb, uint32_t k) {
         float dx = ox.f - x.f, dz = oz.f - z.f, l = sqrtf(dx * dx + dz * dz);
         if (l < 0.01f) return;
         pw_mid[0] = (x.f + ox.f) * 0.5f; pw_mid[1] = (z.f + oz.f) * 0.5f; pw_dir[0] = dx / l; pw_dir[1] = dz / l; pw_own = k; pw_midok = true;
-        printf("power: tick %u, lado %u entra al forcejeo, separacion %.2f -> %.2f\n", pw_tk, k, l, PW_SEP);
+        pw_make_plan(cb, k, o, psp_l32(o) & 3);
+        printf("power: tick %u, lado %u entra al forcejeo, separacion %.2f -> %.2f\n", pw_tk, k, l, pw_dist[k] + pw_dist[psp_l32(o) & 3]);
     }
-    float sg = k == pw_own ? -0.5f : 0.5f;
-    x.f = pw_mid[0] + pw_dir[0] * PW_SEP * sg; z.f = pw_mid[1] + pw_dir[1] * PW_SEP * sg;
+    float sg = k == pw_own ? -pw_dist[k] : pw_dist[k];
+    pw_y0[k] = pwf_v[k][1];
+    x.f = pw_mid[0] + pw_dir[0] * sg; z.f = pw_mid[1] + pw_dir[1] * sg;
     pwf_v[k][0] = x.u; pwf_v[k][2] = z.u;
     psp_s32(cb + 0x40, x.u); psp_s32(cb + 0x48, z.u);
     if (pwc_t0 < 0) pwc_t0 = pwc_on ? pwc_t : 0;
@@ -546,10 +700,11 @@ static void pw_tick(Ctx& c, uint32_t cb, uint32_t k) {
             FReg y0, y1; y0.u = pwf_v[k][4]; y1.u = psp_l32(cb + 0x54);
             static int flogs = 0;
             if (fabsf(y1.f - y0.f) > 0.01f && flogs < 8) { flogs++; printf("power: lado %u giraba (orientacion %.3f -> %.3f), se mantiene\n", k, y0.f, y1.f); }
+            pw_hold(cb, k, an);
             for (int i = 0; i < 8; i++) psp_s32(cb + PWF_OFF[i], pwf_v[k][i]);
         }
         if (a == 0x109u && an == 0x175u && !pw_win[k]) pw_win[k] = true;
-        else if (a != 0x109u) pw_st[k] = a == 0x6Eu ? 3 : 0;
+        else if (a != 0x109u) { pw_st[k] = a == 0x6Eu ? 3 : 0; if (pw_plan) psp_s32(cb + 0x44, pw_y0[k]); }
     } else if (pw_st[k] == 3 && a != 0x6Eu) pw_st[k] = 0;
 }
 static void pw_forced(uint32_t cb, uint32_t k) {
@@ -572,6 +727,7 @@ static bool pw_anim(Ctx& c, void (*orig)(Ctx&)) {   // 0x089B0278(ent, dest, mot
     psp_s32(p, alt[w]);
     orig(c);
     psp_s32(p, keep);
+    if (!w) pw_read_pose(c.r[2]);
     return true;
 }
 static bool pw_shared() { for (int i = 0; i < 4; i++) if (pw_st[i] == 1 || pw_st[i] == 2) return true; return false; }

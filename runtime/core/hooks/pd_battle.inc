@@ -139,7 +139,12 @@ static void pd_reserve(int t, uint32_t f, int k) {
     psp_s8(r + 0x80, (uint8_t)(M.g[9] & 0xFF)); psp_s8(r + 0x84, 0);
     for (int i = 0; i < 21; i++) psp_s32(r + 0x5C + 4 * i, M.g[i]);
 }
+static void pd_drop() {   // the fighters are gone: no switch in flight may write through their old address
+    for (int t = 0; t < 2; t++) { pd_t[t].sw_to = -1; pd_t[t].sw_st = 0; pd_t[t].f = 0; pd_t[t].fzc = -1; }
+    pd_req.store(0); pd_pk.store(0); pd_slot.store(0);
+}
 static void pd_reset() {
+    pd_drop();
     for (int t = 0; t < 2; t++) { pd_init[t] = false; pd_t[t].n = 0; pd_t[t].pend = -1; pd_nsw[t] = pd_npk[t] = pd_nslot[t] = 0; }
     pd_kept = false;
     pd_cpu_wait[0] = pd_cpu_wait[1] = -1;
@@ -721,6 +726,14 @@ static int pd_mi(int t, int k) { return k >= 0 && k == pd_t[t].fzm && pd_t[t].fz
 static bool pd_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x08983E34u || dir == 0x08984278u || dir == 0x0890FBD0u) && fz_wrap(dir, c, orig)) return true;
     if (dir == 0x08858C7Cu) {
+        if (c.r[31] == 0x0890F5B4u && c.r[4] == 0) {   // fighter init 0x0890F470: every battle start or restart, also when the managers land on the same address
+            if (pd_live) {
+                static int logs = 0;
+                if (logs++ < 20) printf("pd: combate nuevo (modo %u), se descarta el anterior: miembros %d/%d, activos %d/%d, relevos %d/%d, cambios %d/%d, fusion %d/%d, fase %u\n", psp_l32(0x08B48A28u), pd_t[0].n, pd_t[1].n,
+                    pd_t[0].act, pd_t[1].act, pd_t[0].pend, pd_t[1].pend, pd_t[0].sw_to, pd_t[1].sw_to, pd_t[0].fzk, pd_t[1].fzk, pd_ph);
+            }
+            pd_reset();
+        }
         orig(c);
         if (c.r[2] && pd_setup()) {
             char s[80]; snprintf(s, sizeof(s), "pd: equipo %u sin semillas (tenia %u)\n", c.r[4] & 1, c.r[2]); pd_log_cap(s);

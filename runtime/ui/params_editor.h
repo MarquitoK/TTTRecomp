@@ -138,7 +138,7 @@ static std::vector<PeSrc> pe_cols(int s, int* game) {
         x.j = j;
         if (c) {
             if (c->id.empty()) break;
-            x.out = "Packfile/Characters/" + c->id + "/color_" + std::to_string(j + 1) + "/1_p";
+            x.out = "Packfile/" + re_folder(*c) + "/color_" + std::to_string(j + 1) + "/1_p";
             if (!mod.empty() && pe_isd(mod + x.out)) x.dirs.push_back(mod + x.out);
             const std::string& f = c->file[j];
             if ((!f.compare(0, 4, "dir:") || !f.compare(0, 4, "mod:")) && pe_isd(f.substr(4) + "/1_p")) x.dirs.push_back(f.substr(4) + "/1_p");

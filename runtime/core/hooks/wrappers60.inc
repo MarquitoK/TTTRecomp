@@ -97,6 +97,7 @@ static bool fg_bad(uint32_t p, const Ctx& c) {
 }
 static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089BFDB0u) {
+        if (c.r[31] == 0x0890FA9Cu) pd_drop();   // battle teardown 0x0890FA6C
         if (!hs_mine(c.r[4])) return fg_bad(c.r[4], c);
         hs_release(c.r[4]);
         return true;
@@ -891,7 +892,7 @@ static bool sh_wrap(Ctx& c, void (*orig)(Ctx&)) {
 }
 
 // cel shading: aura colour per fighter (0x088B540C, +0x400) and GE NOP markers around each fighter draw (0x0880CAF4)
-extern uint32_t psp_fig_mdl[48][9];
+extern uint32_t psp_fig_mdl[8][9];
 static uint32_t cel_node[8];
 static uint32_t cel_seen[8], cel_draws[8];
 static int cel_on() {
@@ -923,11 +924,10 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     bool rlv1 = ent && (rm_lv1(ent) || sc_lv1(ent)), vlv1 = cv_lv1(ent) || rlv1, veyes = cv_blink(ent);   // Character Reference viewer / game room: level 1 textures and closed eyes on demand
     if (rlv1) { static int logs = 0; if (logs++ < 4) printf("room3d: nivel 1, modelo %s\n", k >= 0 ? "con marcador propio" : "marcado como el visor"); }
     if (k < 0 && (cv_is(ent) || rlv1)) k = 0;
-    for (int i = 8; i < 48 && k < 0 && ent; i++) if (psp_l32(0x08B61178u + 4 * i) == ent) k = i;   // supports and technique models: ids go up to 47
     if (k < 0 || !p || p >= 0x10000000u) return false;
     for (int i = 0; i < 9; i++) psp_fig_mdl[k][i] = psp_l32(i ? ent + 0x50 + 4 * i : ent + 0x14);
-    if (k < 8) cel_draws[k]++;
-    uint32_t n = k < 8 ? cel_node[k] : 0;
+    cel_draws[k]++;
+    uint32_t n = cel_node[k];
     int r = 0, g = 0, b = 0, in = 0, ty = 0;
     if (n && cel_draws[k] - cel_seen[k] < 30) { r = cel_b(n + 0x400); g = cel_b(n + 0x404); b = cel_b(n + 0x408); in = cel_b(n + 0x4C); ty = (int)(psp_l32(n + 0x14) & 0xFF); }
     int phs = cel_phase(ty), kl = kai_slot_lv((uint32_t)k), kbd = 0;
@@ -946,7 +946,7 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     if (e && e < 0x10000000u) { psp_s32(e, 0x00E40000u); c.r[2] = e + 4; }
     static int logs = 0; static uint32_t last[8];
     uint32_t key = (uint32_t)(r << 16 | g << 8 | b) ^ (uint32_t)((in > 128) << 24) ^ (uint32_t)(ty << 25);
-    if (logs < 24 && k < 8 && key != last[k]) {
+    if (logs < 24 && key != last[k]) {
         last[k] = key; logs++;
         printf("cel: luchador %d personaje %u aura tipo %d (%d %d %d) intensidad %d kaioken %d nodo %s\n", k, psp_l32(ent + 8), ty, r, g, b, in,
                (psp_l32(ent + 0xA60) >> 18) & 1, n ? "si" : "no");
@@ -1702,19 +1702,21 @@ void psp_disc_reload_poll(bool blocked);
 bool net_online_on();
 // TTT_HEAP_CHECK=2: while the 3D viewer is on, the game heap is walked before and after every wrapped call; the first break names its window
 static const uint32_t NL_AV = 0x08A809A0u;   // newlib av_: bin i header at NL_AV + 8 i, top = [NL_AV + 8]
+static uint32_t hw_prev = 0;   // chunk before the one returned by hw_walk
 static uint32_t hw_walk(const char** why) {
     uint32_t a, e;
     if (!psp_heap_arena(&a, &e)) return 0;
     uint32_t top = psp_l32(NL_AV + 8);
     if (top < a || top + 16 > e) { *why = "tope fuera del monton"; return top; }
     uint32_t p = a, n = 0;
+    hw_prev = 0;
     if ((psp_l32(p + 4) & ~7u) == 0 && (psp_l32(p + 12) & ~7u) >= 16) p = a + 8;
     while (p != top && n < 400000) {
         uint32_t sz = psp_l32(p + 4) & ~7u;
         if (sz < 16) { *why = sz ? "tamano menor que 16" : "tamano cero"; return p; }
         if (p + sz > top) { *why = "pasa del tope"; return p; }
         if (!(psp_l32(p + sz + 4) & 1) && psp_l32(p + sz) != sz) { *why = "pie del bloque libre distinto"; return p; }
-        p += sz; n++;
+        hw_prev = p; p += sz; n++;
     }
     if (p != top) { *why = "no llega al tope"; return p; }
     if (top + (psp_l32(top + 4) & ~7u) > e) { *why = "tope pasa del final"; return top; }
@@ -2107,7 +2109,52 @@ static void obj_log(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     fflush(stdout);
 }
 
+// TTT_HEAP_CHECK=3: the same walk during PD battles, once per tick and around the calls that change a member; the first break is dumped
+static void hw_pd(uint32_t dir, bool after, uint32_t ra, uint32_t a0) {
+    static uint32_t ok_vb = 0, ok_dir = 0, ok_ra = 0;
+    static int left = 0;
+    if (hw_broken) return;
+    if (pd_live || pd_setup()) left = 3000;
+    else if (left > 0) left--;
+    else return;
+    uint32_t vb = psp_l32(0x08A78E14u);
+    bool rare = dir == 0x088553F0u || dir == 0x0890FBD0u || dir == 0x0893A10Cu || dir == 0x08984278u || dir == 0x08858C7Cu || (dir == 0x089BFDB0u && ra >= 0x0890FA94u && ra <= 0x0890FB18u);
+    if (!rare && vb == ok_vb) return;
+    const char* why = nullptr;
+    uint32_t bad = hw_walk(&why);
+    if (!bad) {
+        if (!ok_vb) { printf("heap: vigilancia de PD activa, tope 0x%08X\n", psp_l32(NL_AV + 8)); fflush(stdout); }
+        ok_vb = vb; ok_dir = after ? dir | 1u : dir; ok_ra = ra;
+        return;
+    }
+    hw_broken = true;
+    uint32_t ft = psp_l32(0x08A7DBC8u);
+    printf("heap: PD: roto en 0x%08X (%s) %s 0x%08X (ra 0x%08X, a0 0x%08X), vblank %u; ultimo sano: %s 0x%08X (ra 0x%08X), vblank %u\n", bad, why, after ? "al salir de" : "al entrar en", dir, ra - 8, a0, vb,
+           ok_dir & 1u ? "salida de" : "entrada en", ok_dir & ~1u, ok_ra - 8, ok_vb);
+    printf("heap: PD: bloque anterior 0x%08X de %u bytes; luchadores 0x%08X", hw_prev, hw_prev ? psp_l32(hw_prev + 4) & ~7u : 0, ft);
+    if (guest_ptr(ft)) printf(" n %u: 0x%08X, 0x%08X, 0x%08X, miembros 0x%08X", psp_l32(ft), psp_l32(ft + 4), psp_l32(ft + 8), psp_l32(ft + 0xC), psp_l32(ft + 0x38));
+    for (int t = 0; t < 2; t++) printf("; equipo %d: n %d act %d pend %d cambio %d/%d fusion %d/%d accion 0x%X", t, pd_t[t].n, pd_t[t].act, pd_t[t].pend, pd_t[t].sw_to, pd_t[t].sw_st, pd_t[t].fzc, pd_t[t].fzk, guest_ptr(pd_t[t].f) ? psp_l32(pd_t[t].f + 0x984) : 0);
+    printf("\n");
+    auto dump = [](const char* n, uint32_t p, int w) {
+        for (int i = 0; i < w; i++) {
+            if (i % 8 == 0) printf("%sheap: PD: %s 0x%08X:", i ? "\n" : "", n, p + 4 * i);
+            if (guest_ptr(p + 4 * i)) printf(" %08X", psp_l32(p + 4 * i));
+        }
+        printf("\n");
+    };
+    if (hw_prev) dump("inicio del anterior", hw_prev, 16);
+    dump("alrededor", (bad & ~3u) - 64, 48);
+    psp_hle_recent(8);
+    fflush(stdout);
+}
 void psp_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
+    if (hw_on() == 3) {
+        uint32_t ra = c.r[31], a0 = c.r[4];
+        hw_pd(dir, false, ra, a0);
+        psp_wrap_body(dir, c, orig);
+        hw_pd(dir, true, ra, a0);
+        return;
+    }
     if (hw_on() != 2) { psp_wrap_body(dir, c, orig); return; }
     uint32_t ra = c.r[31], a0 = c.r[4];
     hw_ra = ra; hw_a0 = a0;
