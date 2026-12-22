@@ -47,7 +47,7 @@ static void sv_draw(int idx) {
         while (sv_last.size() > keep) sv_last.erase(sv_last.begin());
         uint32_t e = sv_slot(m);
         psp_s32(e, (uint32_t)s); psp_s32(e + 8, (uint32_t)col[m]); psp_s32(e + 0x10, level);
-        if (sv_env()) ef(e + 0x14, 10.0f);
+        if (sv_env()) { bool easy = idx < sv_n + 4; ef(e + 0x14, easy ? 1.0f : 100.0f); if (easy) psp_s32(e + 0x10, 0); }   // test: four easy drawn pairs, then the real level
     }
     if (sv_logs++ < 200) printf("supervivencia: oleada %d, pareja al azar %d (color %d) y %d (color %d), nivel %s, de %d personajes\n", idx + 1, got[0], col[0] + 1, got[1], col[1] + 1,
                                 step >= 2 ? "Maestro" : std::to_string(lv).c_str(), (int)all.size());
@@ -65,7 +65,8 @@ static void sv_gate(uint32_t ra) {
     sv_real = -1; sv_last.clear(); sv_rng = 0;
     int v = (int)psp_l32(SV_V), t = sv_env();
     if (t > 0 && v == 0) { v = t; psp_s32(SV_V, (uint32_t)v); }
-    if (t > 0) for (int i = std::min(v, sv_n - 1); i < sv_n; i++) for (int m = 0; m < 2; m++) ef(SV_A + (uint32_t)i * 0x1B0u + (uint32_t)m * 0xD8u + 0x14, 10.0f);
+    if (t > 0) for (int i = std::min(v, sv_n - 1); i < sv_n; i++) for (int m = 0; m < 2; m++) { uint32_t e = SV_A + (uint32_t)i * 0x1B0u + (uint32_t)m * 0xD8u; ef(e + 0x14, 1.0f); psp_s32(e + 0x10, 0); }
+    if (v < sv_n) for (int m = 0; m < 2; m++) sv_last.push_back((int)psp_l32(sv_slot(m)));
     if (v >= sv_n) { sv_real = v; sv_draw(v); psp_s32(SV_V, (uint32_t)sv_n - 1); }   // a saved run past the list
 }
 static void sv_fighters() { if (sv_real >= 0 && sv_mode()) psp_s32(SV_IDX, (uint32_t)sv_real + 1); }

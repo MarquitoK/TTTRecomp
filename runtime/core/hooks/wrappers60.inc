@@ -180,7 +180,7 @@ static bool ws_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
 
 // lockstep state check: at each complete frame every machine sends its fighters' life, ki, action and position and the
 // rand count; fighters go by combatant (team/member), not by entity slot, whose order may differ between machines
-struct WsState { uint32_t frame, rng, v[4][6]; uint8_t ent[4]; bool set; };
+struct WsState { uint32_t frame, rng, v[4][6]; uint8_t ent[4]; bool set; uint32_t scene; };
 static WsState ws_mine[512], ws_theirs[512];
 static std::mutex ws_mtx;
 static int ws_bad = 0, ws_perm = 0;
@@ -188,6 +188,8 @@ static const int WS_P_QUIT = 19;
 static std::atomic<int> ws_quit_team{-1};
 static std::atomic<bool> ws_desync{false};   // life or position differ between machines: both leave the battle (P_QUIT team 0xFF)
 void psp_net_quit_rx(const uint8_t* d, int n) { if (n >= 1) ws_quit_team = d[0]; }
+static std::atomic<uint32_t> ws_sc{0};   // lockstep scene of the session (0 at the connection), sent with each state: a frame is compared only inside its own scene
+static bool ws_newsc = false;
 static uint32_t ws_scenes = 0, rs_done = 0xFFFFFFFFu;
 static void rs_life(const uint32_t*, const uint8_t*, int32_t me, uint32_t f);
 static void rs_flush(const char* why);
@@ -218,7 +220,7 @@ static void ws_rand_show(uint32_t from, uint32_t to) {
 }
 static void ws_compare(uint32_t f) {
     WsState& a = ws_mine[f & 511]; WsState& b = ws_theirs[f & 511];
-    if (!a.set || !b.set || a.frame != f || b.frame != f) return;
+    if (!a.set || !b.set || a.frame != f || b.frame != f || a.scene != b.scene) return;
     bool same = a.rng == b.rng && !memcmp(a.v, b.v, sizeof(a.v));
     a.set = b.set = false;
     if (same) {
@@ -255,7 +257,7 @@ void psp_net_state_rx(const uint8_t* d, int n) {
     auto g = [&](int o) { return (uint32_t)d[o] | (uint32_t)d[o + 1] << 8 | (uint32_t)d[o + 2] << 16 | (uint32_t)d[o + 3] << 24; };
     std::lock_guard<std::mutex> l(ws_mtx);
     WsState& b = ws_theirs[g(0) & 511];
-    b.frame = g(0); b.rng = g(4);
+    b.frame = g(0); b.rng = g(4); b.scene = n >= 112 ? g(108) : ws_sc.load();
     for (int k = 0; k < 4; k++) for (int i = 0; i < 6; i++) b.v[k][i] = g(8 + 4 * (6 * k + i));
     memcpy(b.ent, d + 104, 4);
     b.set = true;
@@ -280,12 +282,14 @@ static uint32_t ws_fighter(int k, uint8_t* slot) {
 static void ws_state(uint32_t f) {
     static uint32_t last = 0;
     static bool shown = false;
-    if (f < last) { std::lock_guard<std::mutex> l(ws_mtx); for (auto& x : ws_mine) x.set = false; for (auto& x : ws_theirs) x.set = false; ws_good = 0; ws_bad = 0; ws_perm = 0; ws_rr_pos = 0; ws_rr_shown = false; }
+    if (ws_newsc) { ws_newsc = false; if (last) last = 0xFFFFFFFFu; }
+    if (!last || f < last) ws_sc++;
+    if (f < last) { std::lock_guard<std::mutex> l(ws_mtx); for (auto& x : ws_mine) x.set = false; for (auto& x : ws_theirs) if (x.scene != ws_sc.load()) x.set = false; ws_good = 0; ws_bad = 0; ws_perm = 0; ws_rr_pos = 0; ws_rr_shown = false; }
     if (!last || f < last) { rs_flush("nueva escena"); ws_scenes++; printf("net: combate en lockstep desde el cuadro %u, logica a %s fps, escena %u pagina %u, entidades 0x%08X 0x%08X\n", f, battle60() ? "60" : "30", ws_scene(0x10), ws_scene(0x14), psp_l32(0x08B61178u), psp_l32(0x08B61180u)); shown = false; }
     if ((!last || f < last) && ws_scene(0x14) == 2) printf("net: reglas de red: recuperacion rapida tras rafaga si, flotacion en el aire si, carga en dos fases no (los ajustes locales no cuentan)\n");
     last = f; ws_cur = f; ws_cur_vb = psp_l32(0x08A78E14u);
     WsState a = {};
-    a.frame = f; a.rng = psp_l32(0x08A7E8B4u); a.set = true;
+    a.frame = f; a.rng = psp_l32(0x08A7E8B4u); a.set = true; a.scene = ws_sc.load();
     for (int k = 0; k < 4; k++) {
         uint32_t e = ws_fighter(k, &a.ent[k]);
         bool ok = ws_gp(e);
@@ -294,11 +298,11 @@ static void ws_state(uint32_t f) {
         for (int i = 0; i < 6; i++) a.v[k][i] = i < 2 ? (fi ? psp_l32(fi + off[i]) : 0) : ok ? psp_l32(e + off[i]) : 0;
     }
     if (!shown && a.ent[0] != 0xFF) { shown = true; printf("net: luchadores del cuadro %u por combatiente: entidades %u %u %u %u\n", f, a.ent[0], a.ent[1], a.ent[2], a.ent[3]); }
-    uint8_t d[108];
-    ws_put(d, f); ws_put(d + 4, a.rng);
+    uint8_t d[112];
+    ws_put(d, f); ws_put(d + 4, a.rng); ws_put(d + 108, a.scene);
     for (int k = 0; k < 4; k++) for (int i = 0; i < 6; i++) ws_put(d + 8 + 4 * (6 * k + i), a.v[k][i]);
     memcpy(d + 104, a.ent, 4);
-    psp_net_extra(WS_P_STATE, d, 108);
+    psp_net_extra(WS_P_STATE, d, 112);
     if (ws_scene(0x14) == 2 && a.ent[0] != 0xFF) { uint32_t lf[4]; for (int k = 0; k < 4; k++) lf[k] = a.v[k][0]; rs_life(lf, a.ent, ld_me_now(), f); }
     std::lock_guard<std::mutex> l(ws_mtx);
     ws_mine[f & 511] = a;
@@ -2299,7 +2303,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         uint64_t begin_v = 0, ya = 0, tope = (uint64_t)c.r[7] << 32 | c.r[6];
         if (dir == 0x088134ECu) { begin_v = (uint64_t)psp_l32(a0 + 4) << 32 | psp_l32(a0); ya = (uint64_t)psp_l32(a0 + 0xC) << 32 | psp_l32(a0 + 8); }
         orig(c);
-        if (dir == 0x08817100u) ws_phase = a1;
+        if (dir == 0x08817100u) { ws_phase = a1; if (a1 == 0 || a1 == 9 || a1 == 10) ws_sc = 0; if (a1 == 13 || a1 == 14) ws_newsc = true; }
         if (dir == 0x08817100u && (a1 < 10 || a1 == 17 || a1 == 18)) { ld_end(); if (a1 < 10) { rs_run_end("fase de red"); rs_waves = 0; rs.both = false; rs.bdown = 0; } ld_used = 0; ld_next_d = 0; psp_net_delay_reset(); }
         if (dir == 0x08817100u && a1 == 12 && patch_net_delay.val) ld_pick();
         static uint32_t ws_out = 0;
