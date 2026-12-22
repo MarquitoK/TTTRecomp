@@ -896,7 +896,7 @@ static bool sh_wrap(Ctx& c, void (*orig)(Ctx&)) {
 }
 
 // cel shading: aura colour per fighter (0x088B540C, +0x400) and GE NOP markers around each fighter draw (0x0880CAF4)
-extern uint32_t psp_fig_mdl[8][9];
+extern uint32_t psp_fig_mdl[48][9];
 static uint32_t cel_node[8];
 static uint32_t cel_seen[8], cel_draws[8];
 static int cel_on() {
@@ -928,10 +928,11 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     bool rlv1 = ent && (rm_lv1(ent) || sc_lv1(ent)), vlv1 = cv_lv1(ent) || rlv1, veyes = cv_blink(ent);   // Character Reference viewer / game room: level 1 textures and closed eyes on demand
     if (rlv1) { static int logs = 0; if (logs++ < 4) printf("room3d: nivel 1, modelo %s\n", k >= 0 ? "con marcador propio" : "marcado como el visor"); }
     if (k < 0 && (cv_is(ent) || rlv1)) k = 0;
+    for (int i = 8; i < 48 && k < 0 && ent; i++) if (psp_l32(0x08B61178u + 4 * i) == ent) k = i;   // supports and technique models: ids go up to 47
     if (k < 0 || !p || p >= 0x10000000u) return false;
     for (int i = 0; i < 9; i++) psp_fig_mdl[k][i] = psp_l32(i ? ent + 0x50 + 4 * i : ent + 0x14);
-    cel_draws[k]++;
-    uint32_t n = cel_node[k];
+    if (k < 8) cel_draws[k]++;
+    uint32_t n = k < 8 ? cel_node[k] : 0;
     int r = 0, g = 0, b = 0, in = 0, ty = 0;
     if (n && cel_draws[k] - cel_seen[k] < 30) { r = cel_b(n + 0x400); g = cel_b(n + 0x404); b = cel_b(n + 0x408); in = cel_b(n + 0x4C); ty = (int)(psp_l32(n + 0x14) & 0xFF); }
     int phs = cel_phase(ty), kl = kai_slot_lv((uint32_t)k), kbd = 0;
@@ -950,7 +951,7 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     if (e && e < 0x10000000u) { psp_s32(e, 0x00E40000u); c.r[2] = e + 4; }
     static int logs = 0; static uint32_t last[8];
     uint32_t key = (uint32_t)(r << 16 | g << 8 | b) ^ (uint32_t)((in > 128) << 24) ^ (uint32_t)(ty << 25);
-    if (logs < 24 && key != last[k]) {
+    if (logs < 24 && k < 8 && key != last[k]) {
         last[k] = key; logs++;
         printf("cel: luchador %d personaje %u aura tipo %d (%d %d %d) intensidad %d kaioken %d nodo %s\n", k, psp_l32(ent + 8), ty, r, g, b, in,
                (psp_l32(ent + 0xA60) >> 18) & 1, n ? "si" : "no");
