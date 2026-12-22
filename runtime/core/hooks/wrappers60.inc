@@ -1005,9 +1005,10 @@ static void sv_retry(const Ctx& c) {
     c2.r[8] = psp_l32(f + 0x9E4); c2.r[9] = psp_l32(f + 0x9E8); c2.r[10] = psp_l32(f + 0x9EC); c2.r[31] = 0;
     psp_call(c2, 0x08933D80u);
 }
+#include "core/hooks/survival.inc"
 static void sv_wrap(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t a0 = c.r[4];
-    orig(c);
+    sv_state(c, orig);
     if (a0 == 0x1Du && c.r[2] == 0x1Du) sv_retry(c);
 }
 
@@ -2235,6 +2236,9 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088553F0u && !gb_fast(c.r[4]) && !pd_fast(c.r[4]) && tw_wait(c)) { c.r[2] = 0; return; }
     if (dir == 0x088553F0u && (pd_job(c, orig) || gb_job(c, orig))) return;
     if (dir == 0x0893A10Cu) { uint32_t pa = c.r[4]; sv_wrap(c, orig); pd_state(pa, c.r[2]); return; }
+    if ((dir == 0x08858058u || dir == 0x0893C650u || dir == 0x08A1D25Cu) && sv_count(dir, c, orig)) return;
+    if (dir == 0x088581F8u) sv_gate(c.r[31]);
+    if (dir == 0x08858C7Cu && c.r[31] == 0x0890F5B4u) sv_fighters();
     if (pd_wrap(dir, c, orig)) return;
     if (dir == 0x089167E0u) { mc_wrap(c, orig); return; }
     if ((dir == 0x08A03C0Cu || dir == 0x08A03C9Cu || dir == 0x08A07170u || dir == 0x08858764u) && st_wrap(dir, c, orig)) return;
