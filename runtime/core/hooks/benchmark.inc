@@ -28,7 +28,10 @@ static bool bm_active() {
     if (bm.st < 0) { const char* e = getenv("TTT_BENCHMARK"); bm.st = e && (*e == '1' || *e == '2') ? BM_BOOT : BM_OFF; bm.detail = e && *e == '2'; if (bm.st) { bm.t0 = std::chrono::steady_clock::now(); printf("benchmark: activo, va solo al combate de prueba\n"); } }
     return bm.st > BM_OFF && bm.st < BM_DONE;
 }
-static bool bm_style_on() { return bm_active() && bm.st <= BM_LOAD; }
+static bool tr_sel();   // tournament.inc: the battles of a tournament take the same automatic select
+static void tr_pick(Ctx& c);
+static bool tr_map(Ctx& c);
+static bool bm_style_on() { return tr_sel() || (bm_active() && bm.st <= BM_LOAD); }
 
 static const char* bm_name(int sys) {
     static const std::pair<int, const char*> N[] = {{3, "Goku (End)"}, {4, "Goku (End) SS"}, {34, "Vegeta (End)"}, {35, "Vegeta (End) SS"}, {33, "Super Vegeta"},
@@ -37,7 +40,7 @@ static const char* bm_name(int sys) {
     return nullptr;
 }
 static void bm_pick(Ctx& c) {
-    (void)c;
+    if (tr_sel()) { tr_pick(c); return; }
     if (!bm_active() || bm.st != BM_SELECT) return;
     static const std::vector<int> CAND[4] = {{3, 4}, {34, 35, 33}, {94, 91, 92}, {107, 108, 106, 105}};
     std::vector<int> used;
@@ -67,6 +70,7 @@ static void bm_pick(Ctx& c) {
     if (sm.n != 4) printf("benchmark: aviso: %d puestos en la seleccion (se esperaban 4)\n", sm.n);
 }
 static bool bm_map(Ctx& c) {
+    if (tr_sel()) return tr_map(c);
     if (!bm_active() || bm.st != BM_SELECT) return false;
     int m = -1;
     for (size_t i = 0; i + 1 < mp.ids.size(); i++) if (mp.ids[i] == 2) m = 2;

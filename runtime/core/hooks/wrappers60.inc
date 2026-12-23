@@ -2223,7 +2223,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         ld_tick(); psp_disc_reload_poll(ld_on || net_online_on()); sn_tick();
         if (psp_l32(0x08A78E14u) - s3d_a1a0_vb > 2) { cv_tick(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); }   // net session (scene 8, mode 8 in its select): the main loop skips 0x0881A1A0, the 3D views tick from the local pad read
     }
-    if (dir == 0x088566C4u) { rs_result(c); orig(c); return; }
+    if (dir == 0x088566C4u) { rs_result(c); tr_result(c); orig(c); return; }
     if (dir == 0x08819FA0u) { nc_take(c.r[4]); orig(c); return; }
     if ((dir == 0x0881A140u || dir == 0x08905008u) && ws_wrap(dir, c, orig)) return;
     if (dir == 0x0881158Cu && pd_net_keep(c.r[31])) return;
@@ -2242,7 +2242,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088553F0u && (pd_job(c, orig) || gb_job(c, orig))) return;
     if (dir == 0x0893A10Cu) { uint32_t pa = c.r[4]; sv_wrap(c, orig); pd_state(pa, c.r[2]); return; }
     if ((dir == 0x08858058u || dir == 0x0893C650u || dir == 0x08A1D25Cu) && sv_count(dir, c, orig)) return;
-    if (dir == 0x088581F8u) sv_gate(c.r[31]);
+    if (dir == 0x088581F8u) { sv_gate(c.r[31]); tr_gate(c.r[31]); }
     if (dir == 0x08858C7Cu && c.r[31] == 0x0890F5B4u) sv_fighters();
     if (pd_wrap(dir, c, orig)) return;
     if (dir == 0x089167E0u) { mc_wrap(c, orig); return; }

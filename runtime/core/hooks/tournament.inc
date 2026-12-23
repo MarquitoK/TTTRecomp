@@ -2,7 +2,7 @@
 #include "ui/fod.h"
 #include <set>
 
-enum { TNN_LOAD = 60, TNN_PAK, TNN_ANIM, TNN_DRAW };
+enum { TNN_LOAD = 60, TNN_PAK, TNN_ANIM, TNN_DRAW, TNN_END };
 enum { TP_LOAD, TP_WAIT, TP_IN, TP_MENU, TP_OUT, TP_DONE };
 enum { TL_TOP, TL_TOUR, TL_INFO, TL_LEVEL, TL_NUM, TL_N };
 enum { TH_BG, TH_LAYERS, TH_FIRE, TH_ROOT, TH_N };
@@ -36,7 +36,8 @@ static bool tn_on() {
     if (v < 0 || vb - at > 600) { v = !psp_cr_file("Tournament/movies.txt").empty(); at = vb; }
     return v > 0;
 }
-static bool tn_busy() { return tn_w || tn_want; }
+static bool tr_busy();
+static bool tn_busy() { return tn_w || tn_want || tr_busy(); }
 static bool tn_shown() { return tn_w && psp_l32(0x08A78E14u) - tn_seen <= 3; }
 static void tn_ask() { tn_want = true; }
 static void tn_menu_back() { tn_back = 10; }
@@ -472,6 +473,7 @@ static TbState tb;
 static TnMovie tb_v[BV_N];
 static int tb_fl = 0, tb_seqn = 0, tb_time = 0, tb_pose = 0, tb_who = 0, tb_res = 0, tb_blink[2] = {90, 90};
 static bool tb_begun = false, tb_msg = false;
+static int tb_join = 0;   // devices taken before a battle of two players
 static float tb_scr = 0, tb_spd = 0, tb_al[2];
 static const int TB_X[33] = {0x33, 0x6D, 0xA7, 0xE1, 0x11B, 0x155, 0x18F, 0x1C9, 0x203, 0x23D, 0x277, 0x2B1, 0x2EB, 0x325, 0x35F, 0x399, 0x50, 0xC4, 0x137, 0x1AB, 0x21F, 0x293, 0x306, 0x37A, 0x8A, 0x171, 0x259, 0x340, 0xFD, 0x2CC, 0x54, 0x1E5, 0x11E};
 static int tb_y(int p) { return p < 16 ? 0x10D : p < 24 ? 0xDC : p < 28 ? 0xC9 : p < 30 ? 0xA7 : p < 32 ? 0x89 : 0x67; }
@@ -611,7 +613,17 @@ static void tb_seq(const Ctx& c, bool ok, bool st) {
             if (go && tb_v[BV_VS].m.pad) { snd(); tb_seqn = 11; }
             else if (idle) tb_seqn = tb_seqn == 4 && tb.round != 4 ? 9 : tb_seqn + 1;
             break;
-        case 11: tn_say = -1; tb_fl &= ~BF_NOTEXT; tb.greeted = true; tb_seqn = 0; tb_leave(12, 3); break;
+        case 11:
+            tn_say = -1; tb.greeted = true; tb_join = 0;
+            if (tb_e(0).flags & tb_e(1).flags & BE_PLAYER) { psp_local_join(1); psp_local_manual(1); tb_seqn = 12; break; }
+            tb_fl &= ~BF_NOTEXT; tb_seqn = 0; tb_leave(12, 3); break;
+        case 12: {   // two players: each one takes a device, the left one is player 1
+            int d = psp_local_free_pressed();
+            if (d >= 0) { psp_local_assign(d, tb_join++); snd(); printf("torneo: J%d usa el dispositivo %d\n", tb_join, d); }
+            else if (tb_join == 1 && psp_l32(0x08B4E990u + 0x30) & psp_l32(0x08A793D0u)) { mpm_sfx(c, 2, 0); psp_local_join(0); tb_join = -1; }
+            if (tb_join == 2 || tb_join < 0) { tb_fl &= ~BF_NOTEXT; tb_seqn = 0; tb_leave(12, 3); }
+            break;
+        }
         // a new tournament: title, then the round's line over the tree
         case 0x33: if (title.pad) tb_seqn = 0x35; if (go) { snd(); tb_seqn = 0x39; } break;
         case 0x35: tb_window(true); tb_talk(TITLE[t]); tb_seqn = t == 2 ? 0x36 : 0x38; break;
@@ -791,6 +803,19 @@ static void tb_title_draw() {
 }
 static void tb_sub(const Ctx& c) {   // the guide's line over the versus panel (its window is closed)
     uint32_t font = psp_l32(0x08A78EECu);
+    if (font && tb_seqn == 12) {
+        bool es = mpm_li(mpm_lang(c)) == 1;
+        char b[2][96];
+        snprintf(b[0], sizeof b[0], es ? "Jugador %d: pulsa un bot\xC3\xB3n de tu mando" : "Player %d: press a button on your controller", tb_e(tb_join > 0).player + 1);
+        snprintf(b[1], sizeof b[1], "%s", tb_join > 0 ? es ? "Atr\xC3\xA1s: lo controla la CPU" : "Back: the CPU plays" : "");
+        mpm_call(c, 0x08832448u, font);
+        for (int i = 0; i < 2; i++) if (b[i][0]) {
+            uint32_t s = cr_u16(b[i], 10 + i);
+            int w = (int)mpm_call(c, 0x08831F68u, font, s);
+            mpm_call(c, 0x08832530u, font, (uint32_t)(240 - w / 2), (uint32_t)(6 + 15 * i), s, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        }
+        mpm_call(c, 0x08832500u, font);
+    }
     if (!font || tn_say < 0 || tn_say >= (int)tn_d.line.size()) return;
     static CrWrap wk;
     mpm_call(c, 0x08832448u, font);
@@ -851,6 +876,7 @@ static void tn_loaded(const Ctx& c, uint32_t w) {
     tn_phase = TP_WAIT; tn_wait = 0;
     printf("torneo: pantalla cargada, fondo 0x%08X, cabecera 0x%08X%s, botones 0x%08X\n", tn_hnd[TH_BG], tn_hdr, tn_hdr ? "" : " (pak sin el titulo)", tn_nav);
 }
+static bool tr_back();
 static void tn_open(const Ctx& c) {
     cr_setup();
     mpm_setup_mem();
@@ -871,14 +897,14 @@ static void tn_open(const Ctx& c) {
     psp_s32(w + 0x40, tn_vt());
     tn_w = w; tn_phase = TP_LOAD; tn_lv = TL_TOP; tn_seq = 0; tn_say = -1; tn_age = 0; tn_chosen = false; tn_hdr = tn_nav = 0; tn_hdr_on = false; tn_scr = 0; tn_nxt = -1;
     for (int k = 0; k < TH_N; k++) tn_hnd[k] = tn_hld[k] = 0;
-    for (int& k : tn_cur) k = 0;
+    if (!tr_back()) for (int& k : tn_cur) k = 0;
     tn_vb = psp_l32(0x08A78E14u);
     mpm_call(c, 0x089D0310u, mpm_root(), w, 0xFF, 0);
     printf("torneo: pantalla abierta (widget 0x%08X), hora %d, torneo abierto %d\n", w, tn_s.hour, tn_s.open);
 }
-static void tn_destroy(const Ctx& c) {
+static void tn_destroy(const Ctx& c, bool battle = false) {   // battle: the bracket stays and the music goes on until the load
     uint32_t w = tn_w;
-    cr_music(c, false);
+    if (battle) cr_mus = 0; else cr_music(c, false);
     mpm_call(c, 0x089CFD08u, mpm_root(), w);
     for (uint32_t ch : {tn_hdr, tn_nav}) {
         if (!ch) continue;
@@ -899,10 +925,10 @@ static void tn_destroy(const Ctx& c) {
     tn_menu = tn_msg = tn_inv = TnMovie();
     ts_close();
     for (auto& v : tb_v) v = TnMovie();
-    tb = TbState();
-    if (tn_chosen) printf("torneo: elegido %s, torneo %d, nivel %d, %d participantes\n", tn_cur[0] ? "libre" : "abierto", tn_cur[TL_TOUR], tn_cur[TL_LEVEL], tn_cur[TL_NUM] + 1);
+    if (!battle) tb = TbState();
+    if (tn_chosen && !battle) printf("torneo: elegido %s, torneo %d, nivel %d, %d participantes\n", tn_cur[0] ? "libre" : "abierto", tn_cur[TL_TOUR], tn_cur[TL_LEVEL], tn_cur[TL_NUM] + 1);
     printf("torneo: pantalla cerrada\n");
-    cr_ret_to(c, CR_ITEM + 1);
+    if (!battle) cr_ret_to(c, CR_ITEM + 1);
 }
 static void tn_bg_tick(const Ctx& c) {   // as the multiplayer menu: layers and fire chain their states
     int bs = mpm_cur_state(tn_hld[TH_BG]), ls = mpm_cur_state(tn_hld[TH_LAYERS]), fs = mpm_cur_state(tn_hld[TH_FIRE]);
@@ -926,6 +952,159 @@ static void tn_drop() {
     }
     printf("torneo: %d texturas de la pantalla anterior liberadas (%u KB)\n", k, kb);
 }
+// ---- the battles of the bracket: Free battle's own path (scene 3, BT3 select filled by the port) under black, 1 vs 1, and back
+enum { TR_OFF, TR_GO, TR_SELECT, TR_LOAD, TR_FIGHT, TR_BACK };
+struct TrState { int st = TR_OFF, f = 0, win = -1, map = -1; float life = 100; bool pvp = false, quit = false, res = false, seen = false; uint32_t ent = 0, vb = 0; std::vector<uint8_t> keep; };
+static TrState tr;
+static const uint32_t TR_G = 0x08B63D88u, TR_GN = 0x2ECu, TR_RES = 0x08B49028u;
+static bool tr_sel() { return tr.st >= TR_GO && tr.st <= TR_LOAD; }
+static int tr_side() { return tb_e(0).flags & BE_PLAYER ? 0 : 1; }   // entrant that plays on battle side 0
+static bool tr_two() { return tb_e(0).flags & tb_e(1).flags & BE_PLAYER; }
+static void tr_go(const Ctx& c) {
+    tn_destroy(c, true);
+    tr = TrState();
+    tr.st = TR_GO; tr.pvp = tb_join == 2 && tr_two(); tr.vb = psp_l32(0x08A78E14u);
+    pd_choice = 0;
+    if (tr.pvp) { lmp_cfg_slot[0] = 0; lmp_cfg_slot[1] = 2; lmp_cfg_cnt[0] = lmp_cfg_cnt[1] = 1; lmp_cfg_n = 2; lmp_cfg_on = 1; }
+    printf("torneo: sale al combate %d (ronda %d), id %d contra id %d, %s\n", tb.match, tb.round + 1, tb_e(tr_side()).f.sys, tb_e(tr_side() ^ 1).f.sys, tr.pvp ? "dos jugadores" : "contra la CPU");
+}
+static void tr_pick(Ctx& c) {
+    (void)c;
+    if (tr.st != TR_SELECT) return;
+    for (int k = 0; k < sm.n; k++) {
+        SmSide& d = sm.s[k];
+        const TnFighter& f = tb_e(tr_side() ^ (d.team & 1)).f;
+        int pos = -1, form = 0;
+        for (int p = 0; p < sm_cells() && pos < 0; p++) if (!sm_random(p)) for (int i = 0; i < sm_cell(p).n; i++) if (sm_cell(p).ids[i] == f.menu) { pos = p; form = i; break; }
+        if (pos < 0) { printf("torneo: el menu %d no esta en la seleccion\n", f.menu); pos = 0; }
+        d.pos = pos; d.form = form; d.col = f.col; d.dmg = f.dmg; d.cus = f.cus; d.rp = -1; d.st = SM_DONE;
+        uint32_t row = sm_row(sm.w, d.row);
+        psp_s32(row + 0x4C, d.team && !tr.pvp ? 1 : 0); psp_s32(row + 0x50, 2);
+    }
+    if (sm.n != 2) printf("torneo: aviso, %d puestos en la seleccion\n", sm.n);
+}
+static int tr_find_map(int bt) {   // BT3's map: the mod's one, else the game's own equivalent
+    static const char* const N[35] = {"Wasteland_Noon", "Rocky_Area_Noon", "Planet_Namek", "Dying_Namek", "World_Tournament_Stage_Noon", "Kamis_Lookout", "Cell_Games_Arena_Evening", "Supreme_Kais_World", "Hyperbolic_Time_Chamber",
+        "City_Ruins_Noon", "Mountain_Road_Noon", "Islands", "Kame_House", "Planet_Night", "Glacier", "Ruined_Earth", "Outer_Space", "Penguin_Village", "Hell", "Desert_Noon", "Kings_Castle", "Muscule_Tower", "Mount_Paozu",
+        "Wasteland_Evening", "Wasteland_Night", "Rocky_Area_Evening", "Rocky_Area_Night", "World_Tournament_Stage_Evening", "Cell_Games_Arena_Noon", "City_Ruins_Evening", "City_Ruins_Night", "Desert_Evening", "Desert_Night",
+        "Mountain_Road_Evening", "Planet_Evening"};
+    static const std::map<int, int> OLD = {{0, 0}, {1, 1}, {2, 4}, {3, 6}, {4, 8}, {6, 8}, {7, 9}, {9, 3}, {10, 7}, {11, 2}, {27, 8}, {28, 8}};
+    auto has = [](int m) { return std::find(mp.ids.begin(), mp.ids.end(), m) != mp.ids.end(); };
+    auto& d = stages::defs();
+    for (size_t j = 0; j < d.maps.size(); j++) if (d.maps[j].id == N[bt] && has(stages::OLD + (int)j)) return stages::OLD + (int)j;
+    auto o = OLD.find(bt);
+    return o != OLD.end() && has(o->second) ? o->second : -1;
+}
+static bool tr_map(Ctx& c) {
+    if (tr.st != TR_SELECT) return false;
+    if (mp.ids.size() < 2) return false;
+    static const std::vector<int> YAM = {2, 3, 7, 8, 13, 16, 18, 34}, BIG = {0, 1, 5, 9, 10, 11, 12, 14, 15, 17, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 32, 33};
+    int t = tn_cur[TL_TOUR], m = -1;
+    if (t == 0) m = tr_find_map(tb.round == 4 ? 0x1B : 4);
+    else if (t == 2) m = tr_find_map(tb.round == 4 ? 6 : 0x1C);
+    else {
+        std::vector<int> l;
+        for (int b : t == 4 ? YAM : BIG) if (int x = tr_find_map(b); x >= 0) l.push_back(x);
+        if (!l.empty()) m = l[(size_t)rand() % l.size()];
+    }
+    if (m < 0) m = mp.ids[(size_t)rand() % (mp.ids.size() - 1)];
+    mp.song = rand() % std::max(1, psp_songs_n()); mp.tsel = 4; mp.sz[0] = mp.sz[1] = 0;
+    tr.map = m; tr.st = TR_LOAD; tr.vb = psp_l32(0x08A78E14u);
+    printf("torneo: mapa %d (%s), cancion %d\n", m, stages::name_of(m, 1).c_str(), mp.song);
+    mp_go(c, m);
+    return true;
+}
+static void tr_gate(uint32_t ra) {   // battle setup closed: BT3's CPU level and life go straight to the two members
+    if (ra != 0x088582C4u || tr.st != TR_LOAD) return;
+    int lv = tn_d.cpu[std::min(14, tn_cur[TL_LEVEL] * 5 + tb.round)];
+    for (int s = 0; s < 2; s++) {
+        uint32_t m = 0x08B48AE8u + 0x1D0u * (uint32_t)s;
+        const TbEnt& e = tb_e(tr_side() ^ s);
+        bool cpu = s && !tr.pvp;
+        float life = !cpu && tn_cur[TL_TOUR] == 2 && tb.round ? std::min(100.0f, e.life + 20.0f) : 100.0f;
+        if (cpu) psp_s32(m + 0x10, (uint32_t)lv);
+        mpm_wf(m + 0x14, life);
+        printf("torneo: lado %d id %d (pedido %d), %s %d, vida %.0f%%\n", s, (int)psp_l32(m), e.f.sys, cpu ? "nivel" : "jugador", cpu ? lv : e.player + 1, life);
+    }
+}
+static void tr_result(Ctx& c) {   // result setter: 1 side 0 wins, 2 loses; 8 = the pause menu
+    if (tr.st != TR_FIGHT) return;
+    uint32_t w = c.r[4], fl = c.r[5];
+    if (w & 8 && !(w & 3)) {
+        if (fl == 0x8000u) { tr.win = -1; printf("torneo: el combate se reinicia\n"); return; }
+        c.r[5] = 8; tr.quit = true;
+        printf("torneo: abandono desde la pausa (0x%X)\n", fl);
+        return;
+    }
+    if (!(w & 3)) return;
+    tr.win = w & 1 ? 0 : 1;
+    uint32_t t = psp_l32(0x08A7DBC8u), n = guest_ptr(t) ? psp_l32(t) : 0, b = n ? psp_l32(t + 4) : 0;
+    for (uint32_t k = 0; guest_ptr(b) && k < std::min(n, 4u); k++) {
+        uint32_t f = b + 0x1A90u * k;
+        if (psp_l32(f + 0xC) && (int)psp_l32(f + 4) == tr.win && psp_l32(f + 0x1A38)) tr.life = 100.0f * (float)(int)psp_l32(f + 0x1A34) / (float)(int)psp_l32(f + 0x1A38);
+    }
+    printf("torneo: resultado %u/0x%X, gana el lado %d con %.1f%% de vida\n", w, fl, tr.win, tr.life);
+}
+static void tr_end_phase(Ctx& c) {   // phase 7 without the results menu: the game's own "skip" flag
+    if (!tr.quit) psp_s32(TR_RES, psp_l32(TR_RES) | 8);
+    mpm_call(c, 0x08909C24u, c.r[4]);
+}
+static void tr_unhook() { if (tr.ent && psp_l32(tr.ent) == MPM_NAT + 4 * TNN_END) psp_s32(tr.ent, 0x08909C24u); tr.ent = 0; }
+static void tr_restore() { if (tr.keep.size() == TR_GN) memcpy(psp_p(TR_G), tr.keep.data(), TR_GN); tr.keep.clear(); }
+static void tr_tick(const Ctx& c) {
+    if (tr.st == TR_OFF) return;
+    int b = psp_bank_current(), idx = b >= 0 ? BANKS[b].indice : -1;
+    uint32_t mgr = psp_l32(0x08A7EA50u), sc = guest_ptr(mgr) ? psp_l32(mgr + 0xC) : 0, dt = psp_l32(0x08A78E14u) - tr.vb;
+    if (tr.st != TR_FIGHT) psp_gpu_fade(1, 1);
+    auto stop = [&](const char* why) { printf("torneo: %s\n", why); tr_unhook(); tr_restore(); if (lmp_cfg_on) { lmp_cfg_on = 0; psp_local_join(0); } tr = TrState(); tb = TbState(); psp_gpu_fade(0, 300); };
+    switch (tr.st) {
+    case TR_GO: {
+        if (idx != 16 || ++tr.f < 3) break;
+        static const int one[4] = {0, 2, -1, -1};
+        tr.keep.assign((const uint8_t*)psp_p(TR_G), (const uint8_t*)psp_p(TR_G) + TR_GN);
+        mpm_scene_prep(c, mgr, 3);
+        mpm_team_rows(one);
+        tr.st = TR_SELECT; tr.vb = psp_l32(0x08A78E14u);
+        mpm_call(c, 0x089C34ACu, mgr, 3);
+        break;
+    }
+    case TR_SELECT: if (dt > 1800) stop("la seleccion automatica no termino en 30 s"); break;
+    case TR_LOAD:
+        if (guest_ptr(sc) && psp_l32(sc + 0x14) == 1) { tr.st = TR_FIGHT; psp_gpu_fade(0, 1); printf("torneo: carga del combate a los %u cuadros de elegir el mapa\n", dt); }
+        else if (dt > 3600) stop("el combate no empezo en 60 s");
+        break;
+    case TR_FIGHT: {
+        int ph = bh_phase();
+        if (ph >= 0 && ph < 99) {
+            uint32_t e = psp_l32(psp_l32(0x08A7D880u) + 0x104) + 7 * 0x18;
+            tr.seen = true;
+            if (!tr.ent && guest_ptr(e) && psp_l32(e) == 0x08909C24u) { tr.ent = e; psp_s32(e, MPM_NAT + 4 * TNN_END); }
+            if (ph == 7) psp_gpu_fade(1, 900);
+        }
+        if (idx != 16 || !tr.seen) break;
+        tr_unhook(); tr_restore();
+        psp_s32(TR_RES, psp_l32(TR_RES) & ~8u);
+        if (tr.quit) { cr_ret = CR_ITEM + 1; tr = TrState(); tb = TbState(); printf("torneo: termina por abandono\n"); break; }
+        tr.st = TR_BACK; tr.vb = psp_l32(0x08A78E14u);
+        psp_gpu_fade(1, 1);
+        break;
+    }
+    case TR_BACK: {   // the main menu opens closed: its widget goes to rest before it is seen
+        uint32_t pg = guest_ptr(sc) && guest_ptr(psp_l32(sc)) ? psp_l32(psp_l32(sc)) : 0, w = guest_ptr(pg) ? psp_l32(pg + 8) : 0;
+        if (idx == 16 && guest_ptr(w) && psp_l32(w + 0x40) == 0x08A84748u && psp_l32(w + 0x94) && ((int)psp_l32(w + 0x48) >= 0 || (int)psp_l32(w + 0x50) >= 0)) {
+            printf("torneo: menu principal listo a los %u cuadros (estado %d), vuelve a la llave\n", dt, (int)psp_l32(w + 0x48));
+            for (int k : {0x94, 0xA0, 0xA4}) { uint32_t q = psp_l32(w + (uint32_t)k); if (guest_ptr(q) && (int)psp_l32(q + 0x48) != -1) mpm_call(c, 0x089D161Cu, q); }
+            psp_s32(w + 0x48, 0xFFFFFFFFu); psp_s32(w + 0x50, 0xFFFFFFFFu); psp_s8(w + 0x5C, 0);
+            uint32_t snd = psp_l32(CR_SND);
+            if (snd && mpm_call(c, 0x0883A7F4u, snd, 0)) mpm_call(c, 0x0883A5A4u, snd, 0);
+            tr.st = TR_OFF; tr.res = true; tn_want = true;
+        } else if (dt > 1200) stop("el menu principal no volvio en 20 s");
+        break;
+    }
+    }
+}
+static bool tr_busy() { return tr.st != TR_OFF; }
+static bool tr_back() { return tr.res; }
 // Start on the way in: movies to their end, straight to the choice of mode
 static void tn_skip_intro(const Ctx& c) {
     auto run = [](fod::Movie& m) { for (int i = 0; i < 400 && (!i || m.root.st & (fod::ST_PLAY | fod::ST_GOTO)); i++) m.advance(); };
@@ -936,11 +1115,7 @@ static void tn_skip_intro(const Ctx& c) {
     mpm_sfx(c, 1, 6);
 }
 static void tn_switch(const Ctx& c, int scr) {   // under black: 0 menu, 1 entrants, 2 bracket, 3 back in the bracket after a battle
-    if (scr == 3) {   // provisional until the battles are linked: the human wins, holding Down he loses
-        int side = tb_e(0).flags & BE_PLAYER ? 0 : 1;
-        if (psp_l32(0x08B4E990u + 0x2C) & 4) side ^= 1;
-        tb_result(side, 100);
-    }
+    if (scr == 3) tb_result(tr.win < 0 ? 0 : tr_side() ^ tr.win, tr.life);
     bool back = scr == 3;
     if (!scr && tn_scr == 2) { tn_s.hour = (tn_s.hour + 1) % 24; tb = TbState(); }
     if (back) scr = 2;
@@ -965,8 +1140,9 @@ static void tn_switch(const Ctx& c, int scr) {   // under black: 0 menu, 1 entra
 }
 // once per frame, from the pad read
 static void tn_frame(const Ctx& c) {
+    tr_tick(c);
     if (tn_back > 0 && !tn_w && --tn_back == 0) psp_gpu_fade(0, 300);
-    if (tn_want && !tn_w) { tn_want = false; if (tn_on()) tn_open(c); }
+    if (tn_want && !tn_w) { tn_want = false; if (tn_on()) tn_open(c); if (!tn_w && tr.res) { tr = TrState(); tb = TbState(); } }
     if (!tn_w) return;
     uint32_t vb = psp_l32(0x08A78E14u), dv = vb - tn_vb;
     tn_vb = vb;
@@ -978,6 +1154,7 @@ static void tn_frame(const Ctx& c) {
     tn_bg_tick(c);
     if (tn_dropt > 0 && --tn_dropt == 0) tn_drop();
     if (tn_phase == TP_WAIT) {
+        if (tr.res) { tr.res = false; tn_switch(c, 3); if (tn_phase != TP_WAIT) return; }
         bool rdy = tn_ready(tn_msg);
         if (tn_scr) rdy = (tn_scr == 2 ? tb_ready() : ts_ready()) && rdy; else { rdy = tn_ready(tn_menu) && rdy; rdy = tn_ready(tn_inv) && rdy; }
         if ((!rdy || tn_dropt || ++tn_age < 16) && ++tn_wait < 200) return;   // the bar's own start blackens the screen once: it stays unseen
@@ -990,7 +1167,7 @@ static void tn_frame(const Ctx& c) {
         return;
     }
     cr_music(c, true, 0x112A);
-    if (tn_phase == TP_OUT) { psp_gpu_fade(1, 300); if (psp_gpu_fade_now() >= 1 || ++tn_wait > 400) { if (tn_nxt >= 0) tn_switch(c, tn_nxt); else tn_phase = TP_DONE; return; } }
+    if (tn_phase == TP_OUT) { psp_gpu_fade(1, 300); if (psp_gpu_fade_now() >= 1 || ++tn_wait > 400) { if (tn_nxt == 3) tr_go(c); else if (tn_nxt >= 0) tn_switch(c, tn_nxt); else tn_phase = TP_DONE; return; } }
     tn_icon += n; tn_sayt += n; tn_blink = tn_blink > n ? tn_blink - n : 90 + rand() % 150;
     if (tn_scr) {
         if (tn_scr == 2) tb_frame(c, n); else ts_frame(c, n);
@@ -1033,5 +1210,6 @@ static void tn_native(Ctx& c, int k) {
             break;
         case TNN_PAK: tn_loaded(c, c.r[4]); break;
         case TNN_DRAW: tn_draw(c); break;
+        case TNN_END: tr_end_phase(c); break;
     }
 }
