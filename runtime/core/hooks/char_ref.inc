@@ -19,6 +19,13 @@ bool psp_input_pad();
 void psp_input_viewer(float* ax, float* ay, float* zoom, int* wheel, int* wasd, int* dirs);
 
 static const int CR_ITEM = 7;
+static bool tn_on();   // tournament.inc: item 8 of the wheel
+static bool tn_busy();
+static void tn_ask();
+static uint32_t tn_desc(uint32_t lang);
+static void tn_frame(const Ctx& c);
+static void tn_menu_back();
+void psp_gpu_fade(float to, int ms);
 enum { CRN_LOAD = 40, CRN_PAK, CRN_ANIM, CRN_DRAW, CRN_PAK2 };
 enum { CK_BG, CK_MAIN, CK_ROW0, CK_BAR = CK_ROW0 + 5, CK_POINT, CK_PLATE0, CK_PLATE5 = CK_PLATE0 + 4, CK_NUM, CK_PBOX, CK_VBOX, CK_GUIDE, CK_EYE, CK_MOUTH,
        CK_AUP, CK_ADOWN, CK_ALEFT, CK_ARIGHT, CK_MSG, CK_ART, CK_FRAME, CK_VICON, CK_VROW, CK_VINFO, CK_SLEFT = CK_VINFO + 3, CK_SRIGHT, CK_N };
@@ -34,7 +41,9 @@ static uint32_t cr_vnav = 0;   // button bar of the 3D viewer (pak entry 24): in
 static std::vector<uint32_t> cr_vnav_cur;
 static int cr_vtxt[7] = {-1, -1, -1, -1, -1, -1, -1};   // its texts: rotate, zoom, colour, face, form, damage, voice
 static int cr_line = 0, cr_idle = 0, cr_last = -1;
-static bool cr_wheel = false, cr_want = false, cr_leave = false, cr_ret = false;
+static bool cr_wheel = false, cr_want = false;
+static int cr_leave = 0, cr_ret = 0;   // item chosen in the wheel / item to come back to
+static bool cr_swap = false;
 static int cr_phase = CP_LOAD, cr_cursor = 0, cr_row = 0, cr_scroll = 0, cr_pose = 0, cr_blink = 120, cr_rowst[5];
 
 struct CrTexts { std::vector<std::string> name, form, voice, profile, comment; std::vector<int> first, count, pose; };
@@ -59,7 +68,7 @@ static void cr_sample() { cr_vplay_file(cv_sample_name(cr_cursor, rand() % 2), 2
 // screen music: Music/4410_ost_sm_4 on channel 0 once the main menu's track has faded (as every menu screen, only when nothing plays)
 static const uint32_t CR_MUSIC = 4410;
 static int cr_mus = 0;   // 0 off, 1 waiting for channel 0, 2 playing
-static void cr_music(const Ctx& c, bool on) {
+static void cr_music(const Ctx& c, bool on, uint32_t id = CR_MUSIC) {
     uint32_t mgr = psp_l32(CR_SND);
     if (!mgr) return;
     if (!on) {
@@ -74,10 +83,10 @@ static void cr_music(const Ctx& c, bool on) {
     if (busy && ++wait < 150) return;
     if (busy) mpm_call(c, 0x0883A5A4u, mgr, 0);
     Ctx c2 = c;
-    c2.r[4] = mgr; c2.r[5] = 0; c2.r[6] = 0; c2.r[7] = CR_MUSIC; c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
+    c2.r[4] = mgr; c2.r[5] = 0; c2.r[6] = 0; c2.r[7] = id; c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
     psp_call(c2, 0x0883A430u);
     cr_mus = 2;
-    printf("cr: musica %u en el canal 0%s\n", CR_MUSIC, busy ? " (se detuvo la anterior)" : ""); fflush(stdout);
+    printf("cr: musica %u en el canal 0%s\n", id, busy ? " (se detuvo la anterior)" : ""); fflush(stdout);
 }
 static void cr_vtick(const Ctx& c) {
     uint32_t mgr = psp_l32(CR_SND);
@@ -213,7 +222,7 @@ static std::string cr_state_name(uint32_t h, int st) {
     return r;
 }
 
-// ---- main menu wheel: 7 items -> 8 (holder of item 7 at list +0xA4, AGS 8 states 14/15 of menu_main)
+// ---- main menu wheel: 7 items + Character Reference (7) + tournament (8), holder of item v at list +0x88 + 4 v, AGS 8 states 2v / 2v+1 of menu_main
 static bool cr_mm_ready(const Ctx& c, uint32_t w) {
     uint32_t h = psp_l32(w + 0x7C);
     if (!h) return false;
@@ -226,9 +235,18 @@ static uint32_t cr_desc(uint32_t lang) {
     return cr_u16(T[mpm_li(lang)], 15);
 }
 
-// wheel order of the 8 items: the Character Reference (7) right before Options (6)
-static const int CR_ORD[8] = {0, 1, 2, 3, 4, 5, 7, 6};
-static int cr_ordpos(int v) { for (int i = 0; i < 8; i++) if (CR_ORD[i] == v) return i; return 0; }
+// wheel order: the tournament (8) after the battle selection (1), the Character Reference (7) right before Options (6)
+static std::vector<int> cr_ord;
+static bool cr_extra() { return cr_on() || tn_on(); }
+static int cr_ordpos(int v) { for (int i = 0; i < (int)cr_ord.size(); i++) if (cr_ord[(size_t)i] == v) return i; return 0; }
+static int cr_ordat(int i) { int n = (int)cr_ord.size(); return cr_ord[(size_t)(((i % n) + n) % n)]; }
+static bool cr_has(int v) { for (int k : cr_ord) if (k == v) return true; return false; }
+// back to the main menu: the scene manager rebuilds the current scene with its own entry
+static void cr_ret_to(const Ctx&, int item) {
+    uint32_t mgr = psp_l32(0x08A7EA50u);
+    if (mgr) psp_s32(mgr, 0);
+    cr_ret = item;
+}
 void psp_mm_icons(int sel);
 void psp_cheat_menu();
 int psp_cheat_take();
@@ -249,9 +267,9 @@ static void ck_unlock() {
 }
 static bool cr_menu_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089BFDF4u) {   // main menu list object (0x08A83220): one more word for the 8th holder
-        if (c.r[4] == 0xA4u && c.r[31] != 0x08A83224u && cr_on()) { static int lg = 0; if (lg++ < 10) printf("cr: reserva de 0xA4 bytes desde ra 0x%08X (no es la lista del menu principal)\n", c.r[31]); }
-        if (c.r[31] != 0x08A83224u || c.r[4] != 0xA4u || !cr_on()) return false;
-        c.r[4] = 0xA8u;
+        if (c.r[4] == 0xA4u && c.r[31] != 0x08A83224u && cr_extra()) { static int lg = 0; if (lg++ < 10) printf("cr: reserva de 0xA4 bytes desde ra 0x%08X (no es la lista del menu principal)\n", c.r[31]); }
+        if (c.r[31] != 0x08A83224u || c.r[4] != 0xA4u || !cr_extra()) return false;
+        c.r[4] = 0xACu;
         orig(c);
         cr_allocs[cr_alloc_n++ & 3] = c.r[2];
         cr_list_alloc = c.r[2];
@@ -263,39 +281,44 @@ static bool cr_menu_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         bool big = false;
         for (uint32_t a : cr_allocs) if (L && a == L) big = true;
         if (!big) { static int lg = 0; if (lg++ < 10) printf("cr: menu principal cargado sin el espacio del elemento 8 (lista 0x%08X, ultimas reservas 0x%08X 0x%08X 0x%08X 0x%08X, activo %d)\n", L, cr_allocs[0], cr_allocs[1], cr_allocs[2], cr_allocs[3], (int)cr_on()); }
-        if (big) psp_s32(L + 0xA4, 0);
+        if (big) { psp_s32(L + 0xA4, 0); psp_s32(L + 0xA8, 0); }
         cr_wheel = false;
         orig(c);
         if (!big) return true;
-        uint32_t h = au_new(c0, psp_l32(L + 0x68), 14, 15);
-        std::string nm = cr_state_name(h, 14);
-        if (h && nm.empty()) { mpm_call(c0, 0x089D248Cu, h, 3); h = 0; }
-        if (h) {
-            psp_s32(L + 0xA4, h);
+        cr_ord = {0, 1, 2, 3, 4, 5, 6}; cr_swap = false;
+        auto add = [&](int v, int st, int before) {   // before: the item it goes in front of
+            uint32_t h = au_new(c0, psp_l32(L + 0x68), st, st + 1);
+            if (h && cr_state_name(h, st).empty()) { mpm_call(c0, 0x089D248Cu, h, 3); h = 0; }
+            if (!h) return false;
+            psp_s32(L + 0x88 + 4 * (uint32_t)v, h);
+            cr_ord.insert(cr_ord.begin() + cr_ordpos(before), v);
+            return true;
+        };
+        bool cr = cr_on() && add(CR_ITEM, 14, 6), tn = tn_on() && add(CR_ITEM + 1, 16, 2), alt = tn_on() && !tn && add(CR_ITEM + 1, 14, 2);   // alt: menu_main without the tournament's own states
+        if (cr || tn || alt) {
             cr_wheel = true; cr_list = L;
-            uint32_t cur = psp_l32(L + 0x70);
-            int k = cr_ordpos((int)(psp_l32(L + 0x74) % 7));
-            if (cr_ret && cur < 5) k = (cr_ordpos(CR_ITEM) + 8 - (int)cur) % 8;   // back from the screen: its item under the cursor, as the game does for the other modes
-            for (int r = 0; r < 5; r++) psp_s32(L + 0x74 + 4 * r, (uint32_t)CR_ORD[(k + r) % 8]);
+            uint32_t cur = std::min(psp_l32(L + 0x70), 4u), v = psp_l32(L + 0x74 + 4 * cur);
+            if (cr_ret && cr_has(cr_ret)) v = (uint32_t)cr_ret;   // back from the screen: its item under the cursor, as the game does for the other modes
+            int k = cr_ordpos((int)v) - (int)cur;
+            for (int r = 0; r < 5; r++) psp_s32(L + 0x74 + 4 * r, (uint32_t)cr_ordat(k + r));
         }
-        cr_ret = false;
-        printf("cr: menu principal %s (lista 0x%08X, giro %u, estado 14 '%s')\n", h ? "con 8 elementos, Referencia de personajes antes de Opciones" : "sin los estados 14/15 en la entrada 8 (menu_main sin el parche): 7 elementos", L, psp_l32(L + 0x74), nm.c_str());
+        if (cr_ret == CR_ITEM + 1) tn_menu_back();
+        cr_ret = 0;
+        printf("cr: menu principal con %d elementos (lista 0x%08X, giro %u), referencia %d, torneo %d%s\n", (int)cr_ord.size(), L, psp_l32(L + 0x74), cr, tn || alt, alt ? " (sin los estados 16/17: usa los de la referencia)" : "");
         return true;
     }
-    if (dir == 0x08A83508u) {   // wheel rotation modulo 8
+    if (dir == 0x08A83508u) {   // wheel rotation
         uint32_t L = c.r[4];
         if (!cr_wheel || L != cr_list) return false;
         int d = (int32_t)c.r[5];
-        for (int r = 0; r < 5; r++) { int v = cr_ordpos((int)psp_l32(L + 0x74 + 4 * r)) + d; psp_s32(L + 0x74 + 4 * r, (uint32_t)CR_ORD[((v % 8) + 8) % 8]); }
+        for (int r = 0; r < 5; r++) { psp_s32(L + 0x74 + 4 * r, (uint32_t)cr_ordat(cr_ordpos((int)psp_l32(L + 0x74 + 4 * r)) + d)); }
         return true;
     }
     if (dir == 0x08A836F0u) {   // list unload
         uint32_t L = c.r[4];
         for (uint32_t& a : cr_allocs) if (L && a == L) a = 0;
         if (L && L == cr_list) {
-            uint32_t h = psp_l32(L + 0xA4);
-            if (h) mpm_call(c, 0x089D248Cu, h, 3);
-            psp_s32(L + 0xA4, 0);
+            for (uint32_t o : {0xA4u, 0xA8u}) { uint32_t h = psp_l32(L + o); if (h) mpm_call(c, 0x089D248Cu, h, 3); psp_s32(L + o, 0); }
             cr_wheel = false; cr_list = 0;
         }
         return false;
@@ -304,25 +327,33 @@ static bool cr_menu_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         psp_cheat_menu();
         if (psp_cheat_take()) ck_unlock();
         { uint32_t ml = psp_l32(c.r[4] + 0x94), mr = ml ? psp_l32(ml + 0x70) : 8, mv = mr < 8 ? psp_l32(ml + 0x74 + 4 * mr) : 8; psp_mm_icons(mv < 8 ? (int)mv : -1); }   // BT3 icons mod: the item under the cursor
-        if (cr_w || cr_want) return true;
+        if (cr_w || cr_want || tn_busy()) return true;
         uint32_t w = c.r[4], L = psp_l32(w + 0x94);
-        if (!cr_on() || !L || !cr_mm_ready(c, w) || psp_l8(w + 0x90)) return false;
+        if (!cr_extra() || !L || !cr_mm_ready(c, w) || psp_l8(w + 0x90)) return false;
         bool conf = (psp_l32(0x08B4E990u + 0x30) & psp_l32(0x08A793D4u)) != 0;
-        if (cr_wheel && L == cr_list && conf && mpm_call(c, 0x08A846D0u, L) == (uint32_t)CR_ITEM) {
-            cr_leave = true;
+        int v = cr_wheel && L == cr_list && conf ? (int)mpm_call(c, 0x08A846D0u, L) : 0;
+        if (v >= CR_ITEM) {
+            cr_leave = v;
+            if (v > CR_ITEM) {   // the menu's own tables end at item 7: the chosen one leaves as 7, both holders swapped so nothing changes on screen
+                for (int r = 0; r < 5; r++) { uint32_t a = L + 0x74 + 4 * r, x = psp_l32(a); if (x == (uint32_t)CR_ITEM || x == (uint32_t)v) psp_s32(a, (uint32_t)(CR_ITEM + v) - x); }
+                uint32_t h7 = psp_l32(L + 0xA4); psp_s32(L + 0xA4, psp_l32(L + 0xA8)); psp_s32(L + 0xA8, h7);
+                cr_swap = true;
+                psp_gpu_fade(1, 300);
+            }
             printf("cr: elegida en el menu principal, el menu se cierra como con los otros modos\n");
         }
         return false;
     }
     if (dir == 0x08830274u && cr_leave) return true;   // item 7 preload of the main menu table (title paks): not needed
     if (dir == 0x089C34ACu && cr_leave && c.r[5] == (uint32_t)(CR_ITEM + 1)) {   // its scene request: the screen opens instead
-        cr_leave = false; cr_want = true;
-        printf("cr: menu principal cerrado, abre la referencia de personajes\n");
+        if (cr_leave == CR_ITEM) cr_want = true; else tn_ask();
+        printf("cr: menu principal cerrado, abre %s\n", cr_leave == CR_ITEM ? "la referencia de personajes" : "el torneo");
+        cr_leave = 0;
         return true;
     }
     if (dir == 0x0883EE74u) {   // item 7 description (text id 0x4E27 from 0x08A82438)
-        if (c.r[4] != 0x4E20u + CR_ITEM || c.r[31] != 0x08A82440u || !cr_wheel) return false;
-        c.r[2] = cr_desc(mpm_lang(c));
+        if (c.r[4] < 0x4E20u + CR_ITEM || c.r[4] > 0x4E20u + CR_ITEM + 1 || c.r[31] != 0x08A82440u || !cr_wheel) return false;
+        c.r[2] = (c.r[4] == 0x4E20u + CR_ITEM) != cr_swap ? cr_desc(mpm_lang(c)) : tn_desc(mpm_lang(c));
         return true;
     }
     return false;
@@ -541,8 +572,7 @@ static void cr_destroy(const Ctx& c) {
     cr_phase = CP_LOAD;
     if (cv_owner() == 1) cv_term(c);
     uint32_t mgr = psp_l32(0x08A7EA50u);
-    if (mgr) psp_s32(mgr, 0);
-    cr_ret = true;   // the scene manager rebuilds the current scene (main menu) with its own entry
+    cr_ret_to(c, CR_ITEM);
     printf("cr: referencia de personajes cerrada, el menu principal se vuelve a crear (escena %u, pagina %u)\n", mgr ? psp_l32(mgr + 0x10) : 0, mgr ? psp_l32(mgr + 0x14) : 0);
 }
 
@@ -1149,6 +1179,7 @@ static void cr_open(const Ctx& c) {
 // the main menu does not walk the root's update: when the game has not called the widget's update in the last frame, the port does
 static void cr_anim(const Ctx& c);
 static void cr_frame(const Ctx& c) {
+    tn_frame(c);
     cr_fno++;
     if (cr_want && !cr_w) { cr_want = false; if (cr_on()) cr_open(c); }
     cv_tick(c);

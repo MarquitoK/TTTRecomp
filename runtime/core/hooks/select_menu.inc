@@ -1173,7 +1173,8 @@ static void mc_input(Ctx& c) {
     if (sm_pdm && d.st == SM_DONE && st0 != SM_DONE) sm_pd_commit(c, mc.k);
     else if (d.st == SM_DONE && st0 != SM_DONE && !sn.on) { int nx = mc_next(mc.k); if (nx >= 0) mc_set(nx, 1); }
 }
-static bool sm_menu_live() { return (sm.on && mc.go < 0) || (mz.on && mz.xt < 0); }
+static bool tn_shown();
+static bool sm_menu_live() { return (sm.on && mc.go < 0) || (mz.on && mz.xt < 0) || tn_shown(); }
 
 // ---- net select 56_38 (sn_*): the local row in the port's menu, every row's choice applied by command on every machine
 static int sn_side(int row) { for (int k = 0; k < sm.n; k++) if (sm.s[k].row == row) return k; return -1; }
@@ -1722,7 +1723,7 @@ static void sm_release(const char* why) {
 // low memory: while the select is on screen only what is not being drawn goes (it reloads when asked again); outside it, everything
 static void sm_low_mem() {
     uint32_t vb = psp_l32(0x08A78E14u);
-    bool shown = (sm.on && vb - sm_seen <= 3) || (mp.vis && vb - mp_seen <= 3);   // flags alone stay set while the battle loads
+    bool shown = (sm.on && vb - sm_seen <= 3) || (mp.vis && vb - mp_seen <= 3) || tn_shown();   // flags alone stay set while the battle loads
     if (!shown) { sm_release("memoria baja"); sm_hold = true; return; }
     auto half = [] { uint32_t tot = 0; for (auto& e : sm_img) tot += sm_kb_of(e.second); sm_trim_locked(tot / 2, "memoria baja"); };
     if (sm_lk) half(); else { std::lock_guard<std::mutex> g(sm_mx); half(); }

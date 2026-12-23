@@ -6244,6 +6244,43 @@ static GLuint sm_present(DestGL* d, GLuint fin, int ke) {
 
 #include "gpu/burst.h"
 
+// darkens a finished target (screen fades of the port): a black triangle over it, the draw state goes back as it was
+static void glr_dim(uint32_t dir, float a) {
+    DestGL* d = nullptr;
+    for (int i = 0; i < glr_dest_n; i++) if (glr_dest[i].dir == dir) d = &glr_dest[i];
+    if (!d) return;
+    static GLuint prog = 0, vao = 0;
+    if (!prog) {
+        prog = gl_program(WAT_VS, "#version 330 core\nuniform float a; out vec4 o;\nvoid main(){ o = vec4(0.0, 0.0, 0.0, a); }\n");
+        glGenVertexArrays(1, &vao);
+        if (!prog) return;
+    }
+    glr_resolve(d);
+    GLint vp[4], pr = 0, va = 0, bs = GL_ONE, bd = GL_ZERO, bsa = GL_ONE, bda = GL_ZERO, be = GL_FUNC_ADD; GLboolean cm[4], dm = GL_FALSE;
+    glGetIntegerv(GL_VIEWPORT, vp); glGetIntegerv(GL_CURRENT_PROGRAM, &pr); glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &va);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &bs); glGetIntegerv(GL_BLEND_DST_RGB, &bd); glGetIntegerv(GL_BLEND_SRC_ALPHA, &bsa); glGetIntegerv(GL_BLEND_DST_ALPHA, &bda); glGetIntegerv(GL_BLEND_EQUATION_RGB, &be);
+    glGetBooleanv(GL_COLOR_WRITEMASK, cm); glGetBooleanv(GL_DEPTH_WRITEMASK, &dm);
+    bool sc = glIsEnabled(GL_SCISSOR_TEST), dt = glIsEnabled(GL_DEPTH_TEST), bl = glIsEnabled(GL_BLEND), st = glIsEnabled(GL_STENCIL_TEST), cf = glIsEnabled(GL_CULL_FACE);
+    glBindFramebuffer(GL_FRAMEBUFFER, d->fbo);
+    glViewport(0, 0, d->w, d->h);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE); glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(prog); glBindVertexArray(vao);
+    glUniform1f(ul_cache(prog, "a"), a);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glUseProgram((GLuint)pr); glBindVertexArray((GLuint)va);
+    glBindFramebuffer(GL_FRAMEBUFFER, glr_current ? dfbo(glr_current) : 0);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glColorMask(cm[0], cm[1], cm[2], cm[3]); glDepthMask(dm);
+    glBlendEquation((GLenum)be); glBlendFuncSeparate((GLenum)bs, (GLenum)bd, (GLenum)bsa, (GLenum)bda);
+    if (sc) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    if (dt) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (bl) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (st) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+    if (cf) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+}
+
 // every pass program compiled at the first frame (a pass compiling on its first use stalled: first charge, first water, first sparks)
 static void glr_prewarm() {
     auto t0 = std::chrono::steady_clock::now();
@@ -6423,6 +6460,7 @@ static void glr_alpha_keep(bool) {}
 static void glr_bars_back(bool) {}
 static void glr_read(uint32_t, int, int) {}
 static void glr_blank(uint32_t) {}
+static void glr_dim(uint32_t, float) {}
 static bool glr_peek(uint32_t, int, std::vector<uint32_t>&, int*, int*) { return false; }
 static bool glr_present(uint32_t) { return false; }
 void psp_burst_load(const std::string&) {}

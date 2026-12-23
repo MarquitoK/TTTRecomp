@@ -784,7 +784,9 @@ static void mpm_pg_exit(Ctx& c) {
 }
 
 static void cr_native(Ctx& c, int k);
+static void tn_native(Ctx& c, int k);
 void mpm_native(Ctx& c, uint32_t dir) {
+    if ((int)((dir - MPM_NAT) / 4) >= 60) { tn_native(c, (int)((dir - MPM_NAT) / 4)); c.r[2] = 0; return; }
     if ((int)((dir - MPM_NAT) / 4) >= 40) { cr_native(c, (int)((dir - MPM_NAT) / 4)); c.r[2] = 0; return; }
     switch ((dir - MPM_NAT) / 4) {
         case MN_PG_ENTER: mpm_pg_enter(c); break;

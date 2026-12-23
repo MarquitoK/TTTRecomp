@@ -8166,11 +8166,41 @@ static void pk_measure(uint32_t dir, int width, int fmt) {
 static int gpu_black = 0;
 void psp_gpu_blackout(bool on) { gpu_black = on ? 10 : 0; }   // lasts 10 presents unless renewed
 static void glr_blank(uint32_t dir);
+static void glr_dim(uint32_t dir, float a);
+
+// screen fade over everything drawn: to 1 black, 0 clear, in ms; black goes away by itself after 4 s without a new call
+static std::atomic<float> fd_to{0}, fd_ms{1};
+static std::atomic<bool> fd_new{false};
+static std::atomic<float> fd_now{0};
+void psp_gpu_fade(float to, int ms) { fd_ms = (float)std::max(1, ms); fd_to = to; fd_new = true; }
+float psp_gpu_fade_now() { return fd_now; }
+static float fade_step() {
+    static auto last = std::chrono::steady_clock::now(), asked = last;
+    auto t = std::chrono::steady_clock::now();
+    float dt = std::min(34.0f, std::chrono::duration<float, std::milli>(t - last).count()) / fd_ms;   // a load hitch does not skip the fade
+    last = t;
+    if (fd_new.exchange(false)) asked = t;
+    if (fd_to > 0 && std::chrono::duration<float>(t - asked).count() > 4.0f) { fd_to = 0; fd_ms = 300; }
+    float v = fd_now, to = fd_to;
+    v = v < to ? std::min(to, v + dt) : std::max(to, v - dt);
+    fd_now = v;
+    return v;
+}
 
 bool psp_gpu_to_window(uint32_t dir, int width, int fmt) {
     psp_gpu_flush();
-    if (gpu_black > 0) {
-        gpu_black--;
+    float fade = fade_step();
+    if (fade > 0 && fade < 1 && prims_frame) {   // only over a newly drawn frame: the same one shown twice is already dark
+        uint32_t hd = high_map(dir);
+        if (glr_enabled()) { glr_dim(hd, fade); glr_dim(twin_dir(norm_dir(hd)), fade); }
+        else {
+            int ke = scale_int(); uint32_t k = (uint32_t)((1 - fade) * 256);
+            FB f; f.dir = hd; f.width = (width ? width : 512) * ke; f.fmt = fmt & 3;
+            for (int y = 0; y < 272 * ke; y++) for (int x = 0; x < 480 * ke; x++) { uint32_t c = read_pix(f, x, y); write_pix(f, x, y, (c & 0xFF000000u) | ((c & 0xFF00FFu) * k >> 8 & 0xFF00FFu) | ((c & 0xFF00u) * k >> 8 & 0xFF00u)); }
+        }
+    }
+    if (gpu_black > 0 || fade >= 1) {
+        if (gpu_black > 0) gpu_black--;
         uint32_t hd = high_map(dir);
         if (glr_enabled()) { glr_blank(hd); glr_blank(twin_dir(norm_dir(hd))); }
         else {

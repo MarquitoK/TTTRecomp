@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Porter asset patches: deltas against the user's own extracted entries (only edited bytes are stored).
 #   --make NAME PAK... [--name N=section/file]   builds games/ttt/asset_patches/NAME.txt from edited paks
+#   --export DIR NAME...                         writes the whole paks as the port has them (original + patch NAME)
 #   --apply | --check                            applies every patch to assets/Packfile (after open_paks --abrir)
 import shutil
 import argparse, collections, glob, hashlib, json, os, re, struct, sys, zlib
@@ -183,6 +184,45 @@ def make(a):
     with open(dest, 'w', encoding='utf-8', newline='\n') as w:
         w.write('\n'.join(out) + '\n')
     print('written %s' % os.path.relpath(dest, BASE).replace('\\', '/'))
+
+
+def export(a):
+    os.makedirs(a.export, exist_ok=True)
+    index = {}
+    for line in open(os.path.join(BASE, 'assets', 'manifiesto.txt'), encoding='utf-8'):
+        f = line.rstrip('\r\n').split('\t')
+        if len(f) >= 7 and f[0].isdigit():
+            index[f[6]] = int(f[0])
+    for name in a.paks:
+        for pak in parse(os.path.join(PATCH_DIR, name + '.txt')):
+            iso_original(a.iso, pak['path'], 1)
+            parts = list(ORIGINALS[pak['path']] or [])
+            if not parts:
+                raise SystemExit('%s: original not found' % pak['path'])
+            orig = dict((i + 1, d) for i, d in enumerate(parts))
+            for e in sorted(pak['entries'], key=lambda x: x['num']):
+                src = {}
+                for num, h in e['need'].items():
+                    src[num] = orig[num] if num in orig and digest(orig[num]) == h else stored(h)
+                    if src[num] is None:
+                        raise SystemExit('%s entry %d: source entry %d not found' % (pak['path'], e['num'], num))
+                d = rebuild(e['ops'], src)
+                if len(d) != e['size'] or digest(d) != e['hash']:
+                    raise SystemExit('%s entry %d does not rebuild' % (pak['path'], e['num']))
+                if e['num'] > len(parts) + 1:
+                    raise SystemExit('%s: entry %d leaves a gap' % (pak['path'], e['num']))
+                parts[e['num'] - 1:e['num']] = [d]
+            pos = (4 + 4 * (len(parts) + 1) + 63) // 64 * 64
+            offs, body = [], bytearray()
+            for d in parts:
+                offs.append(pos + len(body))
+                body += d + bytes(-len(d) % 64)
+            offs.append(pos + len(body))
+            head = struct.pack('>%dI' % (len(offs) + 1), len(parts), *offs)
+            dest = os.path.join(a.export, '%d_%s' % (index[pak['path']], os.path.basename(pak['path'])))
+            with open(dest, 'wb') as w:
+                w.write(head.ljust(pos, b'\0') + body)
+            print('%s: %d entries, %d bytes' % (dest.replace('\\', '/'), len(parts), pos + len(body)))
 
 
 # an edited nested pak kept once in assets/Shared (char_select...): one entry in every top pak that holds it (assets/shared.txt)
@@ -613,6 +653,7 @@ def main():
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--force', action='store_true')
+    ap.add_argument('--export')
     ap.add_argument('--strip-french', action='store_true')
     ap.add_argument('--store', action='store_true')
     a = ap.parse_args()
@@ -620,6 +661,8 @@ def main():
         sys.exit(1 if store(a.iso) else 0)
     elif a.strip_french:
         strip_french()
+    elif a.export:
+        export(a)
     elif a.make:
         make(a)
     elif a.apply or a.check:
