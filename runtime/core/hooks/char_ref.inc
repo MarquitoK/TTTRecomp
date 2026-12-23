@@ -21,6 +21,7 @@ void psp_input_viewer(float* ax, float* ay, float* zoom, int* wheel, int* wasd, 
 static const int CR_ITEM = 7;
 static bool tn_on();   // tournament.inc: item 8 of the wheel
 static bool tn_busy();
+static bool tn_speaks();
 static void tn_ask();
 static uint32_t tn_desc(uint32_t lang);
 static void tn_frame(const Ctx& c);
@@ -53,7 +54,7 @@ static int cr_tx_lang = -1;
 static uint32_t cr_fno = 0, cr_seen = 0, cr_ups = 0, cr_draws = 0;
 static bool cr_self = false, cr_talk = false;
 static int cr_next_st = -1, cr_next_ph = CP_LIST, cr_menu = 0, cr_comm = 0, cr_ctime = 0, cr_costume = 0, cr_pscroll = 0;
-static int cr_vreq = -1, cr_vkind = 0;   // pending Chi-Chi line; 0 none, 1 Chi-Chi, 2 character sample
+static int cr_vreq = -1, cr_vkind = 0;   // pending Chi-Chi line; 0 none, 1 Chi-Chi, 2 character sample, 3 tournament guide
 static bool cr_vplay = false, cr_vend = false;
 static int cr_vsys = -1;   // character of a select voice (its model moves the mouth), -1 = the viewer's own sample
 
@@ -113,8 +114,8 @@ static void cr_vtick(const Ctx& c) {
         // Chi-Chi: also ended when her lip sync has been silent for 0.75 s after she spoke (the stream can stay "playing")
         static int quiet = 0;
         static bool heard = false;
-        if (cr_vkind == 1) { if (psp_lip_dir("menus/chara_reference_voices") >= 0) { heard = true; quiet = 0; } else if (heard) quiet++; }
-        bool silent = cr_vkind == 1 && heard && quiet > 45;
+        if (cr_vkind & 1) { if (psp_lip_dir(cr_vkind == 3 ? "menus/tournament_voices" : "menus/chara_reference_voices") >= 0) { heard = true; quiet = 0; } else if (heard) quiet++; }
+        bool silent = cr_vkind & 1 && heard && quiet > 45;
         if ((cr_vseen && !on) || silent || (!cr_vseen && ++cr_vwait > 90)) {
             static int logs = 0;
             if (logs++ < 12) printf("cr: voz terminada (%s)\n", silent && on ? "silencio" : cr_vseen ? "fin del audio" : "no empezo");

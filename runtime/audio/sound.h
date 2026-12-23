@@ -487,7 +487,7 @@ static SasSpace sas_space(const SasVoice& v) {
 
 // port voices: BT3 sounds the game has no voice for (vol 0..0x7F, pan -0x40..0x40 as BT3 Snd_PlaySeEx), mixed into the first SAS core
 bool psp_bt3_snd_pcm(int id, const int16_t** pcm, int* n, int* rate);
-struct PortVoice { const int16_t* p; int n, rate; double pos; float gl, gr; };
+struct PortVoice { const int16_t* p; int n, rate; double pos; float gl, gr; int kind = 0; };   // kind 1 jingle, 2 jingle fading out
 static std::mutex pv_mx;
 static std::vector<PortVoice> pv_list;
 void psp_snd_bt3(int id, int vol, int pan) {
@@ -508,6 +508,16 @@ void psp_snd_tp(float gain) {
     std::lock_guard<std::mutex> l(pv_mx);
     if (pv_list.size() < 16) pv_list.push_back(v);
 }
+bool psp_trn_snd_pcm(const std::string& rel, const int16_t** pcm, int* n, int* rate);
+bool psp_snd_trn(const std::string& rel, float gain, bool jingle) {   // sound of the tournament mod
+    const int16_t* p; int n, r;
+    if (!psp_trn_snd_pcm(rel, &p, &n, &r)) return false;
+    PortVoice v{p, n, r, 0.0, gain, gain, jingle ? 1 : 0};
+    std::lock_guard<std::mutex> l(pv_mx);
+    if (gain > 0.0f && pv_list.size() < 16) pv_list.push_back(v);
+    return true;
+}
+void psp_snd_trn_fade() { std::lock_guard<std::mutex> l(pv_mx); for (auto& v : pv_list) if (v.kind == 1) v.kind = 2; }
 static void pv_mix(int grain, int hz) {
     std::lock_guard<std::mutex> l(pv_mx);
     if (pv_list.empty()) return;
@@ -520,7 +530,9 @@ static void pv_mix(int grain, int hz) {
             sas_mix[i * 2] += (int)(m * v.gl);
             sas_mix[i * 2 + 1] += (int)(m * v.gr);
             v.pos += st;
+            if (v.kind == 2) { v.gl *= 0.99985f; v.gr *= 0.99985f; }
         }
+        if (v.kind == 2 && v.gl < 0.002f) v.pos = v.n;
     }
     pv_list.erase(std::remove_if(pv_list.begin(), pv_list.end(), [](const PortVoice& v) { return v.pos + 1 >= v.n; }), pv_list.end());
 }

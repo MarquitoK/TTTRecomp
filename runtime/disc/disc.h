@@ -2009,6 +2009,24 @@ bool psp_tp_snd_pcm(const int16_t** pcm, int* n, int* rate) {
     return true;
 }
 
+// sounds of the tournament mod (Tournament/<rel>), read on first use
+bool psp_trn_snd_pcm(const std::string& rel, const int16_t** pcm, int* n, int* rate) {
+    static std::mutex m;
+    static std::map<std::string, SfxWav> c;
+    std::lock_guard<std::mutex> g(m);
+    auto it = c.find(rel);
+    if (it == c.end()) {
+        SfxWav w;
+        w.fpath = psp_cr_file("Tournament/" + rel);
+        bool ok = !w.fpath.empty() && sfx_load(w, true);
+        if (!ok) { w.n = 0; printf("torneo: sonido %s no esta en el mod\n", rel.c_str()); }
+        it = c.emplace(rel, std::move(w)).first;
+    }
+    if (!it->second.n) return false;
+    *pcm = it->second.pcm.data(); *n = it->second.n; *rate = it->second.rate;
+    return true;
+}
+
 static SfxWav* sfx_wav(int id) {
     if (id < 1 || id > (int)sfx_reg.size()) return nullptr;
     SfxWav& w = sfx_reg[id - 1];
@@ -2331,6 +2349,7 @@ static size_t lip_wants(const std::string& key) {   // voice of a character: the
     size_t v = k.find("/voices/");
     if (!k.compare(0, 29, "menus/chara_reference_voices/")) return 28;   // Chi-Chi of the Character Reference
     if (!k.compare(0, 30, "menus/chara_reference_samples/")) return 29;   // character samples (viewer lip sync)
+    if (!k.compare(0, 24, "menus/tournament_voices/")) return 23;   // guides of the tournaments
     if (v == std::string::npos || k.compare(0, 11, "characters/")) return std::string::npos;
     return v;
 }
@@ -7177,6 +7196,37 @@ static void song_entries(uint8_t* header, uint32_t* distinct) {
     (*distinct)++;
     printf("mods: canciones: %d nuevas en las entradas %d..%d\n", n, first, (int)cnt - 1);
 }
+// tournaments: the guides' voices (Packfile/Menus/tournament_voices, with their language packs) and BT3's music (Tournament/Music)
+static void trn_entries(uint8_t* header, uint32_t* distinct) {
+    if (psp_cr_file("Tournament/movies.txt").empty()) return;
+    int first = (int)disc_pk.size(), voices = 0, songs = 0;
+    auto add = [&](const std::string& path, const std::string& key, const std::string& name) {
+        if (disc_pk.size() >= 32767) return false;
+        PkEntry y = disc_pk[SONG_BASE];
+        y.fpath = key; y.key.clear(); y.folder = false; y.sz = 0;
+        bool empty = false;
+        if (!at3_entry(y, path, key, &empty)) return false;
+        cr_voice_idx[name] = (int)disc_pk.size();
+        disc_pk.push_back(y);
+        return true;
+    };
+    char b[64];
+    for (int k = 0; k < 246; k++) {
+        snprintf(b, sizeof b, "guide_%03d", k);
+        std::string key = std::string("Menus/tournament_voices/") + b + ".unk";
+        voices += add(disc_dir + "/Packfile/" + key, key, b);
+    }
+    for (const char* n : {"menu", "select", "bracket", "bracket_world", "bracket_cell"}) {
+        std::string f = psp_cr_file(std::string("Tournament/Music/") + n + ".wav");
+        if (!f.empty()) songs += add(f.substr(0, f.size() - 4) + ".unk", std::string("Music/tournament_") + n + ".unk", std::string("trn_") + n);
+    }
+    if (!voices && !songs) return;
+    uint32_t cnt = (uint32_t)disc_pk.size();
+    memcpy(header + 4, &cnt, 4);
+    disc_pk_data = std::max(disc_pk_data, sectors_of((cnt + 1) * 16));
+    (*distinct)++;
+    printf("disc: torneos: %d voces y %d musicas en las entradas %d..%d\n", voices, songs, first, (int)cnt - 1);
+}
 int psp_songs_n() { return song_defs.empty() ? SONG_OLD : (int)song_defs.size(); }
 std::string psp_song_name(int i, int l) {
     if (i < 0 || i >= (int)song_defs.size()) return std::to_string(i + 1);
@@ -7706,6 +7756,7 @@ static bool disc_init() {
     cr_entries(header, &distinct);
     cr_voice_entries(header, &distinct);
     song_entries(header, &distinct);
+    trn_entries(header, &distinct);
     psp_boot_mark("disco: entradas de Character Reference");
     sup_entries(header, &distinct);
     resolve_txt1(disc_dir + "/Packfile/");

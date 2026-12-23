@@ -85,7 +85,8 @@ static uint32_t mpm_call(const Ctx& c, uint32_t fn, uint32_t a0 = 0, uint32_t a1
 static uint32_t mpm_root() { return psp_l32(0x08A7F768u); }
 static uint32_t mpm_lang(const Ctx& c) { return mpm_call(c, 0x0884F328u); }
 
-static void mpm_sfx(const Ctx& c, uint32_t bank, uint32_t id) { mpm_call(c, 0x0881B170u, bank, id); }
+static bool (*mpm_sfx_by)(uint32_t, uint32_t) = nullptr;   // a screen with sounds of its own
+static void mpm_sfx(const Ctx& c, uint32_t bank, uint32_t id) { if (!mpm_sfx_by || !mpm_sfx_by(bank, id)) mpm_call(c, 0x0881B170u, bank, id); }
 
 static void mpm_callf(const Ctx& c, uint32_t fn, uint32_t a0, uint32_t a1, float f) {
     Ctx c2 = c; c2.r[4] = a0; c2.r[5] = a1; c2.f[12].f = f; c2.r[31] = 0;
@@ -786,7 +787,7 @@ static void mpm_pg_exit(Ctx& c) {
 static void cr_native(Ctx& c, int k);
 static void tn_native(Ctx& c, int k);
 void mpm_native(Ctx& c, uint32_t dir) {
-    if ((int)((dir - MPM_NAT) / 4) >= 60) { tn_native(c, (int)((dir - MPM_NAT) / 4)); c.r[2] = 0; return; }
+    if ((int)((dir - MPM_NAT) / 4) >= 59) { tn_native(c, (int)((dir - MPM_NAT) / 4)); c.r[2] = 0; return; }
     if ((int)((dir - MPM_NAT) / 4) >= 40) { cr_native(c, (int)((dir - MPM_NAT) / 4)); c.r[2] = 0; return; }
     switch ((dir - MPM_NAT) / 4) {
         case MN_PG_ENTER: mpm_pg_enter(c); break;

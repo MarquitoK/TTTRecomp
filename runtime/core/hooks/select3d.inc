@@ -771,7 +771,7 @@ static void sv_tick(const Ctx& c) {
         if (cr_on() && sv_on() && b >= 0 && cv_owner() != 1) {
             std::string n = cv_sample_name(b, rand() % 2);
             if (psp_cr_voice(n) < 0) n = cv_sample_name(b, 0);
-            if (psp_cr_voice(n) >= 0) { cr_vplay_file(n, 2); cr_vsys = s; }
+            if (psp_cr_voice(n) >= 0 && !tn_speaks()) { cr_vplay_file(n, 2); cr_vsys = s; }
             static int logs = 0;
             if (logs++ < 20) { printf("seleccion: voz %s del personaje %d%s\n", n.c_str(), s, psp_cr_voice(n) >= 0 ? "" : " (no esta en el mod)"); fflush(stdout); }
         }
