@@ -22,7 +22,13 @@ TREE = '0=30_0 1=30_1 2=30_2 3=30_3 4=9_1 5=9_0 7=8_0 8=8_1 25=7_0'
 MOVE_A = '0=11_0 2=8_0 3=8_1 5=12_0'
 MOVE_B = '0=11_0 2=8_0 3=8_1 5=11_1'
 VERSUS = '0=15_0 1=19_0 2=17_0 3=20_0 4=19_1 7=18_0 8=18_2 9=18_1 10=18_3 11=15_1'
-GUIDE = {0: '0=43_0 1=43_1', 1: '0=43_0 1=43_3 2=43_1', 2: '0=43_0 1=43_3 2=43_1', 3: '0=43_0 1=43_1', 4: '0=43_0 1=43_3 2=43_1 6=45_0 7=45_3 8=45_1'}
+GUIDE = {0: '0=43_0 1=43_1', 1: '0=43_0 1=43_3 2=43_1 3=44_0 4=44_3 5=44_1', 2: '0=43_0 1=43_3 2=43_1 3=44_0 4=44_3 5=44_1', 3: '0=43_0 1=43_1', 4: '0=43_0 1=43_3 2=43_1 3=44_0 4=44_3 5=44_1 6=45_0 7=45_3 8=45_1'}
+
+# entrant select (mode 34): slots left out here are filled by the port (big picture, chips)
+SEL_NAMES = '0=1_0 1=2_0 2=9_0 3=2_1 4=4_0 6=5_0 7=5_2 18=2_2'
+SEL_GUIDE = {0: (18, '0=17_0 1=17_1'), 1: (20, '0=19_0 1=19_3 2=19_1'), 2: (22, '0=21_0 1=21_3 2=21_1'), 3: (24, '0=23_0 1=23_1'),
+             4: (25, '0=26_0 1=26_3 2=26_1 6=28_0 7=28_3 8=28_1')}
+PANEL = '0=11_0 1=11_0 3=9_0 4=12_1 5=12_0 6=10_3 7=3_0 8=2_1 10=10_4 11=3_1 12=16_0 13=6_1 14=6_0 15=7_0 16=8_1 17=8_2 18=8_3 19=1_0 20=1_2'
 
 
 def expand(d):
@@ -43,6 +49,22 @@ def sections(d):
     return [None] + [expand(x) for x in split(expand(d)) or []]
 
 
+def costs(f, ents):
+    for e in range(12):
+        try:
+            p = split(expand(crb.leer(f, ents[e])))
+        except Exception:
+            continue
+        t = p[0] if p else b''
+        if len(t) >= 161 * 60 and len(t) - 161 * 60 < 0x400:
+            v = [struct.unpack_from('<4H', t, 60 * i + 8) for i in range(161)]
+            if all(1 <= x[1] <= 8 and x[2] <= 20 for x in v):
+                print('torneo: costes en la entrada %d (base 1)' % (e + 1))
+                return [x[2] for x in v]
+    print('torneo: sin la tabla de costes')
+    return []
+
+
 def disc(iso):
     f, ents = crb.afs(iso, 'PZS3US1.AFS')
     p = split(crb.leer(f, ents[5]))
@@ -57,6 +79,14 @@ def disc(iso):
     else:
         sys.exit('torneo: %s: no encuentro el menu del torneo' % iso)
     packs = {'menu': pack}
+    sel = sections(top[1])
+    if len(sel) < 40 or b'fl_reel_up' not in sel[10] or b'fl_custom_in' not in sel[16]:
+        sys.exit('torneo: %s: la seleccion de participantes no coincide' % iso)
+    packs['sel'] = sel
+    packs['panel'] = sections(sel[39])
+    if b'fl_evo_in' not in packs['panel'][4]:
+        sys.exit('torneo: %s: el panel de objetos no coincide' % iso)
+    packs['cost'] = costs(f, ents)
     msg = split(pack[20])
     packs['msg'] = [None] + [expand(x) for x in msg]
     for i in range(TOURS):
@@ -139,6 +169,8 @@ class Builder:
         for i in range(TOURS):
             v = struct.unpack_from('<21i', b['b0'][41], 0x64 * i + 0x10)
             rows.append('prize.%d=%s' % (i, ' '.join(map(str, v))))
+        if b['cost']:
+            rows.append('cost=' + ' '.join(map(str, b['cost'])))
         self.write('tables.txt', ('\n'.join(rows) + '\n').encode())
 
 
@@ -161,7 +193,10 @@ def main():
     b = Builder(out, langs)
     b.movie('menu', 'menu', 15, MENU)
     b.movie('msg', 'msg', 2, '0=1_0 1=1_1')
+    b.movie('sel_names', 'sel', 3, SEL_NAMES)
+    b.movie('panel', 'panel', 4, PANEL)
     for i in range(TOURS):
+        b.movie('sel_guide_%d' % i, 'sel', SEL_GUIDE[i][0], SEL_GUIDE[i][1])
         b.movie('invite_%d' % i, 'menu', 18, INVITE, i)
         p = 'b%d' % i
         for name, sec, slots in (('title', 4, TITLE), ('tree', 10, TREE), ('move_a', 13, MOVE_A), ('move_b', 14, MOVE_B), ('versus', 16, VERSUS), ('guide', 29, GUIDE[i])):

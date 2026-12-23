@@ -92,6 +92,10 @@ struct SmSide { int row = -1, pad = 0, st = SM_GRID, pos = 0, form = 0, col = 0,
 // up to 4 slots (rows); seq = more than 2: one slot picks at a time in ord (his design 93.5); vis = the slot each side of the screen shows
 struct SmMenu { bool on = false, ret = false, seq = false; uint32_t w = 0, drv = 0; int last = -1, shown = 0, logs = 0, hide = 0, n = 0, act = -1, ord[4] = {0, 1, 2, 3}, vis[2] = {0, 1}; SmSide s[4]; };
 static SmMenu sm;
+static bool ts_host = false;   // the tournament's entrant select borrows side 0 (tournament.inc)
+static int ts_tag = 1;
+static float sm_lift = 0;   // its plates, boxes and render end higher: the guide's window is below
+static void ts_tag_draw(float cx, float cy, uint32_t col);
 // item 90 PD (BT3 TeamSel, decomp menu_e_b.c): each side edits member cur of its team; DONE = its strip, fin = team closed
 struct SmPd { int n = 0, cur = 0; bool fin = false; float t = -1, to = -1, fon = -1, fok = -1; SmSide m[5], bk; };   // t / to: the strip came in / left
 static SmPd sm_pt[2];
@@ -259,7 +263,7 @@ static void sm_write_d(Ctx& c, const SmSide& d) {
     }
     psp_s32(rec + 0x10, (uint32_t)(d.st >= SM_CUSTOM ? d.cus : 0));
 }
-static void sm_write(Ctx& c, int k) { if (sn.on && sm.w == sn.w && !sn_wr) return; sm_write_d(c, sm.s[k]); }   // net: only commands write the records
+static void sm_write(Ctx& c, int k) { if (ts_host || (sn.on && sm.w == sn.w && !sn_wr)) return; sm_write_d(c, sm.s[k]); }   // net: only commands write the records
 // BT3 CharSel: the Random cell draws a cell that is a character, then one of its forms (decomp menu_c_e.c, the last confirm)
 static int sm_rand(int n);
 static bool sm_open(int pos);
@@ -2074,14 +2078,14 @@ static void sm_side_render(int k, uint32_t dvb) {   // big render of the side ov
     if (!b) return;
     sm_alpha[sd] = std::min(1.0f, sm_alpha[sd] + 0.075f * (float)dvb);
     float sl = (1.0f - sm_ent(14, 15)) * 240.0f * (top ? -1.0f : 1.0f);
-    float hh = SM_RY1 - SM_RY0, ww = hh * b->ow / (float)b->oh, cx = (top ? 120.0f : 360.0f) + sl;
+    float hh = SM_RY1 - sm_lift - SM_RY0, ww = hh * b->ow / (float)b->oh, cx = (top ? 120.0f : 360.0f) + sl;
     float x0 = cx - ww / 2, x1 = cx + ww / 2, lo = top ? 0.0f : 241.0f, hi = top ? 239.0f : 480.0f;
     float u0 = 0, u1 = (float)b->ow, k0 = (float)b->ow / ww;
     if (x0 < lo) { u0 += (lo - x0) * k0; x0 = lo; }
     if (x1 > hi) { u1 -= (x1 - hi) * k0; x1 = hi; }
     if (x1 <= x0) return;
     if (!top) { float t = u0; u0 = (float)b->ow - u1; u1 = (float)b->ow - t; std::swap(u0, u1); }
-    bh_quad(b, u0, u1, 0, (float)b->oh, x0, x1, SM_RY0, SM_RY1, sm_a(sm_alpha[sd]));
+    bh_quad(b, u0, u1, 0, (float)b->oh, x0, x1, SM_RY0, SM_RY1 - sm_lift, sm_a(sm_alpha[sd]));
 }
 // chip scale of the BT3 chip sprite: fl_on_start 1.0 -> 1.2 in 4 frames, fl_on_loop 1.2 -> 1.1 -> 1.2 every 50, fl_off_start 1.16 -> 1.0,
 // fl_ok chip 1.2 -> 1.1 -> 1.2 and cursor 1.2 -> 1.0 -> 1.2 in 10 frames, then held
@@ -2134,7 +2138,7 @@ static void sm_box_col(const Ctx& c, int k, float bx, float al) {
     int m = cl.ids[d.form < cl.n ? d.form : 0], l = sm_lang();
     uint32_t ent = 0, ca = sm_a(al);
     int av = net_online_ranked() ? 0 : cs_av_of(c, m, d.col, &ent) & 6, nc = sm_ncol(m);
-    float bh = av ? 110.0f : 76.0f, by = SM_BY1 - bh * SM_BS;
+    float bh = av ? 110.0f : 76.0f, by = SM_BY1 - sm_lift - bh * SM_BS;
     sm_bq(sm_piece("color_box"), bx, by, 0, 0, 224, bh, ca);
     sm_box_title("color_title_en", "color_title_es", bx, by, ca);
     float wob = (sm_frame / 8) & 1 ? 2.0f : 0.0f;
@@ -2159,7 +2163,7 @@ static void sm_box_cus(int k, float bx, float al) {   // the game's customize pa
     SmSide& d = sm.s[k];
     int l = sm_lang();
     uint32_t ca = sm_a(al);
-    float by = SM_BY1 - 168 * SM_BS;
+    float by = SM_BY1 - sm_lift - 168 * SM_BS;
     sm_bq(sm_piece("color_box"), bx, by, 0, 0, 224, 168, ca);
     sm_box_title("custom_title_en", "custom_title_es", bx, by, ca);
     for (int row = 0; row < 4; row++) {
@@ -2310,13 +2314,13 @@ static void sm_side_draw(const Ctx& c, int k) {
     float pd = (1 - sm_ent(14, 8)) * 240 * dir, te = sm_ent(22, 7), td = (1 - te) * 194 * dir;
     float xo = sm_xo >= 0 ? sm_xo : sm_rt0 >= 0 ? 1 - sm_cl((sm_now - sm_rt0) / 9) : 0;   // BT3 fl_map / fl_map_cansel: plates out and back in 9 frames
     pd += xo * 240 * dir; td += xo * 194 * dir; te *= 1 - xo;
-    sm_at(sm_piece(top ? "name_plate_l" : "name_plate_r"), (top ? 0 : 248) + pd, SM_NAME);
-    sm_at(sm_piece(top ? "form_plate_l" : "form_plate_r"), (top ? 0 : 272) + pd, SM_FORMY);
+    sm_at(sm_piece(top ? "name_plate_l" : "name_plate_r"), (top ? 0 : 248) + pd, SM_NAME - sm_lift);
+    sm_at(sm_piece(top ? "form_plate_l" : "form_plate_r"), (top ? 0 : 272) + pd, SM_FORMY - sm_lift);
     std::string nm = rnd ? (l ? "Aleatorio" : "Random") : sm_name(c, m), fm = rnd ? "" : sm_form(m);
     if (te > 0) {
-        sm_text_at(sm_text(nm, 0, 200, 22, top ? 2 : 0), (top ? 20 : 260) + td, SM_NAME + 2, 200, 22, sm_a(te));
+        sm_text_at(sm_text(nm, 0, 200, 22, top ? 2 : 0), (top ? 20 : 260) + td, SM_NAME - sm_lift + 2, 200, 22, sm_a(te));
         if (!fm.empty()) if (const BhTex* t = sm_text(fm, 1, 170, 14, top ? 2 : 0))
-            bh_quad(t, 0, (float)t->ow, 0, (float)t->oh, (top ? 20.0f : 290.0f) + td, (top ? 190.0f : 460.0f) + td, SM_FORMY + 2, SM_FORMY + 16, sm_a(te, 0x00F0FFu));
+            bh_quad(t, 0, (float)t->ow, 0, (float)t->oh, (top ? 20.0f : 290.0f) + td, (top ? 190.0f : 460.0f) + td, SM_FORMY - sm_lift + 2, SM_FORMY - sm_lift + 16, sm_a(te, 0x00F0FFu));
     }
     // reel (fl_in: 14 frames from the side's edge; fl_out: 14 frames, then 15 to the edge; gone while DONE)
     float rq = 1;
@@ -2328,8 +2332,9 @@ static void sm_side_draw(const Ctx& c, int k) {
         uint32_t ca = sm_a(rq);
         sm_at(sm_piece(waiting ? "strip_off" : top ? "strip_p1" : "strip_p2"), rx, sy, -1, -1, ca);
         char tg[16];
-        if (d.human) snprintf(tg, sizeof tg, "tag_p%d_%s", d.pad + 1, l ? "es" : "en"); else snprintf(tg, sizeof tg, "tag_com");
-        if (const BhTex* t = sm_piece(tg)) {
+        if (d.human) snprintf(tg, sizeof tg, "tag_p%d_%s", ts_host ? ts_tag : d.pad + 1, l ? "es" : "en"); else snprintf(tg, sizeof tg, "tag_com");
+        if (ts_host && ts_tag > 4) ts_tag_draw((top ? 35.0f : 445.0f) + rx, sy + 20, ca);
+        else if (const BhTex* t = sm_piece(tg)) {
             float h = 24, w = h * t->ow / t->oh;
             if (w > 60) { w = 60; h = w * t->oh / t->ow; }
             float cx = (top ? 35.0f : 445.0f) + rx, cy = sy + 20;

@@ -26,6 +26,7 @@ static uint32_t tn_desc(uint32_t lang);
 static void tn_frame(const Ctx& c);
 static void tn_menu_back();
 void psp_gpu_fade(float to, int ms);
+float psp_gpu_fade_now();
 enum { CRN_LOAD = 40, CRN_PAK, CRN_ANIM, CRN_DRAW, CRN_PAK2 };
 enum { CK_BG, CK_MAIN, CK_ROW0, CK_BAR = CK_ROW0 + 5, CK_POINT, CK_PLATE0, CK_PLATE5 = CK_PLATE0 + 4, CK_NUM, CK_PBOX, CK_VBOX, CK_GUIDE, CK_EYE, CK_MOUTH,
        CK_AUP, CK_ADOWN, CK_ALEFT, CK_ARIGHT, CK_MSG, CK_ART, CK_FRAME, CK_VICON, CK_VROW, CK_VINFO, CK_SLEFT = CK_VINFO + 3, CK_SRIGHT, CK_N };
@@ -265,6 +266,27 @@ static void ck_unlock() {
     printf("clave: todo desbloqueado en la partida cargada (%d personajes nuevos, mapas)\n", n);
     psp_cheat_done();
 }
+// tournament chosen: the menu's exit [w+0x78] waits before its last frames until the characters [w+0x84] are out and the picture is black
+static uint32_t cr_fly_w = 0;
+static int cr_fly_n = 0, cr_fly_at = 0;
+static void cr_fly_tick(const Ctx& c) {
+    if (!cr_fly_w) return;
+    if (cr_leave != CR_ITEM + 1 || ++cr_fly_n > 240) { if (cr_leave) printf("cr: salida del menu sin terminar en %d fotogramas\n", cr_fly_n); cr_fly_w = 0; return; }
+    uint32_t h = psp_l32(cr_fly_w + 0x78), ch = psp_l32(cr_fly_w + 0x84), inst = h ? psp_l32(h) : 0;
+    if (mpm_cur_state(h) != 2 || !psp_l32(inst + 0x30)) return;
+    int n = (int)psp_l32(psp_l32(psp_l32(psp_l32(inst + 0x30)) + 0x198) + 0x3C);
+    float hold = std::max(0.0f, (float)n - 1.0f - 3.0f * mpm_f(h + 0x10));
+    if (mpm_f(inst + 0x2C) < hold) return;
+    if (!cr_fly_at) cr_fly_at = cr_fly_n;
+    bool out = mpm_cur_state(ch) != 2 || mpm_ended(c, ch) || cr_fly_n - cr_fly_at > 60;
+    if (out) psp_gpu_fade(1, 300);
+    if (out && psp_gpu_fade_now() >= 1) {
+        printf("cr: salida del menu de %d fotogramas, personajes fuera, negro en la lectura %d (menu listo en la %d)\n", n, cr_fly_n, cr_fly_at);
+        cr_fly_w = 0;
+        return;
+    }
+    mpm_wf(inst + 0x2C, hold);
+}
 static bool cr_menu_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089BFDF4u) {   // main menu list object (0x08A83220): one more word for the 8th holder
         if (c.r[4] == 0xA4u && c.r[31] != 0x08A83224u && cr_extra()) { static int lg = 0; if (lg++ < 10) printf("cr: reserva de 0xA4 bytes desde ra 0x%08X (no es la lista del menu principal)\n", c.r[31]); }
@@ -338,7 +360,7 @@ static bool cr_menu_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
                 for (int r = 0; r < 5; r++) { uint32_t a = L + 0x74 + 4 * r, x = psp_l32(a); if (x == (uint32_t)CR_ITEM || x == (uint32_t)v) psp_s32(a, (uint32_t)(CR_ITEM + v) - x); }
                 uint32_t h7 = psp_l32(L + 0xA4); psp_s32(L + 0xA4, psp_l32(L + 0xA8)); psp_s32(L + 0xA8, h7);
                 cr_swap = true;
-                psp_gpu_fade(1, 300);
+                cr_fly_w = w; cr_fly_n = cr_fly_at = 0;
             }
             printf("cr: elegida en el menu principal, el menu se cierra como con los otros modos\n");
         }
@@ -1179,6 +1201,7 @@ static void cr_open(const Ctx& c) {
 // the main menu does not walk the root's update: when the game has not called the widget's update in the last frame, the port does
 static void cr_anim(const Ctx& c);
 static void cr_frame(const Ctx& c) {
+    cr_fly_tick(c);
     tn_frame(c);
     cr_fno++;
     if (cr_want && !cr_w) { cr_want = false; if (cr_on()) cr_open(c); }

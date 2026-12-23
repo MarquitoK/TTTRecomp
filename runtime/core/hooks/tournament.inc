@@ -1,5 +1,6 @@
 // Item 93, tournaments of BT3 (mod with a Tournament folder): BT3's movies played by the port over the background of the multiplayer menu
 #include "ui/fod.h"
+#include <set>
 
 enum { TNN_LOAD = 60, TNN_PAK, TNN_ANIM, TNN_DRAW };
 enum { TP_LOAD, TP_WAIT, TP_IN, TP_MENU, TP_OUT, TP_DONE };
@@ -13,6 +14,7 @@ struct TnData {
     std::map<std::string, std::vector<std::pair<int, std::vector<std::string>>>> movies;
     std::vector<std::string> line;
     int cpu[15] = {}, prize[5][21] = {};
+    std::vector<int> cost;
 };
 static TnData tn_d;
 // the mode's clock and open tournament, as BT3 keeps them in its save
@@ -23,6 +25,8 @@ static uint32_t tn_w = 0, tn_loader = 0, tn_hnd[TH_N], tn_hld[TH_N], tn_hdr = 0,
 static int tn_phase = TP_LOAD, tn_lv = 0, tn_cur[TL_N] = {}, tn_seq = 0, tn_say = -1, tn_sayt = 0, tn_blink = 90, tn_wait = 0, tn_icon = 0;
 static int tn_age = 0, tn_back = 0;   // frames since the button bar was made / until the main menu is shown again
 float psp_gpu_fade_now();
+static int tn_scr = 0, tn_nxt = -1, tn_step = 1;   // 0 tournament menu, 1 entrant select / screen after the fade (-1 main menu) / frames advanced
+static bool tn_hdr_on = false;
 static bool tn_want = false, tn_invite = false, tn_chosen = false;
 static TnMovie tn_menu, tn_msg, tn_inv;
 
@@ -89,6 +93,7 @@ static bool tn_data(int lang) {
     for (auto& l : tn_lines(psp_cr_file("Tournament/tables.txt"))) {
         size_t q = l.find('=');
         if (!l.compare(0, 4, "cpu=")) tn_ints(l.substr(4), tn_d.cpu, 15);
+        else if (!l.compare(0, 5, "cost=")) { tn_d.cost.assign(161, 7); tn_ints(l.substr(5), tn_d.cost.data(), 161); }
         else if (!l.compare(0, 6, "prize.") && q != std::string::npos && l[6] >= '0' && l[6] < '5') tn_ints(l.substr(q + 1), tn_d.prize[l[6] - '0'], 21);
     }
     tn_d.ok = !tn_d.movies.empty();
@@ -249,7 +254,7 @@ static void tn_input(const Ctx& c) {
         case TL_TOP:
             if (v) { tn_step_cur(2, v); tn_talk(tn_cur[TL_TOP] + 14); snd(3); }
             else if (ok) { m.go("fl_taikaisentaku_in"); tn_clip(TL_TOP, "fl_ok"); tn_clip(TL_TOUR, "fl_on_start"); if (real) tn_talk(17); tn_lv = TL_TOUR; snd(6); }
-            else if (back) { m.go("fl_menu_cancel"); tn_phase = TP_OUT; snd(0); }
+            else if (back) { m.go("fl_menu_cancel"); tn_nxt = -1; tn_phase = TP_OUT; snd(0); }
             break;
         case TL_TOUR:
             if (v) { tn_step_cur(5, v); snd(3); }
@@ -279,7 +284,7 @@ static void tn_input(const Ctx& c) {
 static void tn_menu_in() { tn_talk(3); tn_menu.m.go("fl_menu_in"); tn_clip(TL_TOP, "fl_on_start"); tn_seq = 0; }
 // the guide's speech before the menu: first visit (lines 0..2), then the invitation of a new tournament
 static void tn_sequence(const Ctx& c) {
-    bool ok = psp_l32(0x08B4E990u + 0x30) & psp_l32(0x08A793D4u), next = tn_sayt >= tn_saylen() || ok;
+    bool ok = psp_l32(0x08B4E990u + 0x30) & psp_l32(0x08A793D4u), next = tn_sayt >= tn_saylen() || ok || (tn_seq == 90 && psp_l32(0x08B4E990u + 0x30) & 0x1000);
     if (ok && tn_seq != 20 && tn_seq != 22) mpm_sfx(c, 1, 6);
     switch (tn_seq) {
         case 1: case 2: if (next) { tn_talk(tn_seq); tn_seq++; } break;
@@ -288,8 +293,536 @@ static void tn_sequence(const Ctx& c) {
         case 20: if (tn_inv.m.trig & 1) { tn_talk(4); tn_seq = 21; } break;
         case 21: if (next) { tn_inv.m.go("fl_taikai_syotai_out"); tn_seq = 22; } break;
         case 22: if (tn_inv.m.trig & 1) { tn_inv.on = false; tn_invite = false; tn_menu_in(); } break;
-        case 90: if (next) { tn_phase = TP_OUT; tn_seq = 0; } break;
+        case 90: if (next) { tn_nxt = 1; tn_phase = TP_OUT; tn_seq = 0; } break;
     }
+}
+
+// ---- entrant select (BT3 mode 34): the port's BT3 select (sm_*) on its left side, with the entrants' panel and the guide of the tournament
+enum { SV_NAMES, SV_GUIDE, SV_N };
+struct TnFighter { int menu = -1, sys = -1, col = 0, dmg = 0, cus = 0; bool player = false; };
+static std::vector<TnFighter> tn_ent;   // the entrants chosen, handed to the bracket
+static TnMovie ts_v[SV_N];
+static SmSide ts_e[8], ts_last;
+static TnFighter ts_f[8];
+static SmMenu ts_keep;   // the free battle select as it was
+static bool ts_begun = false, ts_yam = false, ts_kept = false, ts_pdm = false, ts_seen1 = false;
+static int ts_n = 1, ts_cur = 0, ts_end = 0, ts_timer = 0, ts_who = 0, ts_blink[2] = {90, 90};
+static void ts_close() {
+    for (auto& v : ts_v) v = TnMovie();
+    if (!ts_kept) return;
+    sm = ts_keep; sm_pdm = ts_pdm; ts_kept = ts_host = false; sm_lift = 0;
+}
+static void ts_entry(const char* label) { char n[48]; snprintf(n, sizeof n, "mc_entry_text_%d", ts_cur); ts_v[SV_NAMES].m.clip_go(n, label); }
+static void ts_turn(int k) {   // the reel stays and passes to entrant k
+    SmAnim& a = sm_an[0];
+    ts_cur = k; ts_tag = k + 1; sm.s[0] = ts_e[k];
+    a.in = a.out = a.row = a.off = a.wipe = a.ok = -1; a.on = sm_now;
+    ts_entry("fl_loop");
+}
+static bool ts_open() {
+    if (!tn_open_movie(ts_v[SV_NAMES], "sel_names") || !tn_open_movie(ts_v[SV_GUIDE], "sel_guide_" + std::to_string(tn_cur[TL_TOUR]))) return false;
+    int n = sm_cells(), first = 0;
+    while (first < n && (!sm_open(first) || sm_random(first))) first++;
+    if (first >= n) { printf("torneo: la plantilla no tiene personajes disponibles\n"); return false; }
+    ts_keep = sm; ts_pdm = sm_pdm; ts_kept = ts_host = true;
+    sm = SmMenu(); sm.n = 1; sm.vis[0] = sm.vis[1] = 0; sm_pdm = false; sm_lift = 18;
+    sm_xo = sm_rt0 = -1; sm_an[0] = SmAnim(); sm_akey[0] = -1; sm_alpha[0] = 0;
+    if (sm_rng == 0x9E3779B9u) sm_rng ^= (uint32_t)psp_time_us();
+    ts_n = tn_cur[TL_NUM] + 1; ts_cur = ts_end = ts_timer = ts_who = 0; ts_tag = 1;
+    ts_begun = false; ts_yam = tn_cur[TL_TOUR] == 4;
+    for (int i = 0; i < 8; i++) {
+        SmSide& d = ts_e[i];
+        if (!i && ts_seen1 && !ts_yam && ts_last.pos < n && sm_open(ts_last.pos)) d = ts_last; else { d = SmSide(); d.pos = first; }
+        d.row = 0; d.pad = 0; d.human = true; d.team = 0; d.st = SM_GRID; d.rp = -1; d.foc = 0;
+        ts_f[i] = TnFighter();
+        if (!ts_yam || i >= ts_n) continue;   // Yamcha Game: everything is drawn, the cursor does not move
+        do d.pos = sm_rand(n); while (!sm_open(d.pos) || sm_random(d.pos));
+        const RosterCell& k = sm_cell(d.pos);
+        d.form = k.n > 1 ? sm_rand(k.n) : 0; d.cm = k.ids[d.form]; d.col = sm_rand(sm_ncol(d.cm)); d.cus = sm_rand(4);
+    }
+    sm.s[0] = ts_e[0];
+    tn_ent.clear();
+    printf("torneo: seleccion de participantes, torneo %d, %d jugadores, %d casillas\n", tn_cur[TL_TOUR], ts_n, n);
+    return true;
+}
+static void ts_decide() {
+    SmSide& d = sm.s[0];
+    bool rd = sm_random(d.pos) && d.rp >= 0;
+    const RosterCell& k = sm_cell(rd ? d.rp : d.pos);
+    int f = rd ? d.rf : d.form, m = k.ids[f < k.n ? f : 0];
+    ts_f[ts_cur] = {m, s3d_sys_of_menu(m), rd ? 0 : d.col, rd ? 0 : d.dmg, d.cus, true};
+    ts_e[ts_cur] = d;
+    if (!ts_cur && !ts_yam) { ts_last = d; ts_seen1 = true; }
+    const TnFighter& t = ts_f[ts_cur];
+    printf("torneo: participante %d, menu %d (id %d), color %d, danado %d, personalizacion %d\n", ts_cur + 1, m, t.sys, t.col, t.dmg, t.cus);
+    ts_entry("fl_stop");
+    if (ts_cur + 1 < ts_n) ts_turn(ts_cur + 1); else { ts_cur = ts_n; ts_end = 1; }
+}
+static void ts_input(Ctx c) {
+    if (!ts_v[SV_NAMES].m.pad) return;
+    if (!ts_begun) { ts_begun = true; ts_entry("fl_loop"); }
+    uint32_t pad = 0x08B4E990u, pr = psp_l32(pad + 0x30), rep = psp_l32(pad + 0x34);
+    SmSide& d = sm.s[0];
+    if (d.st == SM_GRID && pr & psp_l32(0x08A793D0u)) {
+        mpm_sfx(c, 1, 0);
+        if (!ts_cur) { tn_nxt = 0; tn_phase = TP_OUT; return; }
+        ts_e[ts_cur] = d; ts_entry("fl_stop"); ts_turn(ts_cur - 1); d.st = sm_back_st(d);
+        if (!ts_yam) return;
+        d.st = SM_GRID;
+        return;
+    }
+    SmSide o = d;
+    if (ts_yam) {
+        if (pr & 0x1000) { d.st = SM_DONE; mpm_sfx(c, 2, 7); }
+        else { psp_s32(pad + 0x34, 0); sm_input0(c, 0); psp_s32(pad + 0x34, rep); d.form = o.form; d.cus = o.cus; }
+    } else sm_input0(c, 0);
+    sm_ev(0, o, rep & 8);
+    if (d.st == SM_DONE && o.st != SM_DONE) ts_decide();
+}
+static bool tn_skip() { return psp_l32(0x08B4E990u + 0x30) & 0x1000; }   // Start
+static void ts_ending(const Ctx& c, int n) {   // the guide's closing line, then BT3's 15 frames before the fade
+    static const int L[5] = {0x23, 0x7B, 0x4E, 0xA0, 0xCB}, R[5] = {1, 2, 2, 1, 2};
+    int t = tn_cur[TL_TOUR];
+    if (ts_end == 1) { int r = rand() % R[t]; ts_who = t == 4 ? r ^ 1 : 0; tn_talk(L[t] + r); ts_end = 2; }
+    else if (ts_end == 2) {
+        bool ok = psp_l32(0x08B4E990u + 0x30) & psp_l32(0x08A793D4u) || tn_skip();
+        if (ok) mpm_sfx(c, 1, 6);
+        if (ok || tn_sayt >= tn_saylen()) { ts_end = 3; ts_timer = 15; }
+    } else if (ts_end == 3 && (ts_timer -= n) < 0) {
+        tn_ent.assign(ts_f, ts_f + ts_n);
+        printf("torneo: %d participantes decididos\n", ts_n);
+        ts_end = 0; tn_nxt = 2; tn_phase = TP_OUT;
+    }
+}
+static void ts_set(int n) {
+    char s[48];
+    auto cell = [](fod::Movie& m, const char* name, int i, const char* parent = nullptr) { m.uv(name, i % 2 * 64.0f, i / 2 * 32.0f, 64, 32, parent); };
+    fod::Movie &a = ts_v[SV_NAMES].m, &w = ts_v[SV_GUIDE].m;
+    for (int i = 0; i < 8; i++) {
+        snprintf(s, sizeof s, "mc_entry_text_%d", i);
+        a.show(s, i < ts_n && i >= ts_cur);
+        cell(a, "mc_entry_text_off", i, s); cell(a, "mc_entry_text_on", i, s);
+        snprintf(s, sizeof s, "mc_entry_decision_text_%d", i);
+        a.show(s, i < ts_cur); cell(a, s, i);
+    }
+    static const char *EYE[5][2] = {{nullptr, nullptr}, {"mc_guide_ceru_01_eye", nullptr}, {"mc_guide_ceru_01_eye", nullptr}, {nullptr, nullptr}, {"mc_guide_yamucha_eye", "mc_guide_puaru_eye01"}},
+                      *MOU[5][2] = {{"mc_guide_tenkaichi_mouth", nullptr}, {"mc_guide_ceru_01_mouth", nullptr}, {"mc_guide_ceru_01_mouth", nullptr}, {"mc_guide_anoyo_mouth", nullptr}, {"mc_guide_yamucha_mouth", "mc_guide_puaru_mouth01"}};
+    int t = tn_cur[TL_TOUR];
+    bool talk = tn_say >= 0 && tn_sayt < tn_saylen();
+    for (int i = 0; i < 2; i++) {
+        int& b = ts_blink[i];
+        b = b > n ? b - n : 90 + rand() % 150;
+        if (EYE[t][i]) { w.show(EYE[t][i], b <= 12); w.tex(EYE[t][i], b > 4 && b <= 8 ? 1 : 0); }
+        if (MOU[t][i]) w.tex(MOU[t][i], talk && i == ts_who && tn_sayt / 6 % 2 == 0 ? 0 : 1);
+    }
+}
+static bool ts_ready() { bool r = true; for (auto& v : ts_v) r = tn_ready(v) && r; return r; }
+static void ts_frame(const Ctx& c, int n) {
+    sm_now += (float)n;
+    if (tn_phase == TP_IN && ts_v[SV_NAMES].m.pad && psp_gpu_fade_now() <= 0) {
+        static const int L[5] = {0x22, 0x7A, 0x4D, 0x9F, 0xCA};
+        tn_talk(L[tn_cur[TL_TOUR]]); ts_who = 0; tn_phase = TP_MENU;
+    } else if (tn_phase == TP_MENU) { if (ts_end) ts_ending(c, n); else ts_input(c); }
+    for (auto& v : ts_v) for (int i = 0; i < n; i++) v.m.advance();
+    ts_set(n);
+}
+static void ts_chip(int menu, const fod::Quad& q, const TnXf& f) {   // a TTT chip (46x30) in a cell of the panel: cut at the sides, never squeezed
+    const BhTex* t = sm_small(menu);
+    if (!t) return;
+    float x = q.p[0][0], w = q.p[1][0] - x, y = q.p[0][1], h = q.p[2][1] - y;
+    float x0 = (x + w * 0.10f) * f.sx + f.ox, x1 = (x + w * 0.90f) * f.sx + f.ox, y0 = (y + h * 0.18f) * f.sy, y1 = (y + h * 0.83f) * f.sy;
+    float cut = std::max(0.0f, 1.0f - (x1 - x0) / (y1 - y0) * t->oh / (float)t->ow) / 2 * t->ow;
+    uint32_t col = 0;
+    for (int i = 0; i < 4; i++) col |= (uint32_t)std::min(255, q.c[i] * 255 / 128) << (8 * i);
+    bh_quad(t, cut, t->ow - cut, 0, (float)t->oh, x0, x1, y0, y1, col);
+}
+static void ts_tag_draw(float cx, float cy, uint32_t col) {   // "P5".."P8": the port's own tags end at 4
+    const std::vector<std::string>* n = ts_v[SV_NAMES].t.size() > 3 ? &ts_v[SV_NAMES].t[3] : nullptr;
+    const BhTex* t = n && !n->empty() ? tn_tex((*n)[0]) : nullptr;
+    int i = ts_tag - 1;
+    if (t) bh_quad(t, i % 2 * 64.0f, i % 2 * 64.0f + 64, i / 2 * 32.0f, i / 2 * 32.0f + 32, cx - 28, cx + 28, cy - 14, cy + 14, col);
+}
+static void ts_draw(const Ctx& c) {
+    TnXf l{TN_SX, 0, TN_SY, 0}, r{TN_SX, 360 - 385 * TN_SX, TN_SY, 0};
+    bh_begin();
+    sm_side_render(0, (uint32_t)std::max(1, tn_step));
+    sm_side_draw(c, 0);
+    tn_q.clear(); ts_v[SV_NAMES].m.draw(tn_q);
+    for (auto& q : tn_q) {
+        if (q.img >= 10 && q.img <= 17) { if (q.img - 10 < ts_cur) ts_chip(ts_f[q.img - 10].menu, q, r); }
+        else if (q.img < 4 || q.img == 18) tn_quad(ts_v[SV_NAMES], q, r);
+    }
+    bh_end();
+    tn_msg_draw(c);
+    bh_begin();
+    tn_q.clear(); ts_v[SV_GUIDE].m.draw(tn_q);
+    for (auto& q : tn_q) tn_quad(ts_v[SV_GUIDE], q, l);
+    bh_end();
+}
+
+// ---- bracket (BT3 mode 35): 16 entrants and the boss, versus panel, results. The state outlives the screen (a battle goes between two visits)
+enum { BV_TREE, BV_MOVE_A, BV_MOVE_B, BV_GUIDE, BV_VS, BV_TITLE, BV_N };
+enum { BE_PLAYER = 1, BE_LOST = 2, BE_HIDDEN = 4, BE_BOSS = 8 };
+enum { TM_LEFT = 1, TM_RIGHT = 2, TM_FINAL = 4, TM_END = 8, TM_DONE = 16 };
+enum { BF_INPUT = 1, BF_NOTEXT = 2, BF_MOVE_A = 4, BF_MOVE_B = 8, BF_BUSY = 16, BF_BACK = 32, BF_SECOND = 64, BF_OUT = 128, BF_FRONT = 256, BF_LEAVE = 512 };
+struct TbEnt { TnFighter f; int player = -1, flags = 0, pos = 0; float life = 100; };
+struct TbMatch { int e[2], flags, next, pos, view, round; };
+struct TbState { bool run = false, greeted = false; int round = 0, match = 0, win = 0; TbEnt e[17]; TbMatch m[16]; };
+static TbState tb;
+static TnMovie tb_v[BV_N];
+static int tb_fl = 0, tb_seqn = 0, tb_time = 0, tb_pose = 0, tb_who = 0, tb_res = 0, tb_blink[2] = {90, 90};
+static bool tb_begun = false, tb_msg = false;
+static float tb_scr = 0, tb_spd = 0, tb_al[2];
+static const int TB_X[33] = {0x33, 0x6D, 0xA7, 0xE1, 0x11B, 0x155, 0x18F, 0x1C9, 0x203, 0x23D, 0x277, 0x2B1, 0x2EB, 0x325, 0x35F, 0x399, 0x50, 0xC4, 0x137, 0x1AB, 0x21F, 0x293, 0x306, 0x37A, 0x8A, 0x171, 0x259, 0x340, 0xFD, 0x2CC, 0x54, 0x1E5, 0x11E};
+static int tb_y(int p) { return p < 16 ? 0x10D : p < 24 ? 0xDC : p < 28 ? 0xC9 : p < 30 ? 0xA7 : p < 32 ? 0x89 : 0x67; }
+static TbMatch& tb_m() { return tb.m[tb.match]; }
+static TbEnt& tb_e(int side) { return tb.e[tb_m().e[side]]; }
+static bool tb_human(const TbMatch& m) { return (tb.e[m.e[0]].flags | tb.e[m.e[1]].flags) & BE_PLAYER; }
+static bool tb_alive() { for (auto& e : tb.e) if (e.flags & BE_PLAYER && !(e.flags & BE_LOST)) return true; return false; }
+static int tb_menu_of(int sys) { for (int i = 0; i < sm_cells(); i++) if (!sm_random(i)) for (int k = 0; k < sm_cell(i).n; k++) if (s3d_sys_of_menu(sm_cell(i).ids[k]) == sys) return sm_cell(i).ids[k]; return -1; }
+static int tb_cost(int sys) {   // BT3's cost; a new character counts as the one he comes from, else as a strong one
+    for (int t = 0; t < 4 && sys >= 161; t++) { int p = -1; for (auto& ch : roster::defs().chars) if (ch.sysid == sys) p = ch.parent; if (p < 0 || p == sys) break; sys = p; }
+    return sys >= 0 && sys < (int)tn_d.cost.size() ? tn_d.cost[(size_t)sys] : 7;
+}
+static void tb_new() {
+    static const int BOSS[5][2] = {{0x42, 0x38}, {0x37, 0x37}, {0x6B, 0x6C}, {0x3D, 6}, {0x1A, 0x1A}};
+    int tour = tn_cur[TL_TOUR], lv = tn_cur[TL_LEVEL], n = sm_cells(), miss = 0, tries = 0, w = rand() % 2;
+    tb = TbState(); tb.run = true;
+    int boss = tb_menu_of(BOSS[tour][w]);
+    if (boss < 0) boss = tb_menu_of(BOSS[tour][w ^ 1]);
+    auto draw = [&]() { int p, t = 0; do p = rand() % n; while ((!sm_open(p) || sm_random(p)) && ++t < 4000); return (int)sm_cell(p).ids[rand() % sm_cell(p).n]; };
+    if (boss < 0) { for (int t = 0; t < 400; t++) { boss = draw(); if (tb_cost(s3d_sys_of_menu(boss)) >= 7) break; } printf("torneo: el rival final de BT3 (id %d) no esta en la plantilla, entra el menu %d\n", BOSS[tour][w], boss); }
+    for (int i = 0; i < 16; i++) {
+        TbEnt& e = tb.e[i];
+        if (i < (int)tn_ent.size()) { e.f = tn_ent[(size_t)i]; e.player = i; e.flags = BE_PLAYER; continue; }
+        for (;; miss++, tries++) {
+            int m = draw(), k = tb_cost(s3d_sys_of_menu(m));
+            if (miss < 15 && (lv == 0 ? k >= 4 : lv == 1 ? k >= 8 : k < 7)) continue;
+            bool dup = m == boss;
+            for (int j = 0; j < i; j++) dup = dup || tb.e[j].f.menu == m;
+            if (dup && tries < 3000) { miss = std::max(0, miss - 1); continue; }
+            e.f = {m, s3d_sys_of_menu(m), 0, 0, 0, false}; miss = 0;
+            break;
+        }
+    }
+    for (int i = 0; i < 16; i++) std::swap(tb.e[rand() % 16], tb.e[i]);
+    for (int i = 0; i < 16; i += 2) if (!(tb.e[i].flags & BE_PLAYER) && tb.e[i + 1].flags & BE_PLAYER) std::swap(tb.e[i], tb.e[i + 1]);
+    for (int i = 0; i < 16; i++) tb.e[i].pos = i;
+    tb.e[16].f = {boss, s3d_sys_of_menu(boss), 0, 0, 0, false}; tb.e[16].flags = BE_BOSS; tb.e[16].pos = 30;
+    static const int VIEW[16] = {0, 0, 0x50, 0xC4, 0x138, 0x1AC, 0x200, 0x200, 0, 0x8A, 0x172, 0x200, 0x16, 0x1E4, 0x100, 0x32};
+    for (int i = 0; i < 16; i++) {
+        TbMatch& m = tb.m[i];
+        m = {{0, 0}, i == 15 ? TM_FINAL : i == 14 || i & 1 ? TM_RIGHT : TM_LEFT, i < 8 ? 8 + i / 2 : i < 12 ? 12 + (i - 8) / 2 : i < 14 ? 14 : 15, i < 14 ? 16 + i : i == 14 ? 31 : 32, VIEW[i], i < 8 ? 0 : i < 12 ? 1 : i < 14 ? 2 : i - 11};
+        if (i < 8) { m.e[0] = 2 * i; m.e[1] = 2 * i + 1; }
+        if (i == 7 || i == 11 || i >= 13) m.flags |= TM_END;
+    }
+    tb.m[15].e[0] = 16;
+    while (!tb_human(tb_m())) tb.match++;
+    printf("torneo: llave nueva, torneo %d, nivel %d, rival final id %d:", tour, lv, tb.e[16].f.sys);
+    for (int i = 0; i < 16; i++) printf(" %d%s(%d)", tb.e[i].f.sys, tb.e[i].flags & BE_PLAYER ? "*" : "", tb_cost(tb.e[i].f.sys));
+    printf("\n");
+}
+static void tb_pass(TbMatch& m, int side) { if (!(m.flags & TM_FINAL)) tb.m[m.next].e[m.flags & TM_RIGHT ? 1 : 0] = m.e[side]; }
+static void tb_cpu_matches() {   // the matches without a human of the round being played
+    for (int i = 0; i < 16; i++) {
+        TbMatch& m = tb.m[i];
+        if (m.round > tb.round) return;
+        if (tb_human(m) || m.flags & TM_DONE) continue;
+        int w = rand() % 2;
+        tb.e[m.e[w ^ 1]].flags |= BE_LOST; tb.e[m.e[w]].pos = m.pos; m.flags |= TM_DONE;
+        tb_pass(m, w);
+    }
+}
+static void tb_next() {
+    do {
+        if (tb_m().flags & TM_END) { tb.greeted = false; if (++tb.round < 5) tb_seqn = 0x65; }
+        tb.match++;
+    } while (tb.match < 15 && !tb_human(tb_m()));
+}
+// result of the battle of the current match: side (0 left, 1 right) that won
+static void tb_result(int side, float life) {
+    tb.win = side; tb_e(side).life = life; tb_m().flags |= TM_DONE;
+    printf("torneo: combate %d (ronda %d): gana el id %d al id %d\n", tb.match, tb.round + 1, tb_e(side).f.sys, tb_e(side ^ 1).f.sys);
+}
+static void tb_talker(int l) {
+    static const int P1[] = {0x55, 0x5D, 0x5E, 0x99, 0x9A, 0x9C, 0xD0, 0xD4, 0xF5};
+    tb_who = tn_cur[TL_TOUR] == 4 && l != 0xD1 && l != 0xD7 ? 1 : 0;
+    if (l == 0xD1 || l == 0xD7) return;
+    tb_pose = 0;
+    for (int p : P1) if (l == p) tb_pose = 1;
+}
+static void tb_talk(int l) { tn_talk(l); tb_talker(l); }
+static void tb_window(bool on) { if (on != tb_msg) { tb_msg = on; tn_msg.on = true; tn_msg.m.go(on ? "fl_l_in" : "fl_l_out"); tb_v[BV_GUIDE].on = true; tb_v[BV_GUIDE].m.go(on ? "fl_guide_in" : "fl_guide_out"); } }
+static std::vector<std::string> tb_need() {   // the title's pictures by stretch: opening, results
+    std::vector<std::string> r;
+    bool intro = !tb_res, last = tb_res && (tb_fl & BF_OUT || tb_m().flags & TM_FINAL);
+    for (int k = 0; k < BV_N; k++) for (size_t i = 0; i < tb_v[k].t.size(); i++) {
+        auto& n = tb_v[k].t[i];
+        if (n.empty()) continue;
+        if (k == BV_TITLE && ((i >= 1 && i <= 8) || (i >= 23 && i <= 35) ? !intro : i >= 15 && i <= 22 ? !last : false)) continue;
+        if (k == BV_TITLE || k == BV_VS) r.push_back(n[0]); else r.insert(r.end(), n.begin(), n.end());
+    }
+    return r;
+}
+static bool tb_ready() {
+    bool r = true;
+    for (auto& n : tb_need()) if (!tn_tex(n)) r = false;
+    if (tb_res) for (int i = 0; i < 2; i++) sm_big(tb_e(i).f.menu, tb_e(i).f.col);
+    return r;
+}
+static bool tb_open(bool back) {
+    static const char* N[BV_N] = {"tree", "move_a", "move_b", "guide", "versus", "title"};
+    for (int k = 0; k < BV_N; k++) if (!tn_open_movie(tb_v[k], std::string(N[k]) + "_" + std::to_string(tn_cur[TL_TOUR]))) return false;
+    tb_fl = tb_seqn = tb_time = tb_pose = tb_who = 0; tb_scr = tb_spd = 0; tb_begun = tb_msg = false; tb_al[0] = tb_al[1] = 0; tb_res = back;
+    if (!back) { if (tn_ent.empty()) return false; tb_new(); }
+    else {
+        TbEnt& l = tb_e(tb.win ^ 1);
+        l.flags |= BE_LOST; if (!tb_alive()) tb_fl |= BF_OUT; l.flags &= ~BE_LOST;
+        tb_e(0).flags &= ~BE_HIDDEN; tb_e(1).flags &= ~BE_HIDDEN;
+        tb_cpu_matches();
+    }
+    tb_v[BV_TITLE].on = !back; tb_v[BV_VS].on = back;
+    if (back) { tb_v[BV_VS].m.go("fl_in"); tb_v[BV_TITLE].on = true; tb_v[BV_TITLE].m.go("fl_title_in"); }
+    return true;
+}
+static void tb_meet(int k, const char* fmt, bool side) {   // the two chips of the match over the tree: 1 they meet, 2 the winner goes up
+    char n[40];
+    if (side) snprintf(n, sizeof n, "fr_win_action_%d%c", tb_m().round + 1, tb.win ? 'R' : 'L'); else snprintf(n, sizeof n, fmt, tb_m().round + 1);
+    tb_scr = -(float)tb_m().view;
+    tb_e(0).flags |= BE_HIDDEN; tb_e(1).flags |= BE_HIDDEN;
+    tb_v[k].on = true; tb_v[k].m.go(n);
+}
+static void tb_slide() { tb_fl |= BF_BACK; tb_spd = (float)((0x200 - (int)tb_scr) / 30); }
+static void tb_leave(int frames, int next) { tb_fl |= BF_LEAVE; tb_time = frames; tn_nxt = next; }
+static void tb_seq(const Ctx& c, bool ok, bool st) {
+    static const int TITLE[5] = {0x24, 0x7D, 0x50, 0xA1, 0xCD}, FIRST[5] = {0x25, 0x91, 0x52, 0xA2, 0xCE}, ROUND[5] = {0x23, 0x8F, 0x50, 0xA0, 0xCC}, VS[5] = {0x32, 0x7E, 0x5F, 0xAF, 0xDB},
+                     FINAL[5] = {0x3D, 0x89, 0x6A, 0xBA, 0xE6}, CHEER[5] = {0x3E, 0x8A, 0x6B, 0xBB, 0xE7}, CHAMP[5] = {0x4C, 0x9E, 0x79, 0xC9, 0xF5};
+    int t = tn_cur[TL_TOUR];
+    bool idle = tn_sayt >= tn_saylen(), go = ok || st;
+    auto snd = [&]() { mpm_sfx(c, 1, 6); };
+    fod::Movie& title = tb_v[BV_TITLE].m;
+    switch (tb_seqn) {
+        // before a battle, over the versus panel
+        case 1: tb_fl |= BF_NOTEXT; if (tb.greeted) { tb_seqn = 9; break; } tb_talk(VS[t] + 2 * tb.round); tb_seqn = 2; break;
+        case 3: case 5: tb_talk(tn_say + 1); tb_seqn++; break;
+        case 7: tb_talk(FINAL[t]); tb_seqn++; break;
+        case 9: tb_talk(CHEER[t] + rand() % (t == 1 ? 7 : 14)); tb_seqn++; break;
+        case 2: case 4: case 6: case 8: case 10:
+            if (go && tb_v[BV_VS].m.pad) { snd(); tb_seqn = 11; }
+            else if (idle) tb_seqn = tb_seqn == 4 && tb.round != 4 ? 9 : tb_seqn + 1;
+            break;
+        case 11: tn_say = -1; tb_fl &= ~BF_NOTEXT; tb.greeted = true; tb_seqn = 0; tb_leave(12, 3); break;
+        // a new tournament: title, then the round's line over the tree
+        case 0x33: if (title.pad) tb_seqn = 0x35; if (go) { snd(); tb_seqn = 0x39; } break;
+        case 0x35: tb_window(true); tb_talk(TITLE[t]); tb_seqn = t == 2 ? 0x36 : 0x38; break;
+        case 0x36: if (idle) { tb_talk(tn_say + 1); tb_seqn = 0x38; } if (go) { snd(); tb_seqn = 0x39; } break;
+        case 0x38: if (idle) tb_seqn = 0x39; if (go) { snd(); tb_seqn = 0x39; } break;
+        case 0x39: tb_window(true); title.go("fl_direct_out"); tb_v[BV_TREE].on = true; tb_seqn = 0x65; break;
+        case 0x65: tb_talk(tb.round ? ROUND[t] + 3 * tb.round : FIRST[t]); tb_seqn = 0x66; break;
+        case 0x66: if (idle || ok) { if (ok) snd(); if (tb.round) { tb_talk(tn_say + 1 + (rand() & 1)); tb_seqn = 0x68; } else tb_seqn = 0x69; } break;
+        case 0x68: if (idle || ok) { if (ok) snd(); tb_seqn = 0x69; } break;
+        case 0x69: tn_say = -1; tb_seqn = 0; break;
+        // back from a battle: the panel shows the outcome until confirm
+        case 0x97: if (go && tb_v[BV_VS].m.pad) { snd(); tb_seqn = 0; tb_v[BV_VS].m.go("fl_out"); tb_v[BV_TREE].on = true; tb_window(true); } break;
+        // defeat / champion / second place of the open tournament
+        case 0xC9: case 0xFB: case 0x15F: title.go(tb_seqn == 0xFB ? "fl_yusyo_in" : "fl_haiboku_in"); tb_window(false); tb_slide(); tb_seqn++; break;
+        case 0xCA: case 0xFC: case 0x160: case 0x163: if (title.end) tb_seqn++; break;
+        case 0xCB: case 0x164: if (go) { snd(); tb_seqn = 0; tb_leave(15, 0); } break;
+        case 0xFD: tb_fl |= BF_FRONT; tb_window(true); tb_talk(CHAMP[t]); tb_seqn = 0xFE; break;
+        case 0xFE: if (go) { snd(); tb_seqn = 0; tb_leave(15, 0); } break;
+        case 0x161: if (go) { snd(); tb_seqn = 0x162; } break;
+        case 0x162: tb_fl |= BF_SECOND; title.go("fl_jyunyusyo_in"); tb_seqn = 0x163; break;
+    }
+}
+static void tb_move(const Ctx& c) {
+    if (tb_fl & BF_BACK) { tb_scr += tb_spd; if (tb_scr >= 512) { tb_scr = 512; tb_fl &= ~BF_BACK; } }
+    if (tb_fl & BF_BUSY) return;
+    if (!(tb_fl & (BF_INPUT | BF_MOVE_A | BF_MOVE_B)) && tb_v[BV_TREE].on && tb_v[BV_TREE].m.end) {
+        if (tb_res) { tb_fl |= BF_MOVE_B; tb_meet(BV_MOVE_B, "", true); } else tb_fl |= BF_INPUT;
+    }
+    if (tb_fl & BF_MOVE_A) {
+        if (tb_v[BV_MOVE_A].m.se & 1) mpm_sfx(c, 2, 7);
+        if (tb_v[BV_MOVE_A].m.end) {
+            tb_fl &= ~BF_MOVE_A; tb_seqn = 1;
+            TnMovie& v = tb_v[BV_VS]; v.on = true; tn_open_movie(v, "versus_" + std::to_string(tn_cur[TL_TOUR])); v.on = true;
+            tb_window(false); tb_slide();
+        }
+    }
+    if (tb_fl & BF_MOVE_B && tb_v[BV_MOVE_B].m.end) {
+        tb_fl &= ~BF_MOVE_B; tb_res = 0;
+        TbMatch& m = tb_m();
+        tb_e(tb.win ^ 1).flags |= BE_LOST;
+        tb_e(0).flags &= ~BE_HIDDEN; tb_e(1).flags &= ~BE_HIDDEN;
+        tb_v[BV_MOVE_B].on = false;
+        tb_e(tb.win).pos = m.pos;
+        bool real = tn_cur[TL_TOP] == 0;
+        if (tb_fl & BF_OUT) { tb_fl |= BF_BUSY; tb_seqn = real && m.flags & TM_FINAL ? 0x15F : 0xC9; }
+        else if (m.flags & TM_FINAL) { tb_fl |= BF_BUSY; tb_seqn = 0xFB; }
+        else { tb_fl |= BF_INPUT; tb_pass(m, tb.win); tb_next(); }
+    }
+}
+static void tb_set(int n) {
+    char s[48];
+    fod::Movie &a = tb_v[BV_TITLE].m, &g = tb_v[BV_GUIDE].m, &t = tb_v[BV_TREE].m, &v = tb_v[BV_VS].m;
+    a.uv("mc_menu_title_text02", 0, std::min(tb.round, 4) * 32.0f, 256, 32, "mc_menu_title_plate");
+    a.uv("mc_victory_lose_result_text01", 0, 128, 512, 128);
+    a.uv("mc_menu_victory_text", 0, tb_fl & BF_SECOND ? 64.0f : 0.0f, 256, 64, "mc_victory_plate");
+    int tour = tn_cur[TL_TOUR];
+    bool talk = tn_say >= 0 && tn_sayt < tn_saylen();
+    for (int i = 0; i < 2; i++) {
+        char eye[40] = "", mou[40] = "";
+        if (tour == 0 || tour == 3) { if (!i) snprintf(mou, sizeof mou, tour ? "mc_guide_anoyo_mouth" : "mc_guide_tenkaichi_mouth"); }
+        else if (tour < 3) { if (i == tb_pose) { const char* k = tour == 1 ? "satan_s" : "ceru"; snprintf(eye, sizeof eye, "mc_guide_%s_%02d_eye", k, i + 1); snprintf(mou, sizeof mou, "mc_guide_%s_%02d_mouth", k, i + 1); } }
+        else { snprintf(eye, sizeof eye, "%s", !i ? "mc_guide_yamucha_eye" : tb_pose ? "guide_puaru_eye02" : "mc_guide_puaru_eye01"); snprintf(mou, sizeof mou, "%s", !i ? "mc_guide_yamucha_mouth" : tb_pose ? "mc_guide_puaru_mouth02" : "mc_guide_puaru_mouth01"); }
+        int& b = tb_blink[i];
+        b = b > n ? b - n : 90 + rand() % 150;
+        if (*eye) { g.show(eye, b <= 12); g.tex(eye, b > 4 && b <= 8 ? 1 : 0); }
+        if (*mou) g.tex(mou, talk && (tour != 4 || i == tb_who) && tn_sayt / 6 % 2 == 0 ? 0 : 1);
+    }
+    t.ox = (float)(int)tb_scr;
+    t.move("mc_scroll_yazirusi", -(float)(int)tb_scr, 0);
+    t.uv("mc_yajirusi_r", 0, 0, 64, 64, "mc_scroll_yazirusi"); t.show("mc_yajirusi_r", tb_fl & BF_INPUT && tb_scr > -512, "mc_scroll_yazirusi");
+    t.uv("mc_yajirusi_l", 64, 0, 64, 64, "mc_scroll_yazirusi"); t.show("mc_yajirusi_l", tb_fl & BF_INPUT && tb_scr < 0, "mc_scroll_yazirusi");
+    auto frame = [](fod::Movie& m, const char* name, const TbEnt& e) { if (e.player >= 0) { m.tex(name, 1); m.uv(name, e.player % 4 * 64.0f, e.player / 4 * 64.0f, 64, 64); } };
+    for (int i = 0; i < 17; i++) {
+        const TbEnt& e = tb.e[i];
+        snprintf(s, sizeof s, "mc_tournament_frame_%d", i); frame(t, s, e);
+        snprintf(s, sizeof s, "mc_tournament_chara%d", i);
+        t.move(s, (float)TB_X[e.pos], (float)tb_y(e.pos)); t.show(s, !(e.flags & BE_HIDDEN)); t.color(s, e.flags & BE_LOST ? 0.6f : 1.0f);
+    }
+    for (int k : {BV_MOVE_A, BV_MOVE_B}) if (tb_v[k].on) {
+        fod::Movie& m = tb_v[k].m;
+        frame(m, "mc_tournament_frame_0", tb_e(0)); frame(m, "mc_tournament_frame_1", tb_e(1));
+        m.ox = (float)(TB_X[tb_e(0).pos] + (int)tb_scr); m.oy = (float)tb_y(tb_e(0).pos);
+    }
+    if (tb_v[BV_VS].on) for (int i = 0; i < 2; i++) {
+        int p = tb_e(i).player < 0 ? 8 : tb_e(i).player, w = tb.win == i;
+        v.uv(i ? "mc_vs_number_r" : "mc_vs_number_l", p % 5 * 96.0f, p / 5 * 64.0f, 96, 64);
+        v.uv(i ? "mc_victory_or_defeat_r" : "mc_victory_or_defeat_l", 0, (tb.round == 4 ? 2 + w : w) * 64.0f, 256, 64);
+    }
+}
+static void tb_frame(const Ctx& c, int n) {
+    uint32_t pad = 0x08B4E990u, pr = psp_l32(pad + 0x30), held = psp_l32(pad + 0x2C);
+    bool ok = pr & psp_l32(0x08A793D4u), st = pr & 0x1000;
+    if (tn_phase == TP_IN && psp_gpu_fade_now() <= 0) { tn_phase = TP_MENU; tb_begun = true; tb_seqn = tb_res ? 0x97 : 0x33; }
+    if (tn_phase == TP_MENU && st && tb_v[BV_TREE].on && !(tb_fl & (BF_INPUT | BF_MOVE_A | BF_MOVE_B | BF_BUSY)) && !tb_v[BV_TREE].m.end) {   // Start: the tree at once
+        for (int i = 0; i < 600 && !tb_v[BV_TREE].m.end; i++) tb_v[BV_TREE].m.advance();
+        if (tb_seqn >= 0x65 && tb_seqn <= 0x69) tb_seqn = 0x69;
+        mpm_sfx(c, 1, 6); tb_move(c); st = false;
+    }
+    for (int k = 0; k < n; k++) {
+        bool a = !k && ok, b = !k && st;
+        if (tn_phase == TP_MENU) {
+            if (tb_fl & BF_LEAVE) { if (tb_time >= 0 && --tb_time < 0) tn_phase = TP_OUT; }
+            else {
+                bool in = tb_fl & BF_INPUT && !tb_seqn;
+                tb_seq(c, a, b);
+                if (tb_fl & BF_INPUT) {
+                    if (held & 1) tb_scr = std::min(0.0f, tb_scr + 3); else if (held & 2) tb_scr = std::max(-512.0f, tb_scr - 3);
+                    else if (in && (a || b)) { tb_fl = (tb_fl & ~BF_INPUT) | BF_MOVE_A; tb_meet(BV_MOVE_A, "fr_vs_action_%d", false); mpm_sfx(c, 1, 6); }
+                }
+            }
+        }
+        for (auto& v : tb_v) if (v.on) v.m.advance();
+        if (tn_phase == TP_MENU) tb_move(c);
+    }
+    tb_set(n);
+}
+// the tree is 1024 wide: the window shows 678 of it instead of BT3's 512, so its scroll covers less; past 0 it leaves whole
+static TnXf tb_xf(float s) { float m = s <= 0 ? s * 346 / 512 : s * 1.4f; return {TN_SX, (m - s) * TN_SX, TN_SY, 0}; }
+static void tb_tree_draw(int k) {
+    fod::Movie& m = tb_v[k].m;
+    float s = (float)(int)tb_scr;
+    if (k == BV_TREE) { int p = m.find("mc_tournament"); if (p >= 0) s += m.clips[(size_t)p].m.x; }
+    TnXf f = tb_xf(s), l{TN_SX, 0, TN_SY, 0}, r{TN_SX, TN_RX, TN_SY, 0};
+    tn_q.clear(); m.draw(tn_q);
+    for (auto& q : tn_q) {
+        if (k == BV_TREE) {
+            int e = q.img == 6 ? 0 : q.img >= 9 && q.img <= 24 ? q.img - 8 : -1;
+            if (e >= 0) { ts_chip(tb.e[e].f.menu, q, f); continue; }
+            if (q.img == 25) { tn_quad(tb_v[k], q, q.clip >= 0 && m.clips[(size_t)q.clip].name == "mc_yajirusi_l" ? l : r); continue; }
+        } else if (q.img == 1 || q.img == 4) { ts_chip(tb_e(q.img == 4).f.menu, q, f); continue; }
+        tn_quad(tb_v[k], q, f);
+    }
+}
+static void tb_vs_draw(const Ctx& c) {
+    TnMovie& v = tb_v[BV_VS];
+    if (!v.on) return;
+    TnXf l{TN_SX, 0, TN_SY, 0}, r{TN_SX, TN_RX, TN_SY, 0}, m{TN_SX, TN_RX / 2, TN_SY, 0}, full{480.0f / 512.0f, 0, TN_SY, 0};
+    tn_q.clear(); v.m.draw(tn_q);
+    for (auto& q : tn_q) {
+        uint32_t a = (uint32_t)std::min(255, q.c[3] * 255 / 128), w = a << 24 | 0xFFFFFFu;
+        if (q.img == 2 || q.img == 3) { tn_quad(v, q, full); continue; }
+        if (q.img == 1 || q.img == 4) { tn_quad(v, q, m); continue; }
+        bool rt = q.img == 5 || q.img == 9 || q.img == 10 || q.img == 14 || q.img == 15 || ((q.img == 0 || q.img == 11) && q.clip >= 0 && v.m.clips[(size_t)q.clip].name.back() == 'r');
+        const TbEnt& e = tb_e(rt);
+        float base = q.img == 5 || q.img == 9 || q.img == 10 ? 256 : q.img == 14 ? 271 : q.img == 15 ? 277 : q.img == 12 ? -15 : q.img == 13 ? -21 : 0, dx = (q.p[0][0] - base) * TN_SX * 1.4f;   // the port's plates are wider: they need more way to leave
+        switch (q.img) {
+            case 5: case 6: {   // big render, turned on the right side as in the select
+                const BhTex* t = sm_big(e.f.menu, e.f.col + (e.f.dmg == 2 ? 64 : 0));
+                if (!t) { tb_al[rt] = 0; break; }
+                tb_al[rt] = std::min(1.0f, tb_al[rt] + 0.075f * (float)std::max(1, tn_step));
+                float hh = 188, ww = hh * t->ow / (float)t->oh, x0 = (rt ? 360 : 120) - ww / 2 + dx, lo = rt ? 241 : -1e4f, hi = rt ? 1e4f : 239;
+                sm_qc(t, rt ? (float)t->ow : 0, rt ? 0 : (float)t->ow, 0, (float)t->oh, x0, x0 + ww, 22, 22 + hh, sm_a(tb_al[rt] * a / 255.0f), lo, hi, -1e4f, 1e4f);
+                break;
+            }
+            case 7: sm_at(sm_piece("name_plate_l"), dx, 194, -1, -1, w); break;
+            case 9: sm_at(sm_piece("name_plate_r"), 248 + dx, 194, -1, -1, w); break;
+            case 8: sm_at(sm_piece("form_plate_l"), dx, 221, -1, -1, w); break;
+            case 10: sm_at(sm_piece("form_plate_r"), 272 + dx, 221, -1, -1, w); break;
+            case 12: case 14: sm_text_at(sm_text(sm_name(c, e.f.menu), 0, 200, 22, rt ? 0 : 2), (rt ? 260 : 20) + dx, 196, 200, 22, w); break;
+            case 13: case 15: if (const BhTex* t = sm_text(sm_form(e.f.menu), 1, 170, 14, rt ? 0 : 2)) sm_text_at(t, (rt ? 290 : 20) + dx, 223, 170, 14, a << 24 | 0x00F0FFu); break;
+            case 0: { TnXf f = m; f.ox += rt ? 30 : -30; f.oy = -10; tn_quad(v, q, f); break; }
+            case 11: tn_quad(v, q, rt ? r : l); break;
+            default: tn_quad(v, q, rt ? r : l);
+        }
+    }
+}
+static void tb_title_draw() {
+    TnMovie& v = tb_v[BV_TITLE];
+    if (!v.on) return;
+    TnXf r{TN_SX, TN_RX, TN_SY, 0}, m{TN_SX, TN_RX / 2, TN_SY, 0}, full{480.0f / 512.0f, 0, TN_SY, 0};
+    tn_q.clear(); v.m.draw(tn_q);
+    for (auto& q : tn_q) {
+        const char* top = q.top >= 0 ? v.m.clips[(size_t)q.top].name.c_str() : "";
+        bool plate = !strcmp(top, "mc_menu_title_plate") || !strcmp(top, "mc_victory_plate");
+        tn_quad(v, q, plate ? r : q.img == 0 || (q.img >= 19 && q.img <= 22) ? full : m);
+    }
+}
+static void tb_sub(const Ctx& c) {   // the guide's line over the versus panel (its window is closed)
+    uint32_t font = psp_l32(0x08A78EECu);
+    if (!font || tn_say < 0 || tn_say >= (int)tn_d.line.size()) return;
+    static CrWrap wk;
+    mpm_call(c, 0x08832448u, font);
+    const std::vector<std::string>& ls = cr_wrap(c, font, tn_d.line[(size_t)tn_say], 360, 1.0f, wk);
+    for (int i = 0; i < std::min(2, (int)ls.size()); i++) {
+        uint32_t s = cr_u16(ls[(size_t)i], 10 + i);
+        int w = (int)mpm_call(c, 0x08831F68u, font, s);
+        mpm_call(c, 0x08832530u, font, (uint32_t)(240 - w / 2), (uint32_t)(6 + 15 * i), s, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    }
+    mpm_call(c, 0x08832500u, font);
+}
+static void tb_guide_draw(const Ctx& c) {
+    int say = tn_say;
+    if (tb_fl & BF_NOTEXT) tn_say = -1;
+    tn_msg_draw(c);
+    tn_say = say;
+    if (!tb_v[BV_GUIDE].on) return;
+    TnXf l{TN_SX, 0, TN_SY, 0};
+    int t = tn_cur[TL_TOUR];
+    bh_begin();
+    tn_q.clear(); tb_v[BV_GUIDE].m.draw(tn_q);
+    for (auto& q : tn_q) if (t == 0 || t == 3 || q.img > 5 || (q.img >= 3) == (tb_pose == 1)) tn_quad(tb_v[BV_GUIDE], q, l);
+    bh_end();
+}
+static void tb_draw(const Ctx& c) {
+    bh_begin();
+    for (int k : {BV_TREE, BV_MOVE_A, BV_MOVE_B}) if (tb_v[k].on) tb_tree_draw(k);
+    if (tb_fl & BF_FRONT) { tb_vs_draw(c); tb_title_draw(); }
+    bh_end();
+    tb_guide_draw(c);
+    if (!(tb_fl & BF_FRONT)) { bh_begin(); tb_vs_draw(c); tb_title_draw(); bh_end(); }
+    if (tb_fl & BF_NOTEXT) tb_sub(c);
 }
 
 // ---- screen
@@ -309,7 +842,7 @@ static void tn_loaded(const Ctx& c, uint32_t w) {
     if (hud_has(pak, (uint32_t)TN_TITLE + 4)) {
         psp_s32(tt, (uint32_t)TN_TITLE); psp_s32(tt + 4, (uint32_t)TN_TITLE + 1 + lang); psp_s32(tt + 8, 0); psp_s32(tt + 12, 0);
         tn_hdr = mpm_alloc(c, 0x1FC);
-        if (tn_hdr) { mpm_call(c, 0x08A2D7B4u, tn_hdr, pak, 74, 75, tt, 1); mpm_call(c, 0x089D0310u, w, tn_hdr, 0x80, 0); mpm_call(c, 0x08A2E0BCu, tn_hdr, 0, 0); }
+        if (tn_hdr) { mpm_call(c, 0x08A2D7B4u, tn_hdr, pak, 74, 75, tt, 1); mpm_call(c, 0x089D0310u, w, tn_hdr, 0x80, 0); mpm_call(c, 0x08A2E0BCu, tn_hdr, 0, 0); tn_hdr_on = true; }
     }
     psp_s32(nt, 6); psp_s32(nt + 4, 1); mpm_wf(nt + 8, 1.0f);
     psp_s32(nt + 12, 5); psp_s32(nt + 16, 0); mpm_wf(nt + 20, 1.0f);
@@ -336,7 +869,7 @@ static void tn_open(const Ctx& c) {
     if (!w) { printf("torneo: sin memoria para la pantalla\n"); cr_ret_to(c, CR_ITEM + 1); return; }
     mpm_call(c, 0x089D1538u, w);
     psp_s32(w + 0x40, tn_vt());
-    tn_w = w; tn_phase = TP_LOAD; tn_lv = TL_TOP; tn_seq = 0; tn_say = -1; tn_age = 0; tn_chosen = false; tn_hdr = tn_nav = 0;
+    tn_w = w; tn_phase = TP_LOAD; tn_lv = TL_TOP; tn_seq = 0; tn_say = -1; tn_age = 0; tn_chosen = false; tn_hdr = tn_nav = 0; tn_hdr_on = false; tn_scr = 0; tn_nxt = -1;
     for (int k = 0; k < TH_N; k++) tn_hnd[k] = tn_hld[k] = 0;
     for (int& k : tn_cur) k = 0;
     tn_vb = psp_l32(0x08A78E14u);
@@ -349,7 +882,7 @@ static void tn_destroy(const Ctx& c) {
     mpm_call(c, 0x089CFD08u, mpm_root(), w);
     for (uint32_t ch : {tn_hdr, tn_nav}) {
         if (!ch) continue;
-        mpm_call(c, 0x089CFD08u, w, ch);
+        if (ch != tn_hdr || tn_hdr_on) mpm_call(c, 0x089CFD08u, w, ch);
         uint32_t v = psp_l32(ch + 0x40) + 8;
         mpm_call(c, psp_l32(v + 4), ch + (uint32_t)(int32_t)(int16_t)psp_l16(v), 3);
     }
@@ -364,6 +897,9 @@ static void tn_destroy(const Ctx& c) {
     tn_w = tn_loader = tn_hdr = tn_nav = 0;
     sm_release("torneo cerrado");
     tn_menu = tn_msg = tn_inv = TnMovie();
+    ts_close();
+    for (auto& v : tb_v) v = TnMovie();
+    tb = TbState();
     if (tn_chosen) printf("torneo: elegido %s, torneo %d, nivel %d, %d participantes\n", tn_cur[0] ? "libre" : "abierto", tn_cur[TL_TOUR], tn_cur[TL_LEVEL], tn_cur[TL_NUM] + 1);
     printf("torneo: pantalla cerrada\n");
     cr_ret_to(c, CR_ITEM + 1);
@@ -375,6 +911,58 @@ static void tn_bg_tick(const Ctx& c) {   // as the multiplayer menu: layers and 
     if (fs >= 0 && mpm_ended(c, tn_hld[TH_FIRE])) mpm_state(c, tn_hld[TH_FIRE], (fs + 1) % 4);
     for (int k = 0; k < TH_N; k++) mpm_advance(c, tn_hld[k]);
 }
+// the pictures of the screen left behind go back: the renders keep their room
+static int tn_dropt = 0;
+static void tn_drop() {
+    std::set<std::string> live;
+    if (tn_scr == 2) for (auto& n : tb_need()) live.insert("p:trn/" + n);
+    for (const TnMovie* v : {&tn_menu, &tn_msg, &tn_inv, &ts_v[SV_NAMES], &ts_v[SV_GUIDE]}) for (auto& l : v->t) for (auto& n : l) live.insert("p:trn/" + n);
+    uint32_t kb = 0; int k = 0;
+    std::lock_guard<std::mutex> g(sm_mx);
+    for (auto it = sm_img.begin(); it != sm_img.end();) {
+        if (it->first.compare(0, 6, "p:trn/") || it->second.st != 3 || live.count(it->first)) { ++it; continue; }
+        kb += sm_kb_of(it->second); k++;
+        psp_free(it->second.t.a); it = sm_img.erase(it);
+    }
+    printf("torneo: %d texturas de la pantalla anterior liberadas (%u KB)\n", k, kb);
+}
+// Start on the way in: movies to their end, straight to the choice of mode
+static void tn_skip_intro(const Ctx& c) {
+    auto run = [](fod::Movie& m) { for (int i = 0; i < 400 && (!i || m.root.st & (fod::ST_PLAY | fod::ST_GOTO)); i++) m.advance(); };
+    tn_s.seen = 1; tn_invite = false; tn_inv.on = false;
+    run(tn_menu.m); run(tn_msg.m);
+    tn_menu_in(); run(tn_menu.m);
+    tn_phase = TP_MENU;
+    mpm_sfx(c, 1, 6);
+}
+static void tn_switch(const Ctx& c, int scr) {   // under black: 0 menu, 1 entrants, 2 bracket, 3 back in the bracket after a battle
+    if (scr == 3) {   // provisional until the battles are linked: the human wins, holding Down he loses
+        int side = tb_e(0).flags & BE_PLAYER ? 0 : 1;
+        if (psp_l32(0x08B4E990u + 0x2C) & 4) side ^= 1;
+        tb_result(side, 100);
+    }
+    bool back = scr == 3;
+    if (!scr && tn_scr == 2) { tn_s.hour = (tn_s.hour + 1) % 24; tb = TbState(); }
+    if (back) scr = 2;
+    tn_scr = scr; tn_nxt = -1; tn_phase = TP_WAIT; tn_wait = tn_seq = 0; tn_say = -1; tn_lv = TL_TOP;
+    bool ok;
+    if (scr == 1) { ok = ts_open(); tn_menu = tn_inv = TnMovie(); }
+    else if (scr == 2) { ts_close(); tn_msg.on = false; ok = tb_open(back); }
+    else {
+        ts_close();
+        for (auto& v : tb_v) v = TnMovie();
+        for (int& k : tn_cur) k = 0;
+        tn_check_open();
+        ok = tn_open_movie(tn_menu, "menu") && tn_open_movie(tn_inv, "invite_" + std::to_string(tn_s.open));
+    }
+    if (tn_hdr && tn_hdr_on != !scr) {   // BT3's select has no title
+        if (scr) mpm_call(c, 0x089CFD08u, tn_w, tn_hdr);
+        else { mpm_call(c, 0x089D0310u, tn_w, tn_hdr, 0x80, 0); mpm_call(c, 0x08A2E0BCu, tn_hdr, 0, 0); }
+        tn_hdr_on = !scr;
+    }
+    tn_dropt = 4;
+    if (!ok) { printf("torneo: pantalla %d sin abrir, vuelve al menu principal\n", scr); tn_phase = TP_DONE; }
+}
 // once per frame, from the pad read
 static void tn_frame(const Ctx& c) {
     if (tn_back > 0 && !tn_w && --tn_back == 0) psp_gpu_fade(0, 300);
@@ -385,23 +973,33 @@ static void tn_frame(const Ctx& c) {
     if (tn_phase <= TP_WAIT || tn_phase == TP_DONE) psp_gpu_fade(1, 1);
     if (tn_phase == TP_LOAD) return;
     if (tn_phase == TP_DONE) { tn_destroy(c); return; }
-    int n = (int)std::min(dv, 6u);
+    int n = tn_step = (int)std::min(dv, 6u);
     tn_seen = vb;
     tn_bg_tick(c);
+    if (tn_dropt > 0 && --tn_dropt == 0) tn_drop();
     if (tn_phase == TP_WAIT) {
-        bool rdy = tn_ready(tn_menu); rdy = tn_ready(tn_msg) && rdy; rdy = tn_ready(tn_inv) && rdy;
-        if ((!rdy || ++tn_age < 16) && ++tn_wait < 200) return;   // the bar's own start blackens the screen once: it stays unseen
-        if (!rdy) printf("torneo: faltan texturas despues de %d fotogramas\n", tn_wait);
-        tn_msg.on = tn_menu.on = true;
-        tn_msg.m.go("fl_l_in"); tn_phase = TP_IN;
-        psp_gpu_fade(0, 300);
+        bool rdy = tn_ready(tn_msg);
+        if (tn_scr) rdy = (tn_scr == 2 ? tb_ready() : ts_ready()) && rdy; else { rdy = tn_ready(tn_menu) && rdy; rdy = tn_ready(tn_inv) && rdy; }
+        if ((!rdy || tn_dropt || ++tn_age < 16) && ++tn_wait < 200) return;   // the bar's own start blackens the screen once: it stays unseen
         printf("torneo: texturas listas en %d fotogramas\n", tn_wait);
+        if (!rdy) printf("torneo: faltan texturas despues de %d fotogramas\n", tn_wait);
+        tn_msg.on = tn_scr != 2; tn_menu.on = !tn_scr;
+        if (tn_scr == 1) { ts_v[SV_GUIDE].m.go("fl_guide_in"); sm_t0 = sm_now; sm_an[0].in = sm_an[0].on = sm_now; }
+        tn_msg.m.go("fl_l_in"); tn_phase = TP_IN; tn_wait = 0;
+        psp_gpu_fade(0, 300);
         return;
     }
     cr_music(c, true, 0x112A);
-    if (tn_phase == TP_OUT) { psp_gpu_fade(1, 300); if (psp_gpu_fade_now() >= 1 || ++tn_wait > 400) { tn_phase = TP_DONE; return; } }
+    if (tn_phase == TP_OUT) { psp_gpu_fade(1, 300); if (psp_gpu_fade_now() >= 1 || ++tn_wait > 400) { if (tn_nxt >= 0) tn_switch(c, tn_nxt); else tn_phase = TP_DONE; return; } }
     tn_icon += n; tn_sayt += n; tn_blink = tn_blink > n ? tn_blink - n : 90 + rand() % 150;
-    if (tn_phase == TP_IN && tn_menu.m.pad) {
+    if (tn_scr) {
+        if (tn_scr == 2) tb_frame(c, n); else ts_frame(c, n);
+        for (int i = 0; i < n; i++) tn_msg.m.advance();
+        tn_msg.m.mark("mc_message_text");
+        return;
+    }
+    if (tn_skip() && (tn_phase == TP_IN || (tn_phase == TP_MENU && tn_seq && tn_seq < 90))) tn_skip_intro(c);
+    else if (tn_phase == TP_IN && tn_menu.m.pad) {
         tn_phase = TP_MENU;
         if (!tn_s.seen) { tn_talk(0); tn_seq = 1; } else if (tn_invite) tn_seq = 10; else tn_menu_in();
     } else if (tn_phase == TP_MENU) { if (tn_seq) tn_sequence(c); else tn_input(c); }
@@ -414,6 +1012,7 @@ static void tn_draw(const Ctx& c) {
     for (int k : {TH_BG, TH_LAYERS, TH_FIRE}) mpm_draw_holder(c, tn_hld[k]);
     sm_frame++;
     if (tn_phase == TP_WAIT || tn_phase == TP_DONE) return;
+    if (tn_scr) { if (tn_scr == 2) tb_draw(c); else ts_draw(c); return; }
     TnXf l{TN_SX, 0, TN_SY, 0}, r{TN_SX, TN_RX, TN_SY, 0}, m{TN_SX, TN_RX / 2, TN_SY, 0}, full{480.0f / 512.0f, 0, TN_SY, 0};
     bh_begin();
     tn_q.clear(); tn_menu.m.draw(tn_q);
