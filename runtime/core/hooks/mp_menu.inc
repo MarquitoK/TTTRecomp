@@ -622,7 +622,12 @@ static void mpm_w_anim(Ctx& c) {
     mpm_rows(c);
     int ls = mpm_cur_state(mpm_hld[H_LAYERS]), fs = mpm_cur_state(mpm_hld[H_FIRE]);
     if (ls >= 0 && mpm_ended(c, mpm_hld[H_LAYERS])) mpm_state(c, mpm_hld[H_LAYERS], ls == 1 ? 2 : 1);
-    if (fs >= 0 && mpm_ended(c, mpm_hld[H_FIRE])) mpm_state(c, mpm_hld[H_FIRE], (fs + 1) % 4);
+    static uint32_t fire_t = 0;   // next clash: random one after a random wait (up to 4 s)
+    if (fs >= 0 && mpm_ended(c, mpm_hld[H_FIRE])) {
+        uint32_t now = psp_l32(0x08A78E14u);
+        if (!fire_t) fire_t = now + 1 + (uint32_t)(rand() % 240);
+        if ((int32_t)(now - fire_t) >= 0) { mpm_state(c, mpm_hld[H_FIRE], (fs + 1 + rand() % 3) % 4); fire_t = 0; }
+    } else fire_t = 0;
     for (int k = 0; k < H_N; k++) if (mpm_shown(k)) mpm_advance(c, mpm_hld[k]);
     for (int k = O_ROOT; k < H_N; k++) {
         if (k == O_ROOT || k == K_ROOT || k == C_ROOT || k == C_ROOTP || k == R_ROOT || k == A_ROOT || !mpm_shown(k)) continue;

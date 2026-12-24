@@ -2236,6 +2236,9 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0883EE74u && lan_text(c)) return;
     if ((dir == 0x08AB2DB4u || dir == 0x08AB26ACu || dir == 0x08AB0DDCu || dir == 0x08AA9124u) && lan_wrap(dir, c, orig)) return;
     if (dir == 0x0882FFA4u || dir == 0x08830274u || dir == 0x089D2828u) mpm_pak(dir, c);
+    if (dir == 0x088404D8u && !tn_w && (c.r[6] == 67 || c.r[6] == 69 || c.r[6] == 71) && c.r[7] == c.r[6] + 1 && guest_ptr(c.r[5]) && __builtin_bswap32(psp_l32(c.r[5])) >= 206) {   // multiplayer menu: new background, entries 201..206
+        c.r[6] += 134; c.r[7] += 134;
+    }
     if (dir == 0x088404D8u && ro_bind(c, orig)) return;
     if (costume_wrap(dir, c, orig)) return;
     if (dir == 0x088553F0u && !gb_fast(c.r[4]) && !pd_fast(c.r[4]) && tw_wait(c)) { c.r[2] = 0; return; }

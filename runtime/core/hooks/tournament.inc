@@ -726,7 +726,8 @@ static void tb_result(int side, float life) {
 // ---- reward window (BT3's "get" movie): the money, in TTT's D points
 static TnMovie gw;
 static int gw_sum = 0;
-static bool gw_due() { return tn_cur[TL_TOP] == 0 && tb_m().flags & TM_FINAL; }
+static bool gw_real() { const char* e = getenv("TTT_TOUR_FINAL"); return tn_cur[TL_TOP] == 0 || (e && *e == '1'); }   // test: the free one pays too
+static bool gw_due() { return gw_real() && tb_m().flags & TM_FINAL; }
 static void gw_give(int second) {
     static auto rev = [](uint32_t v) { uint32_t r = 0; for (int i = 0; i < 32; i++) r |= (v >> i & 1) << (31 - i); return r; };   // the save keeps them bit reversed
     uint32_t p = psp_l32(0x08A7F708u);
@@ -890,7 +891,7 @@ static void tb_move(const Ctx& c) {
         tb_e(0).flags &= ~BE_HIDDEN; tb_e(1).flags &= ~BE_HIDDEN;
         tb_v[BV_MOVE_B].on = false;
         tb_e(tb.win).pos = m.pos;
-        bool real = tn_cur[TL_TOP] == 0;
+        bool real = gw_real();
         if (tb_fl & BF_OUT) { tb_fl |= BF_BUSY; tb_seqn = real && m.flags & TM_FINAL ? 0x15F : 0xC9; }
         else if (m.flags & TM_FINAL) { tb_fl |= BF_BUSY; tb_seqn = 0xFB; }
         else { tb_fl |= BF_INPUT; tb_pass(m, tb.win); tb_next(); }
