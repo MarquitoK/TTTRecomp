@@ -513,6 +513,8 @@ bool psp_snd_trn(const std::string& rel, float gain, bool jingle) {   // sound o
     const int16_t* p; int n, r;
     if (!psp_trn_snd_pcm(rel, &p, &n, &r)) return false;
     PortVoice v{p, n, r, 0.0, gain, gain, jingle ? 1 : 0};
+    static int logs = 0;
+    if (logs++ < 40) printf("torneo: suena %s, ganancia %.2f, %d muestras a %d Hz\n", rel.c_str(), gain, n, r);
     std::lock_guard<std::mutex> l(pv_mx);
     if (gain > 0.0f && pv_list.size() < 16) pv_list.push_back(v);
     return true;

@@ -205,12 +205,9 @@ static void tn_talk(int l) {
 }
 static void tn_hush() { tn_say = -1; if (cr_vkind == 3) cr_vstop(); }
 static float tn_vol(uint32_t off) { uint32_t p = psp_l32(0x08A7F708u); return guest_ptr(p) ? std::min(10, (int)psp_l8(p + off)) / 10.0f : 1.0f; }
-static bool tn_play(const char* n) { return psp_snd_trn(std::string("Sounds/") + n + ".wav", 0.3f * tn_vol(0x52C3), false); }
-static bool tn_sfx(uint32_t bank, uint32_t id) {   // BT3's sound in the place of the game's
-    uint32_t rep = psp_l32(0x08B4E990u + 0x34);
-    if (bank == 1) return id == 0 ? tn_play("1_02") : id == 3 ? tn_play(tn_scr == 1 && sm.s[0].st == SM_FORM ? "2_00" : "1_00") : id == 6 ? tn_play("1_01") : id == 7 && tn_play("1_07");
-    if (bank != 2) return false;
-    return id == 0 ? tn_play("1_02") : id == 5 || id == 6 ? tn_play(rep & 8 ? "2_02" : rep & 4 ? "2_01" : "2_00") : id == 7 && tn_play(tn_scr == 2 ? "2_58" : "2_41");
+static bool tn_play(const char* n) { return psp_snd_trn(std::string("Sounds/") + n + ".wav", 0.7f * tn_vol(0x52C3), false); }
+static bool tn_sfx(uint32_t bank, uint32_t id) {   // only the sounds TTT has not: locked option, chips meeting
+    return bank == 1 && id == 7 ? tn_play("1_07") : bank == 2 && id == 7 && tn_scr == 2 && tn_play("2_58");
 }
 // music of each screen, the fanfare of a new bracket first
 static int tn_mid = 0x112A, tn_jin = 0;

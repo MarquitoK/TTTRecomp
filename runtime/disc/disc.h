@@ -1061,6 +1061,7 @@ static void mod_check(const std::string& id, const std::vector<std::string>& add
         if (reason) { size_t q = r.find("/color_"); int j = q == std::string::npos ? 0 : atoi(r.c_str() + q + 7); if (j >= 5 && j <= 10) reason = nullptr; }   // colours 5..10
         if (reason) for (auto& f : map_pre) if (r.compare(0, f.size(), f) == 0) { reason = nullptr; break; }
         if (reason && r.compare(0, 7, "planet/") == 0) reason = nullptr;   // planet destruction transition packs (item 71)
+        if (reason && r.compare(0, 24, "menus/tournament_voices/") == 0) reason = nullptr;   // guides of the tournaments
         if (reason && r.compare(0, 15, "menus/bg_chars/") == 0) reason = nullptr;   // main menu flying characters (item 72)
         if (reason && warnings++ < 20) printf("mods: %s: %s %s\n", id.c_str(), o.c_str(), reason);
     }
@@ -2085,6 +2086,7 @@ static const uint8_t AT3_MARKER[8] = {'T', 'T', 'T', 'A', 'T', '3', 0, 0};
 struct At3Wav {
     std::string fpath, key;
     int rate = 0, channels = 0, bits = 0, is_float = 0, state = 0, fmt = -1;
+    int vol = 256;
     bool empty = false;
     uint32_t frame = AT3_STEP;
     uint64_t data_ = 0, frames = 0;
@@ -2156,6 +2158,7 @@ static uint32_t at3_register(const std::string& key, const std::string& fpath, b
         return 0;
     }
     w.frame = stereo ? AT3_FRAME_STEREO : AT3_STEP;
+    if (!key.compare(0, 17, "Music/tournament_")) w.vol = 107;   // BT3's songs are 7.5 dB over TTT's
     uint64_t per_frame = stereo ? 1024 : 2048;
     uint64_t samples = (w.frames * 44100 + (uint64_t)w.rate - 1) / (uint64_t)w.rate;
     uint64_t frames_n = (samples + per_frame - 1) / per_frame;
@@ -2267,6 +2270,7 @@ static bool at3_fill(uint32_t id, int64_t frame, int16_t* dst, bool stereo) {
         at3_frame(w, p + 1, b);
         int32_t l = a[0] + (int32_t)(((int64_t)(b[0] - a[0]) * fr) / 44100);
         int32_t r = a[1] + (int32_t)(((int64_t)(b[1] - a[1]) * fr) / 44100);
+        if (w.vol != 256) { l = l * w.vol / 256; r = r * w.vol / 256; }
         if (stereo) { dst[i * 2] = at3_trim(l); dst[i * 2 + 1] = at3_trim(r); }
         else dst[i] = at3_trim((l + r) / 2);
     }
