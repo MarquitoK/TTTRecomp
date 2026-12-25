@@ -623,6 +623,7 @@ static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
         r.push_back(ov_gw("Power Impact", "Power Impact", &g.szpow, OFF()));
         r.push_back(ov_head("Camera", "Cámara"));
         r.push_back(ov_gw("BT3 camera", "Cámara BT3", &g.bt3cam, OFF()));
+        r.push_back(ov_exp(ov_gw("First person", "Primera persona", &g.fpv, OFF())));
         r.push_back(ov_gw("Original close-cam silhouette", "Silueta original en cámara cercana", &g.camsil, OFF()));
     } else if (ov_sub == 1) {
         std::vector<std::string> bars;

@@ -8,6 +8,7 @@ uint32_t psp_reserve(uint32_t n);
 
 struct ChrCamS { bool live; uint32_t at; float eye[3], pos[3], rot[3], tgt[3], yaw, ystep, side, yofs, bob, rate, frac; int hit, keys, mode, why; uint32_t cam, pw[4]; float po[4]; };
 static ChrCamS bc_st[8];
+static int fp_on = 0;
 static int bc_on = 0, bc_preset[4] = {0, 0, 0, 0};
 static float bc_m5 = 0.0f;
 static uint32_t bc_scr = 0, bc_rng = 0x2545F491u;
@@ -19,6 +20,9 @@ static void bc_read() {
     const char* e = getenv("TTT_BT3_CAM");
     int on = e && *e ? atoi(e) : 0;
     if (on != bc_on) { bc_on = on; printf("cam: camara BT3 %s\n", on ? "activa" : "apagada"); }
+    e = getenv("TTT_FIRST_PERSON");
+    on = e && *e ? atoi(e) != 0 : 0;
+    if (on != fp_on) { fp_on = on; printf("cam: primera persona %s\n", on ? "activa" : "apagada"); }
 }
 
 static uint32_t bc_entry(uint32_t slot) {
@@ -499,6 +503,246 @@ static void bc_update(Ctx& c, void (*orig)(Ctx&)) {
     orig(c);
 }
 
+// First person (TTT_FIRST_PERSON, not in LAN / online / local): every battle camera (follow, special, CMAN) ends in 0x089ABE54(cam, eye) with its
+// view matrix at +0x40; phases 3 and 4 replace it by the eyes of the local fighter. The skeleton is posed after the cameras, so the
+// battle draw 0x0885AD48 builds it again. Models face -Z with -Y up
+static const float FP_M5 = 1.376f, FP_NEAR = 0.6f;   // 72 degrees vertical
+void psp_gpu_fig_off(const float* d);
+static uint32_t fp_hide = 0;   // fighter drawn with arms and legs only in the current battle draw
+static uint32_t fp_c[8], fp_ct[8];
+static float fp_o[8][20];   // the game's own view matrix and eye of each replaced camera
+
+static bool fp_gate() {
+    if (!fp_on || pl_net() || bc_net() || lmp_n() >= 2) return false;
+    uint32_t m = psp_l32(0x08A7D880u);
+    return bc_ok(m) && (psp_l32(m) == 3 || psp_l32(m) == 4) && psp_l32(0x08A7E260u) && psp_l32(0x08A7DBC8u);
+}
+static int fp_idx(uint32_t cam) {
+    for (int i = 0; i < 8; i++) if (cam && fp_c[i] == cam) return i;
+    return -1;
+}
+static bool fp_is(uint32_t cam) { int k = fp_idx(cam); return k >= 0 && psp_l32(0x08A78E14u) - fp_ct[k] <= 4u; }
+static void fp_note(uint32_t cam, bool on) {
+    int k = -1;
+    for (int i = 0; i < 8; i++) if (fp_c[i] == cam) k = i;
+    if (!on) { if (k >= 0) fp_c[k] = 0; return; }
+    uint32_t t = psp_l32(0x08A78E14u);
+    for (int i = 0; i < 8 && k < 0; i++) if (!fp_c[i] || t - fp_ct[i] > 4u) k = i;
+    if (k >= 0) { fp_c[k] = cam; fp_ct[k] = t; }
+}
+static bool fp_rows(uint32_t a, float* m, float* sc) {
+    for (int i = 0; i < 12; i++) m[i] = lf(a + 16 * (i / 3) + 4 * (i % 3));
+    for (int r = 0; r < 3; r++) {
+        sc[r] = bc_len(m + 3 * r);
+        if (!std::isfinite(sc[r]) || sc[r] < 1e-3f) return false;
+        for (int k = 0; k < 3; k++) m[3 * r + k] /= sc[r];
+    }
+    return std::isfinite(m[9]) && std::isfinite(m[10]) && std::isfinite(m[11]);
+}
+static bool fp_special(uint32_t cam, uint32_t cb) {   // CMAN, Power Impact and the cuts of skills, ultimates and transformations
+    if (cm_view(cam) || pw_shared()) return true;
+    uint32_t k = cb + 0x4F0;
+    bool cut = (int32_t)psp_l32(k + 0x98) > 0 || (psp_l32(k + 0xA0) & 0x80) || bc_f(cb, 0xDB);
+    return cut && psp_l32(cb + 0x984) >= 0x100u;
+}
+// hidden by the animation (event bits 25 / 26, visibility bit 2 of the draw flags) for 3 frames in a special camera: the game's camera
+static bool fp_hidden(int slot, uint32_t e, uint32_t cb) {
+    static uint32_t t0[8], tl[8];
+    uint32_t t = psp_l32(0x08A78E14u);
+    bool h = !(psp_l32(e + 0xA60) & 2) || psp_l8(cb + 0xE1B) || psp_l8(cb + 0xFBD);
+    if (!h) { t0[slot] = 0; return false; }
+    if (!t0[slot] || t - tl[slot] > 8) t0[slot] = t ? t : 1;
+    tl[slot] = t;
+    return t - t0[slot] >= 3;
+}
+// eye and axes (right, down, forward). Special cameras: the head as animated. Combat: half head, half rival, level horizon, and the eye
+// between the head and a fixed point over the waist; a head turned far from the rival takes the whole view
+static bool fp_pose(int slot, uint32_t cam, float* eye, float ax[3][3], uint32_t& ent) {
+    if (slot < 0 || slot >= 8) return false;
+    uint32_t e = psp_l32(0x08B61178u + 4 * slot), hdr = bc_ok(e) ? psp_l32(e + 0x14) : 0, cb = bc_entry((uint32_t)slot);
+    if (!cb || !bc_ok(hdr) || psp_l32(hdr) != 0x6C644D70u) return false;
+    uint32_t bt = psp_l32(hdr + 0x50), nb = psp_l32(hdr + 8), nd = psp_l32(e + 0xDACu + 4 * 0x2F), nw = psp_l32(e + 0xDACu + 4 * 0x03);
+    if (bt < 0x08000000u) bt += hdr;
+    if (!bc_ok(bt) || !bc_ok(nd) || !bc_ok(nw) || nb > 256) return false;
+    bool spc = fp_special(cam, cb), hidden = fp_hidden(slot, e, cb);
+    if (spc && hidden) return false;
+    float neck = 0.0f, top = 0.0f, head = 0.0f, waist = 0.0f;
+    for (uint32_t i = 0; i < nb; i++) {
+        uint32_t r = bt + 0xA0 * i, id = psp_l16(r + 0xA) & 0xFF;
+        float y = lf(r + 0x14);
+        top = std::min(top, y);
+        if (id == 0x2E) neck = y;
+        if (id == 0x2F) head = y;
+        if (id == 0x03) waist = y;
+    }
+    float n[12], ns[3], W[3], h = -top * 1.08f;
+    if (top > -0.5f || head > -0.5f || !fp_rows(nd + 0x10, n, ns)) return false;
+    bc_v(nw + 0x40, W);
+    float hf[3], hd[3], T[9];
+    for (int k = 0; k < 3; k++) { hf[k] = -n[6 + k]; hd[k] = n[3 + k]; }
+    for (int k = 0; k < 3; k++) { T[k] = hd[k]; T[3 + k] = hf[k]; T[6 + k] = n[9 + k] - W[k]; }
+    if (!spc) {
+        uint32_t op = bc_opp(cb);
+        float O[3] = {0, 0, 0}, lo = 0.0f, s = 0.0f;
+        if (op && op != cb && psp_l32(op + 0xC) && entity_of(op)) { bc_look(op, O); for (int k = 0; k < 3; k++) O[k] -= n[9 + k]; lo = bc_len(O); }
+        if (lo > 1.0f) {
+            float a = acosf(bc_cl((O[0] * hf[0] + O[1] * hf[1] + O[2] * hf[2]) / lo, -1.0f, 1.0f));
+            s = bc_cl((a - 1.3f) / 0.8f, 0.0f, 1.0f);   // 75 to 120 degrees
+            s = s * s * (3.0f - 2.0f * s);
+            float wo = 0.5f * (1.0f - s);
+            for (int k = 0; k < 3; k++) T[3 + k] = hf[k] * (1.0f - wo) + O[k] / lo * wo;
+        }
+        float wr = 0.1f + 0.9f * s, len = 0.95f * (waist - head) * ns[1];
+        for (int k = 0; k < 3; k++) {
+            T[k] = hd[k] * wr + (k == 1 ? 1.0f - wr : 0.0f);
+            T[6 + k] = 0.5f * T[6 + k] + (k == 1 ? -0.5f * len : 0.0f);
+        }
+        float l = bc_len(T + 3);
+        if (l > 1e-3f) for (int k = 0; k < 3; k++) T[3 + k] /= l;
+    }
+    static struct { uint32_t t; float a[9], b[9], pa, pb, qa, qb; } S[8];
+    uint32_t t = psp_l32(0x08A78E14u), dt = t - S[slot].t;
+    float *o = S[slot].a, *p = S[slot].b;
+    if (dt) { S[slot].pb = S[slot].pa; S[slot].qb = S[slot].qa; memcpy(p, o, sizeof S[slot].a); S[slot].t = t; if (dt > 8) memset(p, 0, sizeof S[slot].b); }
+    float w = 1.0f, wp = 1.0f, wu = 1.0f, wd = 1.0f, wq = 1.0f;
+    if (bc_len(p + 3) > 0.5f) {
+        float a = acosf(bc_cl(p[3] * T[3] + p[4] * T[4] + p[5] * T[5], -1.0f, 1.0f)), st = (float)std::max(1u, std::min(dt, 8u));
+        w = spc ? 0.35f : 0.07f + 0.23f * std::min(1.0f, a / 1.2f);
+        wp = spc ? 0.5f : 0.12f;
+        w = 1.0f - powf(1.0f - w, st); wp = 1.0f - powf(1.0f - wp, st); wu = 1.0f - powf(0.5f, st); wd = 1.0f - powf(0.85f, st); wq = 1.0f - powf(0.88f, st);
+    }
+    for (int k = 0; k < 9; k++) o[k] = p[k] + (T[k] - p[k]) * (k < 6 ? w : wp);
+    float l = bc_len(o + 3);
+    if (l < 0.1f) { for (int k = 0; k < 6; k++) o[k] = T[k]; l = bc_len(o + 3); }
+    if (l < 1e-3f) return false;
+    for (int k = 0; k < 3; k++) ax[2][k] = o[3 + k] /= l;
+    for (int pass = 0; ; pass++) {
+        const float* q = pass ? hd : o;   // looking straight up or down: the head's own vertical
+        float dp = q[0] * ax[2][0] + q[1] * ax[2][1] + q[2] * ax[2][2];
+        for (int k = 0; k < 3; k++) ax[1][k] = q[k] - dp * ax[2][k];
+        l = bc_len(ax[1]);
+        if (l > 0.05f) break;
+        if (pass) return false;
+    }
+    for (int k = 0; k < 3; k++) ax[1][k] /= l;
+    for (int k = 0; k < 3; k++) ax[0][k] = ax[1][(k + 1) % 3] * ax[2][(k + 2) % 3] - ax[1][(k + 2) % 3] * ax[2][(k + 1) % 3];
+    float up = (neck < 0.0f ? std::max(0.02f * h, head - neck + 0.105f * h) : 0.07f * h) * ns[1], fw = 0.0f, hw = h * ns[1], rr = 0.055f * hw;
+    for (int k = 0; k < 3; k++) eye[k] = W[k] + o[6 + k] - ax[1][k] * up - ax[2][k] * 0.12f * hw;
+    for (uint32_t b : {0x13u, 0x21u}) {   // only as far forward as it takes to leave the cut of the arms (radius rr) under or beside the view
+        uint32_t q = psp_l32(e + 0xDACu + 4 * b);
+        if (!bc_ok(q)) continue;
+        float J[3], v[3] = {0, 0, 0};
+        bc_v(q + 0x40, J);
+        for (int a = 0; a < 3; a++) for (int k = 0; k < 3; k++) v[a] += (J[k] - eye[k]) * ax[a][k];
+        float free = std::max((v[1] - 1.24f * rr) * FP_M5, (fabsf(v[0]) - 1.63f * rr) * FP_M5 * 9.0f / 16.0f);
+        fw = std::max(fw, std::min(v[2] - bc_cl(free, -rr, 0.15f * hw), 0.45f * hw));
+    }
+    S[slot].pa = S[slot].pb + (fw - S[slot].pb) * (fw > S[slot].pb ? wu : wd);
+    // combat: the camera further back, with the own arms and legs moved the same so that they stay in the view
+    S[slot].qa = S[slot].qb + ((spc ? 0.0f : 0.22f * hw) - S[slot].qb) * wq;
+    float off[3];
+    for (int k = 0; k < 3; k++) off[k] = -ax[2][k] * S[slot].qa;
+    psp_gpu_fig_off(off);
+    for (int k = 0; k < 3; k++) {
+        eye[k] += ax[2][k] * S[slot].pa + off[k];
+        if (!std::isfinite(eye[k]) || !std::isfinite(ax[2][k])) { S[slot].t = t - 100; return false; }
+    }
+    ent = e;
+    static int logs = 0; static int ls = -1;
+    if (ls != (int)spc && logs < 2) { ls = spc; logs++; printf("cam: primera persona, luchador %d, %s, accion 0x%X, altura %.1f, escala %.2f\n", slot, spc ? "camara especial" : "combate", psp_l32(cb + 0x984), h, ns[1]); }
+    return true;
+}
+static bool fp_view(Ctx& c, void (*orig)(Ctx&), int slot, uint32_t& ent) {
+    uint32_t cam = c.r[4];
+    float eye[3], ax[3][3], v[4];
+    if (!fp_pose(slot, cam, eye, ax, ent)) { fp_note(cam, false); return false; }
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) ef(cam + 0x40 + 16 * i + 4 * j, ax[j][i]);
+        ef(cam + 0x70 + 4 * j, -(eye[0] * ax[j][0] + eye[1] * ax[j][1] + eye[2] * ax[j][2]));
+    }
+    for (int i = 0; i < 4; i++) ef(cam + 0x4C + 16 * i, i == 3 ? 1.0f : 0.0f);
+    static const uint32_t OFF[4] = {0x80, 0x94, 0xC0, 0xD4};
+    for (int i = 0; i < 4; i++) v[i] = lf(cam + OFF[i]);
+    float k = v[1] > 1.0f ? FP_M5 * 136.0f / v[1] : 1.0f;
+    bool c0 = v[1] != 0.0f && v[3] != 0.0f && fabsf((v[2] / v[3]) / (v[0] / v[1]) - 1.0f) < 0.1f;
+    for (int i = 0; i < 4; i++) ef(cam + OFF[i], v[i] * (i < 2 || c0 ? k : 1.0f));
+    fp_note(cam, true);
+    orig(c);
+    for (int i = 0; i < 4; i++) ef(cam + OFF[i], v[i]);
+    for (int i = 0; i < 3; i++) ef(cam + 0x220 + 4 * i, eye[i]);
+    return true;
+}
+static int fp_busy = 0;   // 1: the replaced matrix goes to the game as it is, 2: the game's own camera again
+static bool fp_fcam(uint32_t cam) {
+    uint32_t o = cam - psp_l32(0x08A7E260u) - 0x720u;
+    return o < 4 * 0x290u && o % 0x290u == 0;
+}
+static bool fp_mats(Ctx& c, void (*orig)(Ctx&)) {
+    uint32_t cam = c.r[4];
+    if (fp_busy == 1) { orig(c); return true; }
+    if (!fp_on || fp_busy) return false;
+    if (!fp_gate() || (!fp_fcam(cam) && !cm_view(cam))) { fp_note(cam, false); return false; }
+    float o[20];
+    for (int i = 0; i < 16; i++) o[i] = lf(cam + 0x40 + 4 * i);
+    for (int i = 0; i < 4; i++) o[16 + i] = lf(c.r[5] + 4 * i);
+    uint32_t ent;
+    if (!fp_view(c, orig, (int)cl_call(c, 0x089ACA2Cu, 0, 0, 0, 0, 0, 0), ent)) return false;
+    int k = fp_idx(cam);
+    if (k >= 0) memcpy(fp_o[k], o, sizeof o);
+    return true;
+}
+static void fp_abe54(Ctx& c) { fp_busy = 1; cl_call(c, 0x089ABE54u, c.r[4], c.r[5], 0, 0, 0, 0); fp_busy = 0; }
+// before the battle draw: the camera again with the pose that is drawn
+static void fp_draw(const Ctx& c, uint32_t cam) {
+    fp_hide = 0;
+    if (!fp_gate() || (!fp_fcam(cam) && !cm_view(cam))) return;
+    int k = fp_is(cam) ? fp_idx(cam) : -1;
+    Ctx c2 = c;
+    c2.r[4] = cam; c2.r[5] = cam + 0x220u;
+    uint32_t ent;
+    if (fp_view(c2, fp_abe54, (int)cl_call(c, 0x089ACA2Cu, 0, 0, 0, 0, 0, 0), ent)) fp_hide = ent;
+    static bool own = false; static int lg = 0;
+    if (own != (fp_hide != 0)) { own = !own; if (lg++ < 24) printf("cam: %s\n", own ? "vista en primera persona" : "luchador oculto, camara del juego"); }
+    if (fp_hide) {
+    } else if (k >= 0) {
+        for (int i = 0; i < 16; i++) ef(cam + 0x40 + 4 * i, fp_o[k][i]);
+        for (int i = 0; i < 4; i++) ef(cam + 0x220 + 4 * i, fp_o[k][16 + i]);
+        fp_busy = 2; cl_call(c, 0x089ABE54u, cam, cam + 0x220u, 0, 0, 0, 0); fp_busy = 0;
+    } else return;
+    cl_call(c, 0x089AC060u, cam, 1, 0, 0, 0, 0); cl_call(c, 0x089AF33Cu, 0, 0, 0, 0, 0, 0); cl_call(c, 0x089AF48Cu, 0, 0, 0, 0, 0, 0);
+}
+static bool fp_aura(uint32_t owner) { return fp_hide && owner < 8 && psp_l32(0x08B61178u + 4 * owner) == fp_hide; }
+
+// TTT draws from 10.3 units (BT3's 0.3 plus the 10 its cameras are pulled back): what is closer loses its depth order and the camera
+// sees through the model. Near plane by the closest bone, down to BT3's 0.3; far shots keep TTT's
+static float bc_near(uint32_t cam, float n) {
+    static uint32_t kc = 0, kt = 0, km[4] = {0, 0, 0, 0};
+    static float kn = 0.0f;
+    uint32_t t = psp_l32(0x08A78E14u), m[4];
+    for (int i = 0; i < 4; i++) m[i] = psp_l32(cam + (i < 3 ? 0x70u + 4 * i : 0x60u));
+    if (cam == kc && t == kt && !memcmp(m, km, sizeof m)) return kn;
+    kc = cam; kt = t; memcpy(km, m, sizeof m); kn = n;
+    float v[12];
+    for (int r = 0; r < 4; r++) for (int k = 0; k < 3; k++) v[3 * r + k] = lf(cam + 0x40u + 16 * r + 4 * k);
+    uint32_t tb = psp_l32(0x08A7DBC8u);
+    int cnt = tb ? (int)psp_l32(tb) : 0;
+    if (cnt < 1 || cnt > 8) return kn;
+    for (int i = 0; i < cnt; i++) {
+        uint32_t cb = psp_l32(tb + 4) + 0x1A90u * i, e = psp_l32(cb + 0xC) ? entity_of(cb) : 0;
+        if (!bc_ok(e)) continue;
+        float mg = 0.35f * bc_h(cb), lim = 2.0f * n + mg, best = lim * lim;
+        for (uint32_t b = 0; b < 60; b++) {
+            uint32_t p = psp_l32(e + 0xDACu + 4 * b);
+            if (!bc_ok(p)) continue;
+            float x = lf(p + 0x40), y = lf(p + 0x44), z = lf(p + 0x48), d2 = 0.0f;
+            for (int k = 0; k < 3; k++) { float q = x * v[k] + y * v[3 + k] + z * v[6 + k] + v[9 + k]; d2 += q * q; }
+            if (d2 < best) best = d2;
+        }
+        kn = std::min(kn, std::max(0.3f, 0.5f * (sqrtf(best) - mg)));
+    }
+    return kn;
+}
+
 static void bc_proj(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t m = c.r[5];
     if (c.r[4] != 0 || !m) { orig(c); return; }
@@ -509,14 +753,23 @@ static void bc_proj(Ctx& c, void (*orig)(Ctx&)) {
     for (auto& s : bc_st) if (s.live && s.cam == cur) ours = true;
     if (fabsf(m5 - CM_M5) < 0.02f) { orig(c); return; }
     bc_m5 = m5;
-    float tgt = (ours && bc_on) || (patch_cman_bt3.val && cm_view(cur)) ? CM_M5 : 0.0f;
+    bool fp = fp_on && fp_is(cur);
+    float tgt = fp ? FP_M5 : (ours && bc_on) || (patch_cman_bt3.val && cm_view(cur)) ? CM_M5 : 0.0f;
     if (tgt == 0.0f) { orig(c); return; }
     float k = tgt / m5;
+    float m10 = lf(m + 40), m14 = lf(m + 56), n0 = lf(cur + 0x250), f0 = lf(cur + 0x254), n1 = n0;
+    if (fabsf(n0 - 10.3f) < 0.1f && f0 > 100.0f) n1 = fp ? FP_NEAR : bc_near(cur, n0);
     ef(m, m0 * k); ef(m + 20, m5 * k);
+    if (n1 < n0) {
+        float z = m14 * (1.0f / n0 - 1.0f / f0) / (1.0f / n1 - 1.0f / f0);
+        ef(m + 56, z); ef(m + 40, m10 + (z - m14) / f0);
+    }
     orig(c);
-    ef(m, m0); ef(m + 20, m5);
+    ef(m, m0); ef(m + 20, m5); ef(m + 40, m10); ef(m + 56, m14);
+    static float low = 1000.0f;
+    if (n1 < low - 1.0f || (n1 <= 0.3f && low > 0.3f)) { low = n1; printf("cam: plano cercano %.2f -> %.2f (lejano %.0f, m10 %.4f, m14 %.3f)\n", n0, n1, f0, m10, m14); }
     static int logs = 0;
-    if (logs < 4) { logs++; printf("cam: campo de vision BT3 %s(m5 %.3f -> %.3f)\n", ours ? "" : "en cman ", m5, m5 * k); }
+    if (logs < 4) { logs++; printf("cam: campo de vision BT3 %s(m5 %.3f -> %.3f)\n", fp ? "en primera persona " : ours ? "" : "en cman ", m5, m5 * k); }
 }
 
 static void bc_mats(ChrCamS& s, float f) {

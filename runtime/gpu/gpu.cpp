@@ -1128,6 +1128,8 @@ static uint8_t glow_now = 0;
 static float toon_lv[3] = {0, 0, 1};
 static uint32_t toon_tint = 0, toon_rg = 0, toon_epoch = 0, toon_grp = 0, toon_tp = 0, toon_kai = 0;   // toon_kai: Kaio-ken red of a fighter without cel (marker 0xFE), strength in the ext attribute's alpha
 static int toon_who = 0, toon_face = 0, toon_aura = 0;
+static uint32_t hd_ent = 0;   // first person: fighter drawn without head and torso (marker 0xFE bit 8)
+static bool hd_skip(uint32_t arg);
 static bool toon_eyes = false;   // eyes held closed (Character Reference viewer, marker 0xE3 bit 10)
 static bool toon_force = false;   // a generated render's capture: toon even with cel off (marker 0xE3 bit 12)
 static bool toon_none = false;   // Graphics Cel shading "Off": no cel even on BT3 models (marker 0xE3 bit 13)
@@ -7941,14 +7943,14 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             if (cap_map) { float sh = 480.0f * 152.0f / 300.0f; cap_sx0 = 0; cap_sx1 = 480; cap_sy0 = (272.0f - sh) * 0.5f; cap_sy1 = cap_sy0 + sh; }
         }
         else if (tag == 0xEC) { if (cap_dg) { printf("render: diag fin de la captura (%d primitivas registradas)\n", cap_dg_n); fflush(stdout); cap_dg_post = 0; } if (cap_on) { psp_gpu_flush_by(PC_VDEST, __LINE__); float ke = (float)scale_int(); bool fok = cap_face[2] - cap_face[0] >= 8.0f && cap_face[3] - cap_face[1] >= 8.0f; if (!fok && pnl_face_age <= 3 && pnl_face_last[2] - pnl_face_last[0] >= 8.0f) { memcpy(cap_face, pnl_face_last, sizeof cap_face); fok = true; } for (int k = 0; k < 4; k++) cap_out_face[k] = fok ? ((k & 1 ? cap_face[k] - cap_ry : cap_face[k] - cap_rx) * cap_kz * ke) : -1.0f; glr_cap_read(); cap_zoom = false; } else { std::lock_guard<std::mutex> g(cap_mx); cap_out.clear(); cap_done_tag = cap_tag; cap_ready = true; } cap_on = false; cap_map = false; }
-        else if (tag == 0xFE) toon_kai = (arg & 0xFF) << 24;
-        else if (tag == 0xE4) { toon_tint = 0; toon_kai = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; }
+        else if (tag == 0xFE) { toon_kai = (arg & 0xFF) << 24; hd_ent = (arg & 0x100) && toon_who > 0 && toon_who <= 8 ? psp_l32(0x08B61178u + 4 * (toon_who - 1)) : 0; }
+        else if (tag == 0xE4) { hd_ent = 0; toon_tint = 0; toon_kai = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; }
         else if (tag == 0xE5 || tag == 0xE6) { toon_aura = tag == 0xE5; static int al = 0; if (al < 2 && toon_aura) { al++; printf("cel: marca de aura en la lista\n"); } }   // a fighter's aura (wrapper on 0x088B5CD0): no effects light
         return;
     }
     case 0x01: v_addr = rel(arg); return;
     case 0x02: i_addr = rel(arg); return;
-    case 0x04: if (pnl_on && !pnl_hide) pnl_np++; if (mg_skip(arg)) return; primitive(arg); return;
+    case 0x04: if (pnl_on && !pnl_hide) pnl_np++; if (hd_ent && hd_skip(arg)) return; if (mg_skip(arg)) return; primitive(arg); return;
     case 0x13: offset_addr = arg << 8; return;
     case 0xFB: {
         int p = (int)(arg & 15), hv = p >= 5 && p <= 12 ? ((p - 5) & 3) + 1 : 0, v = hv ? hv : (p <= 4 ? p : 0);
@@ -8416,7 +8418,7 @@ std::string psp_gpu_bm_cpu(bool reset) {
 // native fighter bodies (EBOOT_TTT 161): the CALL into [ent + 0x16C0] is consumed here instead of by the list walker
 // fighter model read once (pMdl parts at +0x60, submesh blocks: count, then 16-byte entries: vertices, bones, 4 bone ids, VTYPE, vertex offset)
 struct NfSub { uint32_t va, vt; uint16_t n, nb, st; uint8_t bone[4]; int part, key; };
-struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0, maxid = -1; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; };
+struct NfMdl { uint32_t sig = 0; int parts = 0, faces = 0, maxb = 0, strip = 0, maxid = -1; uint32_t nv = 0; std::vector<NfSub> sub; std::unordered_map<uint32_t, int> by_va; int hok = 0; uint8_t hid[512]; std::vector<int8_t> hs; };   // hid, hs: first person, matrices and submeshes outside arms and legs
 static std::unordered_map<uint32_t, NfMdl> nf_mdls;
 static uint64_t nf_ck_n[8];
 // jaw turn of the lip sync (model space x' = x R + t): the bone table is already restored when the native body reads it
@@ -8490,6 +8492,70 @@ static NfMdl* nf_model(uint32_t ent) {
     if (logs++ < 40) printf("nativo: modelo 0x%08X: %d partes, %d bloques de caras, %zu submallas, %u vertices, hasta %d huesos por submalla, %s\n", hdr, r, M.faces, M.sub.size(), M.nv, M.maxb, M.strip ? "tiras" : "triangulos");
     return r > 0 ? &M : nullptr;
 }
+// first person (marker 0xFE bit 8): of the local fighter only the arms (from the shoulder) and the legs (from the thigh) are drawn
+static float hd_off[3] = {0, 0, 0};
+void psp_gpu_fig_off(const float* d) { memcpy(hd_off, d, sizeof hd_off); }   // its arms and legs move with the camera
+static bool hd_on() { return hd_ent && fb().width >= 480; }
+static void hd_bones(NfMdl& M, uint32_t ent) {
+    if (M.hok) return;
+    M.hok = 1;
+    memset(M.hid, 1, sizeof M.hid);
+    uint32_t hdr = psp_l32(ent + 0x14), bt = psp_l32(hdr + 0x50), nb = psp_l32(hdr + 8);
+    if (bt < 0x08000000u) bt += hdr;
+    if (!nf_gp(bt) || nb > 256) return;
+    bool in[256]; int st[64], sp = 0, n = 0;
+    for (uint32_t i = 0; i < nb; i++) {
+        uint32_t r = bt + 0xA0 * i, id = psp_l16(r + 0xA) & 0xFF;
+        int p = sp > 0 ? st[sp - 1] : -1;
+        in[i] = id == 0x13 || id == 0x21 || id == 0x09 || id == 0x0D || (p >= 0 && in[p]);
+        M.hid[2 * id] = !in[i]; M.hid[2 * id + 1] = !(p >= 0 && in[p]);   // second matrix of a bone: its parent's
+        n += in[i];
+        if (sp < 64) st[sp++] = (int)i;
+        sp -= std::min(sp, (int)(psp_l32(r + 4) & 0xFFFF));
+    }
+    static int lg = 0;
+    if (lg++ < 8) printf("primera persona: modelo 0x%08X, %d de %u huesos a la vista\n", hdr, n, nb);
+}
+static bool hd_vert(const NfMdl& M, const int16_t* sl, const Fmt& fm, uint32_t d) {
+    float h = 0.0f, t = 0.0f;
+    int tw = fm.wt == 3 ? 4 : fm.wt;
+    for (int s = 0; s < fm.nw && s < 8; s++) {
+        float w = read_weight(d + fm.o_wt + s * tw, fm.wt);
+        t += w;
+        if (sl[s] >= 0 && sl[s] < 512 && M.hid[sl[s]]) h += w;
+    }
+    return h > 0.5f * t;
+}
+static bool hd_sub(NfMdl& M, int k) {   // no triangle of the submesh stays
+    if (M.hs.size() != M.sub.size()) M.hs.assign(M.sub.size(), 0);
+    int8_t& v = M.hs[(size_t)k];
+    if (v) return v == 2;
+    const NfSub& b = M.sub[(size_t)k];
+    Fmt fm = format(b.vt & 0xFFFFFF);
+    v = 1;
+    if (!fm.wt) return false;
+    int16_t sl[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    for (int j = 0; j < b.nb && j < 4; j++) if (b.bone[j] != 0xFF) { sl[2 * j] = (int16_t)(b.bone[j] * 2); sl[2 * j + 1] = (int16_t)(b.bone[j] * 2 + 1); }
+    int run = 0; bool any = false;
+    for (uint32_t i = 0; i < b.n && !any; i++) {
+        if (!M.strip && i % 3 == 0) run = 0;
+        run = hd_vert(M, sl, fm, b.va + i * (uint32_t)fm.stride) ? 0 : run + 1;
+        any = run >= 3;
+    }
+    if (!any) v = 2;
+    return v == 2;
+}
+static bool hd_skip(uint32_t arg) {
+    if (!hd_on() || nf_grp || !(R[0x12] & 0x600)) return false;
+    NfMdl* M = nf_model(hd_ent);
+    if (!M) return false;
+    auto f = M->by_va.find(v_addr & 0x0FFFFFFFu);
+    if (f == M->by_va.end()) return false;
+    hd_bones(*M, hd_ent);
+    if (!hd_sub(*M, f->second)) return false;
+    v_addr += (arg & 0xFFFF) * (uint32_t)format(R[0x12] & 0xFFFFFF).stride;
+    return true;
+}
 static void nf_check(uint32_t ent, const NfMdl* M, uint32_t arg) {   // the prim the game sent against the model and the fighter's bone table
     nf_ck_n[0]++;
     if (!M) { nf_ck_n[1]++; return; }
@@ -8550,7 +8616,9 @@ static uint64_t nf_grp_sig(const NfMdl& M, const std::vector<int>& sub) {
 static bool gr_grp_build(GrGrp& g, const NfMdl& M, bool tt) {
     const std::vector<int>& sub = nf_run.sub;
     uint32_t nu = 0;
-    for (int k : sub) nu += M.sub[(size_t)k].n;
+    const bool hd = hd_on() && M.hok && M.hs.size() == M.sub.size();
+    std::vector<uint8_t> hv;
+    for (int k : sub) if (!hd || M.hs[(size_t)k] != 2) nu += M.sub[(size_t)k].n;
     int nm = 2 * (M.maxid + 1);
     if (!nu || nm <= 0 || nm > 1024) { nf_g[14]++; return false; }
     if (gr_mtop + nu > gr_mcap) { gr_reset = true; nf_g[13]++; return false; }
@@ -8561,6 +8629,7 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M, bool tt) {
     uint32_t j = 0;
     for (size_t r = 0; r < sub.size(); r++) {
         const NfSub& b = M.sub[(size_t)sub[r]];
+        if (hd && M.hs[(size_t)sub[r]] == 2) continue;
         Fmt fm = format(b.vt & 0xFFFFFF);
         if (!fm.wt || !fm.pos || fm.idx || fm.through) { nf_g[15]++; gr_mstage.resize(off); return false; }
         const GrDraw* cd = nullptr;
@@ -8573,6 +8642,7 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M, bool tt) {
         }
         int tp = fm.pos == 3 ? 4 : fm.pos, tn = fm.nrm == 3 ? 4 : fm.nrm, tw = fm.wt == 3 ? 4 : fm.wt;
         uint32_t j0 = j;
+        size_t i0 = g.idx.size();
         for (uint32_t i = 0; i < b.n; i++, j++) {
             uint32_t d = b.va + i * (uint32_t)fm.stride; float* o = gr_mstage.data() + off + (size_t)j * GR_MT * 4;
             if (cd) memcpy(o, cd->tx.data() + (size_t)i * GR_MT * 4, sizeof(float) * GR_MT * 4); else o[20] = o[21] = o[22] = o[23] = 0.0f;
@@ -8606,6 +8676,17 @@ static bool gr_grp_build(GrGrp& g, const NfMdl& M, bool tt) {
         if (nf_run.ty[r] == 3) for (int i = 0; i + 2 < n; i += 3) { g.idx.push_back(j0 + i); g.idx.push_back(j0 + i + 1); g.idx.push_back(j0 + i + 2); }
         else if (nf_run.ty[r] == 4) for (int i = 2; i < n; i++) { g.idx.push_back(j0 + i - 2); g.idx.push_back(j0 + i - 1); g.idx.push_back(j0 + i); }
         else for (int i = 2; i < n; i++) { g.idx.push_back(j0); g.idx.push_back(j0 + i - 1); g.idx.push_back(j0 + i); }
+        if (hd) {
+            hv.resize((size_t)n);
+            for (int i = 0; i < n; i++) hv[(size_t)i] = hd_vert(M, nf_run.sl.data() + 8 * r, fm, b.va + (uint32_t)i * (uint32_t)fm.stride);
+            size_t o = i0;
+            for (size_t i = i0; i + 2 < g.idx.size(); i += 3) {
+                if (hv[g.idx[i] - j0] || hv[g.idx[i + 1] - j0] || hv[g.idx[i + 2] - j0]) continue;
+                for (int k = 0; k < 3; k++) g.idx[o + k] = g.idx[i + k];
+                o += 3;
+            }
+            g.idx.resize(o);
+        }
     }
     g.slot = gr_mtop; gr_mtop += nu; g.nu = nu;
     gr_up.push_back({g.slot, nu, (uint32_t)off});
@@ -8627,6 +8708,7 @@ static bool nf_bones() {   // the fighter's bone table as the body sends it: two
             for (int r = 0; r < 4; r++)
                 for (int c = 0; c < 3; c++) { uint32_t u = psp_l32(tb + (uint32_t)id * 0x80u + h * 0x40u + r * 0x10u + c * 4u) & 0xFFFFFF00u; memcpy(o++, &u, 4); }
     if (nb > 0x31) nf_jaw_turn(ent, nf_bt.data() + 0x31 * 24);
+    if (hd_on() && hd_ent == ent) for (int m = 0; m < 2 * nb; m++) for (int k = 0; k < 3; k++) nf_bt[(size_t)m * 12 + 9 + k] += hd_off[k];
     nf_bt_ent = ent; nf_bt_gen = 0;
     return true;
 }
@@ -8650,6 +8732,7 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     for (uint8_t t : nf_run.ty) key = (key ^ t) * 0x100000001B3ull;
     for (int16_t t : nf_run.sl) key = (key ^ (uint16_t)t) * 0x100000001B3ull;
     if (tt) key = (key ^ 0x7007u) * 0x100000001B3ull;
+    if (hd_on()) key = (key ^ 0x1F1Fu) * 0x100000001B3ull;
     uint32_t fr = (uint32_t)sc_frame;
     auto it = gr_grps.find(key);
     GrGrp* g = it != gr_grps.end() ? &it->second : nullptr;
@@ -8867,8 +8950,10 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
     if (pnl_on) pn_c[0]++;
     nf_in = true; nf_dirty = true; nf_ev = false; nf_sun = 0; nf_atm = 0;
     bool ck = nf_mode() >= 2 && nf_gp(ent), gp = !ck && nf_gp(ent) && nf_grp_on();
-    const NfMdl* md = ck || gp ? nf_model(ent) : nullptr;
+    NfMdl* md = ck || gp ? nf_model(ent) : nullptr;
     if (!md) gp = false;
+    const bool hd = gp && hd_on() && hd_ent == ent;
+    if (hd) hd_bones(*md, ent);
     nf_bt_ent = 0;
     uint32_t nw = 0, g_end = 0, g_no = 0;
     int16_t sl[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // which global matrix each GE bone slot holds in this body
@@ -8908,7 +8993,12 @@ int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* wor
                 va += (qa & 0xFFFF) * b.st;
             }
             g_no = last + 4;
-            if (nf_run.sub.size() >= 2) {
+            if (hd && !nf_run.sub.empty()) {
+                bool all = true;
+                for (int k : nf_run.sub) all = hd_sub(*md, k) && all;
+                if (all) { g_end = last + 4; memcpy(sl, ts, sizeof sl); v_addr += (arg & 0xFFFF) * (uint32_t)format(R[0x12] & 0xFFFFFF).stride; continue; }
+            }
+            if (nf_run.sub.size() >= (hd ? 1u : 2u)) {
                 nf_grp = true; nf_grp_ok = false; nf_grp_hit = false;
                 nf_n[1]++; psp_gpu_prim_addr(pc); psp_gpu_cmd(c, arg);
                 nf_grp = false;

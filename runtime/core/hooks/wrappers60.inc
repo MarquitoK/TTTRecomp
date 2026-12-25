@@ -943,7 +943,7 @@ static bool cel_wrap(Ctx& c, void (*orig)(Ctx&)) {
     psp_s32(p, 0x00E10000u | (uint32_t)(r << 8 | g));
     psp_s32(p + 4, 0x00E20000u | (uint32_t)(b << 8 | in));
     psp_s32(p + 8, 0x00E30000u | (uint32_t)(phs << 8) | (uint32_t)((costume_lv1(k) || vlv1) << 9) | (uint32_t)(veyes << 10) | (uint32_t)(nrm_only << 11) | (uint32_t)(cel_force_now << 12) | (uint32_t)(none << 13) | (uint32_t)(k + 1));
-    psp_s32(p + 12, 0x00FE0000u | (uint32_t)kbd);   // Kaio-ken red without cel
+    psp_s32(p + 12, 0x00FE0000u | (fp_hide && fp_hide == ent ? 0x100u : 0u) | (uint32_t)kbd);   // Kaio-ken red without cel
     c.r[5] = p + 16;
     orig(c);
     uint32_t e = c.r[2], bd = psp_l32(ent + 0x16C0);
@@ -2271,9 +2271,10 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x0898F130u) { bc_wrap(c, orig); return; }
     if (dir == 0x08A642A8u) { bc_proj(c, orig); return; }
-    if (dir == 0x089ABE54u) { cm_mats(c, orig); return; }
+    if (dir == 0x089ABE54u) { if (!fp_mats(c, orig)) cm_mats(c, orig); return; }
     if (dir == 0x08919674u) { bc_update(c, orig); return; }
     if (dir == 0x08931BE4u) dbg_freeze(c.r[4]);
+    if (dir == 0x0885AD48u) fp_draw(c, psp_l32(0x08A7E25Cu));
     if (lmp_wrap(dir, c, orig)) return;
     if ((dir == 0x089C34ACu || dir == 0x089C4214u) && mpm_wrap(dir, c, orig)) return;
     if ((dir == 0x08A0758Cu || dir == 0x08A07AE0u || dir == 0x08A07D18u || dir == 0x08A07284u) && mo_opt_wrap(dir, c, orig)) return;
@@ -2300,7 +2301,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088C95BCu) { ch_a_create(c, orig); return; }
     if (dir == 0x088C958Cu || dir == 0x088C9534u) { ch_a_loader(dir, c, orig); return; }
     if (dir == 0x0880CAF4u) { s3d_body(c.r[4]); sc_body(c.r[4]); LipSave ls; lip_begin(c, ls); if (!cel_wrap(c, orig)) orig(c); lip_end(ls); return; }
-    if (dir == 0x088B5CD0u) { cel_aura_draw(c, orig); return; }
+    if (dir == 0x088B5CD0u) { if (!fp_aura(c.r[5])) cel_aura_draw(c, orig); return; }   // first person: no resident aura of the own fighter
     if (dir == 0x0880BB28u) { wat_wrap(c, orig); return; }
     if (dir == 0x08817100u || dir == 0x08817390u || dir == 0x088134ECu) {   // network: phases, errors and stopwatch of the WLAN session
         uint32_t a0 = c.r[4], a1 = c.r[5], ra = c.r[31] - 8;

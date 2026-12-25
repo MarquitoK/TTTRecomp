@@ -10,7 +10,7 @@ static const int GW_MSAA[] = {0, 0, 2, 4, 8, 4}, GW_FXAA[] = {0, 1, 0, 0, 0, 1};
 static const int GW_CURSOR_S[] = {0, 1, 3, 5, 10};
 static const int GW_WATER_V[] = {0, 2, 1, 3};   // TTT_WATER: 0 off, 1 full (the old on), 2 BT3, 3 enhanced (BT3 + water shader)
 
-struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, bt3cam, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, szper, szsmash, szpow, afximp, afxol, afxtr, afxmt, bodych; };
+struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, bt3cam, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, szper, szsmash, szpow, afximp, afxol, afxtr, afxmt, bodych, fpv; };
 static GwValues gw_v, gw_start, gw_prev;
 static bool gw_loaded = false;   // gw_start read once (this window or the settings menu)
 static int gw_prev_fit = 2; static bool gw_prev_fullscreen = false;
@@ -85,6 +85,7 @@ static void gw_read() {
     gw_v.hud = gw_env("TTT_BATTLE_HUD", 1) != 0;
     gw_v.barsback = gw_env("TTT_BARS_BEHIND", 0) != 0;
     gw_v.bt3cam = gw_env("TTT_BT3_CAM", 0) != 0;
+    gw_v.fpv = gw_env("TTT_FIRST_PERSON", 0) != 0;
     gw_v.trwheel = gw_env("TTT_TR_WHEEL", 1) != 0;
     gw_v.map3d = gw_env("TTT_MAP_3D", 0) != 0;
     gw_v.genm = gw_env("TTT_GEN_MAP_RENDERS", 0) != 0;
@@ -173,6 +174,8 @@ static void gw_save() {
     _putenv_s("TTT_BARS_BEHIND", gw_v.barsback ? "1" : "0");
     fprintf(f, "TTT_BT3_CAM=%d\n", gw_v.bt3cam);
     _putenv_s("TTT_BT3_CAM", gw_v.bt3cam ? "1" : "0");
+    fprintf(f, "TTT_FIRST_PERSON=%d\n", gw_v.fpv);
+    _putenv_s("TTT_FIRST_PERSON", gw_v.fpv ? "1" : "0");
     fprintf(f, "TTT_TR_WHEEL=%d\n", gw_v.trwheel);
     _putenv_s("TTT_TR_WHEEL", gw_v.trwheel ? "1" : "0");
     fprintf(f, "TTT_MAP_3D=%d\n", gw_v.map3d);
