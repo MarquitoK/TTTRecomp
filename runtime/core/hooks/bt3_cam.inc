@@ -711,6 +711,20 @@ static void fp_draw(const Ctx& c, uint32_t cam) {
     } else return;
     cl_call(c, 0x089AC060u, cam, 1, 0, 0, 0, 0); cl_call(c, 0x089AF33Cu, 0, 0, 0, 0, 0, 0); cl_call(c, 0x089AF48Cu, 0, 0, 0, 0, 0, 0);
 }
+// 0x0887FCAC: the 5 planes every effect quad is clipped against on the CPU (0x08B407E0), fixed at 30 degrees up and down whatever the
+// camera's projection: 40 in first person
+static void fp_planes(Ctx& c, void (*orig)(Ctx&)) {
+    orig(c);
+    if (!fp_on || !fp_is(psp_l32(0x08A7E25Cu))) return;
+    const uint32_t P = 0x08B407E0u;
+    const float cs = 0.76604f, sn = 0.64279f;
+    for (int k = 0; k < 4; k++) {
+        float a = lf(P + 4 * k), b = lf(P + 16 + 4 * k);
+        float y = (a - b) / 1.7320508f, z = a + b;
+        ef(P + 4 * k, cs * y + sn * z);
+        ef(P + 16 + 4 * k, sn * z - cs * y);
+    }
+}
 static bool fp_aura(uint32_t owner) { return fp_hide && owner < 8 && psp_l32(0x08B61178u + 4 * owner) == fp_hide; }
 
 // TTT draws from 10.3 units (BT3's 0.3 plus the 10 its cameras are pulled back): what is closer loses its depth order and the camera

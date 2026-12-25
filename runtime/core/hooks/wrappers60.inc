@@ -2271,6 +2271,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x0898F130u) { bc_wrap(c, orig); return; }
     if (dir == 0x08A642A8u) { bc_proj(c, orig); return; }
+    if (dir == 0x0887FCACu) { fp_planes(c, orig); return; }
     if (dir == 0x089ABE54u) { if (!fp_mats(c, orig)) cm_mats(c, orig); return; }
     if (dir == 0x08919674u) { bc_update(c, orig); return; }
     if (dir == 0x08931BE4u) dbg_freeze(c.r[4]);

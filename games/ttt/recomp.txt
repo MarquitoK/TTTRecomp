@@ -110,6 +110,7 @@
 0x0898F130                        # fighter camera copy: BT3 camera (item 62)
 0x08A642A8                        # sceGuSetMatrix: BT3 field of view with the BT3 camera
 0x089ABE54                        # camera CPU projections: BT3 field of view in CMAN cameras (bt3_cam.inc cm_mats)
+0x0887FCAC                        # clip planes of the effects: first person field of view (bt3_cam.inc fp_planes)
 0x08919674                        # fighter camera update: BT3 shadow camera (bt3_cam.inc bc_update)
 0x08A06BB8 0x089FC394 0x089FCC08  # character select colours: input, rows by colour, selector draw
 0x08A0A0A0                        # free battle select cursor dispatcher: item 81 select menus
