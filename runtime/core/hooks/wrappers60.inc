@@ -1548,6 +1548,7 @@ static void ch_tick(Ctx& c) {
         }
     }
     memcpy(ch_ph, now, 8);
+    memcpy(cz_ph, now, 8);
     psp_charge_dark = dark;
     if (cnt > 0 && cnt <= 8) for (int k = 0; k < 8; k++) {
         uint32_t S2 = now[k] >= 2 ? ch_a_get(c, k) : 0;

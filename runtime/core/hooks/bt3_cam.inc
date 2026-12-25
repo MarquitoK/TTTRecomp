@@ -1,4 +1,4 @@
-// BT3 fighter camera (decomp ChrCam, btl_char_cam*.c) for Graphics > BT3 camera (TTT_BT3_CAM): one shadow camera per fighter, updated
+// BT3 fighter camera (decomp ChrCam, btl_char_cam*.c) for Camera type (TTT_CAMERA: 0 original, 1 BT3, 2 SZ, 3 first person): one shadow camera per fighter, updated
 // before TTT's own update 0x08919674 from TTT's state (TTT keeps BT3's flags shifted, the cut block +0x4F0, StartCut/EndCut). Output only
 // to the view copy 0x0898F130, never to the combatant (movement reads +0x474): local, lockstep safe. TTT mode untouched
 #include <cmath>
@@ -17,11 +17,12 @@ static const float BC_PI = 3.14159265f, BC_HPI = 1.5707963f;
 static void bc_read() {
     static int n = 0;
     if (n++ % 30) return;
-    const char* e = getenv("TTT_BT3_CAM");
-    int on = e && *e ? atoi(e) : 0;
+    auto ev = [](const char* k) { const char* e = getenv(k); return e && *e ? atoi(e) : -1; };
+    int ty = ev("TTT_CAMERA");
+    if (ty < 0) ty = ev("TTT_FIRST_PERSON") > 0 ? 3 : ev("TTT_BT3_CAM") > 0 ? 1 : 0;
+    int on = ty == 1 || ty == 2;   // SZ runs on the BT3 camera until its own is in
     if (on != bc_on) { bc_on = on; printf("cam: camara BT3 %s\n", on ? "activa" : "apagada"); }
-    e = getenv("TTT_FIRST_PERSON");
-    on = e && *e ? atoi(e) != 0 : 0;
+    on = ty == 3;
     if (on != fp_on) { fp_on = on; printf("cam: primera persona %s\n", on ? "activa" : "apagada"); }
 }
 
@@ -503,7 +504,7 @@ static void bc_update(Ctx& c, void (*orig)(Ctx&)) {
     orig(c);
 }
 
-// First person (TTT_FIRST_PERSON, not in LAN / online / local): every battle camera (follow, special, CMAN) ends in 0x089ABE54(cam, eye) with its
+// First person (TTT_CAMERA 3, not in LAN / online / local): every battle camera (follow, special, CMAN) ends in 0x089ABE54(cam, eye) with its
 // view matrix at +0x40; phases 3 and 4 replace it by the eyes of the local fighter. The skeleton is posed after the cameras, so the
 // battle draw 0x0885AD48 builds it again. Models face -Z with -Y up
 static const float FP_M5 = 1.376f, FP_NEAR = 0.6f;   // 72 degrees vertical
@@ -757,6 +758,48 @@ static float bc_near(uint32_t cam, float n) {
     return kn;
 }
 
+// Second charge phase, measured on SZ: field of view x1.3 and the camera 1.35 times as far, a little higher and tilted down; in 0.3 s,
+// back 0.75 s after the charge ends (sparking does not end it). View only, on top of TTT's or BT3's follow camera
+static const float CZ_FOV = 1.3f, CZ_DIST = 0.35f, CZ_UP = 0.3f, CZ_TILT = 0.05f, CZ_IN = 0.3f, CZ_OUT = 0.75f;
+static uint8_t cz_ph[8];
+static bool cz_far[8];
+static float cz_u[8], cz_z[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+static float cz_fov(uint32_t cam) {
+    for (int i = 0; i < 8; i++) if (cam && bc_st[i].cam == cam) return cz_z[i];
+    return 1.0f;
+}
+static float cz_apply(const Ctx& c, uint32_t slot, uint32_t pe, uint32_t pa) {
+    static uint32_t vb[8];
+    static std::chrono::steady_clock::time_point tm[8];
+    uint32_t now = psp_l32(0x08A78E14u), cb = bc_entry(slot);
+    if (now != vb[slot]) {
+        auto t = std::chrono::steady_clock::now();
+        float dt = std::chrono::duration<float>(t - tm[slot]).count();
+        tm[slot] = t; vb[slot] = now;
+        if (dt > 1.0f) { cz_u[slot] = 0.0f; cz_far[slot] = false; }
+        dt = std::min(dt, 0.05f);
+        bool far = cb && (cz_ph[slot] == 2 || (cz_far[slot] && cz_ph[slot] == 3 && psp_l32(cb + 0x984) == 60));
+        static int lg = 0;
+        if (far != cz_far[slot] && lg < 24) { lg++; printf("cam: carga fase 2, casilla %u %s\n", slot, far ? "se aleja" : "vuelve"); }
+        cz_far[slot] = far;
+        cz_u[slot] = bc_appr(cz_u[slot], far ? 1.0f : 0.0f, dt / (far ? CZ_IN : CZ_OUT));
+    }
+    float u = cz_u[slot];
+    if (u <= 0.0f || !cb) return cz_z[slot] = 1.0f;
+    float k = u * u * (3.0f - 2.0f * u), h = bc_h(cb), eye[3], p[3], a[2] = {lf(pa), lf(pa + 4)}, to[3], pos[3], fr;
+    bc_v(pe, eye); bc_v(cb + 0x40, p);
+    float d[3] = {eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]}, b = k * bc_cl(bc_len(d) * CZ_DIST, 0.5f * h, 1.5f * h);
+    to[0] = eye[0] - b * cosf(a[0]) * sinf(a[1]);
+    to[1] = eye[1] + b * sinf(a[0]) - k * CZ_UP * h;
+    to[2] = eye[2] - b * cosf(a[0]) * cosf(a[1]);
+    float lim = bc_gf(c, 0x089B7440u), l = bc_lxz(to);
+    if (lim > 1.0f && lim < l) { to[0] *= lim / l; to[2] *= lim / l; }
+    bc_trace(c, to, eye, pos, fr);
+    for (int i = 0; i < 3; i++) ef(pe + 4 * i, pos[i]);
+    ef(pa, a[0] - k * CZ_TILT);
+    return cz_z[slot] = 1.0f + (CZ_FOV - 1.0f) * k;
+}
+
 static void bc_proj(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t m = c.r[5];
     if (c.r[4] != 0 || !m) { orig(c); return; }
@@ -769,10 +812,11 @@ static void bc_proj(Ctx& c, void (*orig)(Ctx&)) {
     bc_m5 = m5;
     bool fp = fp_on && fp_is(cur);
     float tgt = fp ? FP_M5 : (ours && bc_on) || (patch_cman_bt3.val && cm_view(cur)) ? CM_M5 : 0.0f;
-    if (tgt == 0.0f) { orig(c); return; }
-    float k = tgt / m5;
+    float z2 = fp ? 1.0f : cz_fov(cur);
+    if (tgt == 0.0f && z2 <= 1.0f) { orig(c); return; }
+    float k = (tgt > 0.0f ? tgt / m5 : 1.0f) / z2;
     float m10 = lf(m + 40), m14 = lf(m + 56), n0 = lf(cur + 0x250), f0 = lf(cur + 0x254), n1 = n0;
-    if (fabsf(n0 - 10.3f) < 0.1f && f0 > 100.0f) n1 = fp ? FP_NEAR : bc_near(cur, n0);
+    if (tgt > 0.0f && fabsf(n0 - 10.3f) < 0.1f && f0 > 100.0f) n1 = fp ? FP_NEAR : bc_near(cur, n0);
     ef(m, m0 * k); ef(m + 20, m5 * k);
     if (n1 < n0) {
         float z = m14 * (1.0f / n0 - 1.0f / f0) / (1.0f / n1 - 1.0f / f0);
@@ -783,7 +827,7 @@ static void bc_proj(Ctx& c, void (*orig)(Ctx&)) {
     static float low = 1000.0f;
     if (n1 < low - 1.0f || (n1 <= 0.3f && low > 0.3f)) { low = n1; printf("cam: plano cercano %.2f -> %.2f (lejano %.0f, m10 %.4f, m14 %.3f)\n", n0, n1, f0, m10, m14); }
     static int logs = 0;
-    if (logs < 4) { logs++; printf("cam: campo de vision BT3 %s(m5 %.3f -> %.3f)\n", fp ? "en primera persona " : ours ? "" : "en cman ", m5, m5 * k); }
+    if (tgt > 0.0f && logs < 4) { logs++; printf("cam: campo de vision BT3 %s(m5 %.3f -> %.3f)\n", fp ? "en primera persona " : ours ? "" : "en cman ", m5, m5 * k); }
 }
 
 static void bc_mats(ChrCamS& s, float f) {
@@ -843,15 +887,16 @@ static void bc_wrap(Ctx& c, void (*orig)(Ctx&)) {
     ChrCamS& s = bc_st[slot];
     uint32_t cam = pe - 0x260u;
     bool use = bc_on && s.live && psp_l32(0x08A78E14u) - s.at <= 3u;
-    if (!use) {
+    if (!use && !bc_on) s.live = false;
+    if (use) for (int i = 0; i < 3; i++) { ef(pe + 4 * i, s.pos[i]); ef(pa + 4 * i, s.rot[i]); }
+    float z = cz_apply(c, slot, pe, pa);
+    if (!use && z <= 1.0f) {
         if (s.cam) bc_mats(s, 1.0f);
-        if (!bc_on) s.live = false;
         s.cam = 0;
         pw_cam(c, pe, pa);
         return;
     }
     if (s.cam != cam) { s.cam = cam; for (int i = 0; i < 4; i++) s.pw[i] = ~psp_l32(cam + (i < 2 ? 0x80 + 0x14 * i : 0xC0 + 0x14 * (i - 2))); }
-    for (int i = 0; i < 3; i++) { ef(pe + 4 * i, s.pos[i]); ef(pa + 4 * i, s.rot[i]); }
-    bc_mats(s, bc_m5 > 0.5f ? CM_M5 / bc_m5 : 1.0f);
+    bc_mats(s, (use && bc_m5 > 0.5f ? CM_M5 / bc_m5 : 1.0f) / z);
     pw_cam(c, pe, pa);
 }

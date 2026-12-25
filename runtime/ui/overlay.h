@@ -622,8 +622,7 @@ static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
         r.push_back(ov_gw("Smash reflect", "Devolver con golpetazo", &g.szsmash, OFF()));
         r.push_back(ov_gw("Power Impact", "Power Impact", &g.szpow, OFF()));
         r.push_back(ov_head("Camera", "Cámara"));
-        r.push_back(ov_gw("BT3 camera", "Cámara BT3", &g.bt3cam, OFF()));
-        r.push_back(ov_exp(ov_gw("First person", "Primera persona", &g.fpv, OFF())));
+        r.push_back(ov_gw("Camera type", "Tipo de cámara", &g.camtype, lv({{"Original", "Original"}, {"BT3", "BT3"}, {"SZ", "SZ"}, {"First person (experimental)", "Primera persona (experimental)"}})));
         r.push_back(ov_gw("Original close-cam silhouette", "Silueta original en cámara cercana", &g.camsil, OFF()));
     } else if (ov_sub == 1) {
         std::vector<std::string> bars;
@@ -827,7 +826,7 @@ static const OvDesc OV_DESC[] = {
     {"Bars behind fighters", "Draws the life bars behind the fighters.", "Dibuja las barras de vida detrás de los luchadores."},
     {"Technique list (SZ)", "List of the techniques, based on Sparking Zero.", "Lista de técnicas, basada en Sparking Zero."},
     {"Transformation wheel (SZ)", "Wheel to choose transformations and fusions, based on Sparking Zero.", "Rueda para elegir transformaciones y fusiones, basada en Sparking Zero."},
-    {"BT3 camera", "Battle camera that behaves like the one of BT3.", "Cámara de combate que se comporta como la de BT3."},
+    {"Camera type", "Camera used in battle.", "Cámara que se usa en combate."},
     {"Original close-cam silhouette", "Original flat silhouette when the camera gets inside a fighter.", "Silueta plana original cuando la cámara entra en un luchador."},
     {"Mid-air floating", "The fighters float softly while they stay still in the air.", "Los luchadores flotan suavemente mientras están quietos en el aire."},
     {"Transform wait", "Wait time of the transformation loop.", "Tiempo de espera del loop de transformación."},
