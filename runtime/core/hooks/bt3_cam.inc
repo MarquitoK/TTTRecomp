@@ -6,7 +6,7 @@
 int psp_input_cam(int k);
 uint32_t psp_reserve(uint32_t n);
 
-struct ChrCamS { bool live; uint32_t at; float eye[3], pos[3], rot[3], tgt[3], yaw, ystep, side, yofs, bob, rate, frac; int hit, keys, mode, why; uint32_t cam, pw[4]; float po[4]; };
+struct ChrCamS { bool live; uint32_t at; float eye[3], pos[3], rot[3], tgt[3], yaw, ystep, side, yofs, bob, rate, frac; int hit, keys, mode, why; uint32_t cam, pw[4]; float po[4]; bool sz; float sa[3], sp[3], ss, sc, m5; };
 static ChrCamS bc_st[8];
 static int fp_on = 0;
 static int bc_on = 0, bc_preset[4] = {0, 0, 0, 0};
@@ -20,8 +20,8 @@ static void bc_read() {
     auto ev = [](const char* k) { const char* e = getenv(k); return e && *e ? atoi(e) : -1; };
     int ty = ev("TTT_CAMERA");
     if (ty < 0) ty = ev("TTT_FIRST_PERSON") > 0 ? 3 : ev("TTT_BT3_CAM") > 0 ? 1 : 0;
-    int on = ty == 1 || ty == 2;   // SZ runs on the BT3 camera until its own is in
-    if (on != bc_on) { bc_on = on; printf("cam: camara BT3 %s\n", on ? "activa" : "apagada"); }
+    int on = ty == 1 || ty == 2 ? ty : 0;
+    if (on != bc_on) { bc_on = on; printf("cam: camara %s\n", on == 2 ? "SZ activa" : on ? "BT3 activa" : "BT3 apagada"); }
     on = ty == 3;
     if (on != fp_on) { fp_on = on; printf("cam: primera persona %s\n", on ? "activa" : "apagada"); }
 }
@@ -230,6 +230,68 @@ static void bc_free(ChrCamS& s, uint32_t cb, float* eye, float* rot, float* tgt)
     eye[1] += bc_bob(s, cb);
 }
 
+// SZ follow camera, measured on SZ: 54.4 degrees across at 16:9, 2.83 heights from the fighter and up to 35 degrees off the line to the
+// opponent, on the side the fighter moves to; it looks halfway between both. The body leads the camera (lag up to the caps, in heights)
+static const float SZ_M5 = 3.457f, SZ_DIST = 2.83f, SZ_SIDE = 0.61f, SZ_LAG = 0.13f;
+static void bc_sz(ChrCamS& s, uint32_t cb, uint32_t op, bool lock, float bottom, float* eye, float* rot, float* tgt) {
+    float h = bc_h(cb), p[3], q[3], T = bc_k() / 30.0f;
+    bc_v(cb + 0x40, p); bc_tpos(op, q);
+    p[1] = std::min(p[1], bottom) - 0.4f * h;
+    q[1] -= 0.4f * bc_h(op);
+    float dh = q[1] - p[1];
+    q[1] = p[1] + (dh > 0.0f ? std::max(dh - 0.5f * h, 0.0f) : std::min(dh + 0.5f * h, 0.0f));   // small height differences do not move it
+    if (!s.sz) {
+        s.sz = true;
+        for (int i = 0; i < 3; i++) s.sa[i] = s.sp[i] = p[i];
+        s.ss = s.sc = s.side < 0.0f ? -1.0f : 1.0f;
+    }
+    float rx = cosf(s.yaw), rz = -sinf(s.yaw), mv = ((p[0] - s.sp[0]) * rx + (p[2] - s.sp[2]) * rz) / h;
+    if (fabsf(mv) < 4.0f) s.ss -= 0.8f * mv;
+    if (s.keys & 3) s.ss = s.keys & 1 ? -1.0f : 1.0f;
+    float g = s.ss < 0.0f ? -1.0f : 1.0f;
+    if (fabsf(s.ss) < 0.6f) s.ss += g * T;
+    s.ss = bc_cl(s.ss, -1.0f, 1.0f);
+    s.sc += (s.ss - s.sc) * (1.0f - expf(-T / 0.12f));
+    for (int i = 0; i < 3; i++) s.sp[i] = p[i];
+    float dx = q[0] - p[0], dz = q[2] - p[2], hz = sqrtf(dx * dx + dz * dz);
+    float w = bc_split() ? 0.5f : 1.0f, ph = -s.sc * w * (lock ? SZ_SIDE * (0.5f + 0.25f * bc_cl(hz / h - 1.0f, 0.0f, 2.0f)) : 0.22f);
+    float yw = s.yaw + ph, sn = sinf(yw), cs = cosf(yw), a = 1.0f - expf(-T / SZ_LAG), d[3];
+    for (int i = 0; i < 3; i++) d[i] = (p[i] - s.sa[i]) * (1.0f - a) / h;
+    float fw = bc_cl(d[0] * sn + d[2] * cs, -0.5f, 2.0f), lt = bc_cl(d[0] * cs - d[2] * sn, -0.45f * w, 0.45f * w), vt = bc_cl(d[1], -0.6f, 0.6f);
+    s.sa[0] = p[0] - (fw * sn + lt * cs) * h; s.sa[1] = p[1] - vt * h; s.sa[2] = p[2] - (fw * cs - lt * sn) * h;
+    static const float P[3] = {1.0f, 1.15f, 1.35f};
+    float ds = SZ_DIST * P[s.mode] * std::max(h, 14.0f), el = 0.12f, th = 0.0f;
+    if (lock) {   // higher up close; follows an opponent below, stays by the shoulders under one above
+        th = atan2f(q[1] - p[1], std::max(hz, 2.0f * h));
+        el = bc_cl(0.17f - 0.05f * bc_cl((hz / h - 6.0f) / 7.0f, 0.0f, 1.0f) + (th > 0.0f ? 0.8f : 0.45f) * th, -0.08f, 1.1f);
+    }
+    float dn = 0.0f, dq = 0.0f, up = 0.0f, ex = 0.0f, ez = 0.0f;
+    auto place = [&](float m) {
+        float x = ds * m;
+        eye[0] = s.sa[0] - x * cosf(el) * sn; eye[1] = std::min(s.sa[1] - x * sinf(el), bottom - 0.1f * h); eye[2] = s.sa[2] - x * cosf(el) * cs;
+        dn = atan2f(s.sa[1] - eye[1], x * cosf(el));
+        ex = q[0] - eye[0]; ez = q[2] - eye[2];
+        float l = sqrtf(ex * ex + ez * ez);
+        dq = atan2f(q[1] - eye[1], l);
+        up = std::max(0.25f - 0.5f * bc_h(op) / std::max(sqrtf(l * l + (q[1] - eye[1]) * (q[1] - eye[1])), h), 0.12f);
+        return dn - dq <= 0.23f + up;
+    };
+    if (!place(1.0f) && lock) {   // an opponent high up: as far back as it takes to hold both
+        float lo = 1.0f, hi = 3.2f;
+        for (int i = 0; i < 9; i++) { float m = 0.5f * (lo + hi); if (place(m)) hi = m; else lo = m; }
+        place(hi);
+    }
+    float ry = s.yaw, rp = dn - 0.08f;
+    if (lock) {
+        float dv = bc_cl(th / 0.4f, 0.0f, 1.0f);
+        ry = yw + bc_cl(0.5f * wrap_angle(atan2f(ex, ez) - yw), -0.27f * w, 0.27f * w);
+        rp = bc_cl(dq + 0.015f - 0.065f * dv, dn - 0.23f, dn - 0.075f + 0.035f * dv);   // the opponent at mid height while the fighter stays in the picture
+        rp = std::max(std::min(rp, dq + up), dn - 0.34f);
+    }
+    rot[0] = -rp; rot[1] = wrap_angle(ry); rot[2] = 0.0f;
+    for (int i = 0; i < 3; i++) tgt[i] = s.sa[i];
+}
+
 // node id of the cut block: own node, CHRCUT_NODE_OPP 0x40000000 the opponent's, CHRCUT_NODE_MID 0x20000000 the midpoint of both
 static void bc_cnode(uint32_t cb, uint32_t op, int32_t n, float* o) {
     uint32_t k = (uint32_t)n & 0x9FFFFFFFu;
@@ -367,6 +429,7 @@ static void bc_init(ChrCamS& s, uint32_t cb) {
     s.yaw = lf(m + 0x80); s.ystep = 0.0f; s.side = lf(m + 0x88); s.yofs = 0.0f; s.bob = 0.0f; s.frac = 1.0f; s.hit = 0;
     s.rate = bc_crate(bc_h(cb), s.eye, s.tgt);
     s.why = -1;
+    s.sz = false; s.m5 = CM_M5;
     s.live = true;
 }
 
@@ -388,6 +451,11 @@ static void bc_frame(const Ctx& c, uint32_t cb) {
     const uint32_t k = cb + 0x4F0;
     if (bc_f(cb, 0xCC)) { for (int i = 0; i < 3; i++) { eye[i] = s.pos[i]; rot[i] = s.rot[i]; tgt[i] = s.tgt[i]; } why = 0; }
     else if ((int32_t)psp_l32(k + 0x98) > 0 || (psp_l32(k + 0xA0) & 0x80) || bc_f(cb, 0xDB)) { bc_cut(s, cb, op, eye, rot, tgt, snapc, r02); why = 1; }
+    else if (bc_on == 2) {
+        bool lock = bc_f(cb, 5) || bc_f(cb, 0xDC) || bc_f(cb, 0xB8);
+        bc_sz(s, cb, op, lock, bc_gf(c, 0x089B7524u), eye, rot, tgt);
+        keep = true; why = lock ? 5 : 6;
+    }
     else if (bc_f(cb, 0xDC) || bc_f(cb, 0xB8)) { bc_fixed(s, cb, op, eye, rot, tgt); turn = true; why = 2; }
     else if (bc_f(cb, 5)) { bc_lockon(s, cb, op, bc_gf(c, 0x089B7524u), eye, rot, tgt); keep = turn = true; why = 3; }
     else { bc_free(s, cb, eye, rot, tgt); keep = true; why = 4; }
@@ -413,6 +481,9 @@ static void bc_frame(const Ctx& c, uint32_t cb) {
     float r = bc_rk(s.rate);
     if (smooth) for (int i = 0; i < 3; i++) s.eye[i] = eye[i] * r + s.eye[i] * (1.0f - r);
     else { for (int i = 0; i < 3; i++) s.eye[i] = eye[i]; s.rate = bc_crate(h, eye, tgt); }
+    if (why && why < 5) s.sz = false;
+    float mt = why >= 5 ? SZ_M5 : why ? CM_M5 : s.m5;
+    s.m5 = smooth ? s.m5 + (mt - s.m5) * bc_rk(0.25f) : mt;
     for (int i = 0; i < 3; i++) s.tgt[i] = tgt[i];
     if (keep) bc_behind(cb, s.eye, rot);
     s.hit = bc_trace(c, s.eye, s.tgt, s.pos, s.frac);
@@ -422,10 +493,10 @@ static void bc_frame(const Ctx& c, uint32_t cb) {
     static int logs = 0;
     if ((fresh || why != s.why) && logs < 80) {
         logs++;
-        static const char* W[5] = {"mantener", "corte", "fija", "fijada", "libre"};
+        static const char* W[7] = {"mantener", "corte", "fija", "fijada", "libre", "SZ fijada", "SZ libre"};
         float p[3]; bc_v(cb + 0x40, p);
         uint32_t e = entity_of(cb);
-        printf("cam: BT3 luchador %u %s%s (accion 0x%X, corte %d/%d banderas 0x%X tabla %d/%d) altura %.1f lado %.2f yaw %.2f pos (%.0f %.0f %.0f) +950 (%.0f %.0f %.0f)\n",
+        printf("cam: luchador %u %s%s (accion 0x%X, corte %d/%d banderas 0x%X tabla %d/%d) altura %.1f lado %.2f yaw %.2f pos (%.0f %.0f %.0f) +950 (%.0f %.0f %.0f)\n",
                slot, W[why], fresh ? ", iniciada" : "", psp_l32(cb + 0x984), (int)psp_l32(k + 0x98), (int)psp_l32(k + 0x9C), psp_l32(k + 0xA0),
                (int)psp_l32(k), (int)psp_l32(k + 4), h, s.side, s.yaw, p[0], p[1], p[2], lf(e + 0x950), lf(e + 0x954), lf(e + 0x958));
     }
@@ -807,11 +878,12 @@ static void bc_proj(Ctx& c, void (*orig)(Ctx&)) {
     if (!(m11 < -0.5f && m5 > 0.5f && m5 < 8.0f)) { orig(c); return; }
     uint32_t cur = psp_l32(0x08A7E25Cu);
     bool ours = false;
-    for (auto& s : bc_st) if (s.live && s.cam == cur) ours = true;
+    float m5w = CM_M5;
+    for (auto& s : bc_st) if (s.live && s.cam == cur) { ours = true; m5w = s.m5; }
     if (fabsf(m5 - CM_M5) < 0.02f) { orig(c); return; }
     bc_m5 = m5;
     bool fp = fp_on && fp_is(cur);
-    float tgt = fp ? FP_M5 : (ours && bc_on) || (patch_cman_bt3.val && cm_view(cur)) ? CM_M5 : 0.0f;
+    float tgt = fp ? FP_M5 : ours && bc_on ? m5w : patch_cman_bt3.val && cm_view(cur) ? CM_M5 : 0.0f;
     float z2 = fp ? 1.0f : cz_fov(cur);
     if (tgt == 0.0f && z2 <= 1.0f) { orig(c); return; }
     float k = (tgt > 0.0f ? tgt / m5 : 1.0f) / z2;
@@ -897,6 +969,6 @@ static void bc_wrap(Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     if (s.cam != cam) { s.cam = cam; for (int i = 0; i < 4; i++) s.pw[i] = ~psp_l32(cam + (i < 2 ? 0x80 + 0x14 * i : 0xC0 + 0x14 * (i - 2))); }
-    bc_mats(s, (use && bc_m5 > 0.5f ? CM_M5 / bc_m5 : 1.0f) / z);
+    bc_mats(s, (use && bc_m5 > 0.5f ? s.m5 / bc_m5 : 1.0f) / z);
     pw_cam(c, pe, pa);
 }
