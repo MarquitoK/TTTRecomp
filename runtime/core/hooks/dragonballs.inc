@@ -107,7 +107,9 @@ static bool db_pic() {
 // after the frame's scene: BT3's tray under the wheel, right of its arrow, with a slot per ball
 static bool wi_busy();   // wish.inc
 static void wi_frame(const Ctx& c);
+static void wi_scene(Ctx& c);
 static void db_draw(Ctx& c) {
+    wi_scene(c);
     if (!db_w) return;
     if (psp_l32(0x08A78E14u) - db_vb > 3 || cr_w || tn_busy()) {   // out of the main menu: the texture goes back to the pool
         if (db_tex.a) { psp_free(db_tex.a); db_tex.a = 0; }

@@ -628,7 +628,7 @@ struct CrView {
 static CrView cv;
 static int cv_owner() { return cv.on ? cv.owner : 0; }
 static int cv_guard = 0;
-bool psp_cr_viewer() { return cv.visible || (cv.on && (cv.owner == 3 || cv.owner == 5)); }
+bool psp_cr_viewer() { return cv.visible || (cv.on && (cv.owner == 3 || cv.owner >= 5)); }
 static bool cv_is(uint32_t ent);
 static bool cv_lv1(uint32_t ent);
 static bool cv_blink(uint32_t ent);

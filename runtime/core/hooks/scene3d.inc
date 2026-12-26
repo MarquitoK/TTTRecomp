@@ -31,7 +31,9 @@ static void sc_mark(int ph) { sc_seen = s3d_frame; sc_ph = ph; }
 static int sc_frozen() { return sc_frz ? (sc_frzm ? 2 : 1) : 0; }
 static bool sc_models() { return s3d_enabled(); }
 static bool sc_bg_now() { return sc_live() && sc_ph == 1 && s3d_enabled() && sc_stg < 0; }   // models over the 2D map image: the page copies it (gpu.cpp 0xFC)
+static int wi_slot(uint32_t ent);   // wish.inc
 static int sc_slot(uint32_t ent) {   // fighter marker of a scene model: its side, the hidden new one 2 + side (object ids pass 7)
+    if (int w = wi_slot(ent); w >= 0) return w;
     if (!sc_on) return -1;
     for (int k = 0; k < SC_N; k++) {
         if (sc_s[k].cur.obj >= 0 && cv_objp(sc_s[k].cur.obj) == ent) return k;

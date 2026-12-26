@@ -366,6 +366,12 @@ def main():
     root = os.path.abspath(os.path.join(a.mods, a.mod))
     packs = {'en': root, 'jp': os.path.abspath(tn.voice_mod(a.mods, a.jp, 'jp'))[:-cut], 'lat': os.path.abspath(tn.voice_mod(a.mods, a.lat, 'lat'))[:-cut]}
     out = os.path.join(root, 'DragonBalls')
+    own = {}   # backdrops changed by hand survive a rebuild
+    for n in RAW:
+        p = os.path.join(out, 'Models', n + '.bin')
+        if n.startswith('stage') and os.path.isfile(p):
+            with open(p, 'rb') as g:
+                own[n] = g.read()
     for x in (out, os.path.join(root, '_src')):
         if os.path.isdir(x):
             shutil.rmtree(x)
@@ -417,7 +423,9 @@ def main():
         d = crb.leer(f, ents[i - 1])
         if any(q[:4] == b'IECS' for q in tn.split(tn.expand(d)) or []):
             sys.exit('esferas: el modelo %s es un banco de sonido' % n)
-        b.write('Models/%s.bin' % n, d)
+        if own.get(n, d) != d:
+            say('%s: se conserva el mapa propio' % n)
+        b.write('Models/%s.bin' % n, own.get(n, d))
     for k, ids in BANKS.items():
         v = tn.samples(crb.leer(f, ents[tn.BANKS[k][0]]))
         for i in ids:

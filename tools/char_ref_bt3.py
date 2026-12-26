@@ -4,6 +4,7 @@
 #   --iso BT3.iso --texts --lang en [--entry N]   writes CharRef/<lang>.txt from entry N (0-based) of PZS3US1.AFS, or the only one found
 #   --iso BT3.iso --voices --out DIR [--check] [--dest lat]   Chi-Chi lines and two samples per character as .adx in DIR/en and DIR/jp;
 #                                                 --dest takes only the English set into DIR/<dest> (dubbed discs)
+#   --iso BT3_US.iso --map                 the viewer's own backdrop into Packfile/Menus/chara_reference_map_bt3.bin
 #   --place DIR --voice-lang en|jp|lat            copies DIR/*.wav into the mod (en = Packfile, others = Lang/voces_<lang>/Packfile)
 #   --afs1 / --afs2 take the AFS files instead of the ISO
 import argparse, os, re, shutil, struct, sys
@@ -19,6 +20,7 @@ CHARA_ALT = 0xCC32 - 0xD48
 JP_MENU = 0x55C
 COMMENTS = 225
 CHARAS = 161
+US_FILES, STAGE = 0xD47, 0x197   # US disc, entry base 1
 
 
 def iso_dir(f, lba, size):
@@ -297,6 +299,20 @@ def colocar(folder, lang, mod):
     print('cr: %d wav en %s%s' % (n, os.path.relpath(base, BASE), ', faltan %d (%s...)' % (len(falta), ', '.join(falta[:3])) if falta else ''))
 
 
+def mapa(path, mod):
+    f, ents = afs(path, 'PZS3US1.AFS')
+    if len(ents) != US_FILES:
+        sys.exit('cr: el mapa se saca del ISO de EEUU (%d entradas, este tiene %d)' % (US_FILES, len(ents)))
+    d = leer(f, ents[STAGE - 1])
+    if b'MAPD' not in d:
+        sys.exit('cr: la entrada %d (base 1) no es un escenario' % STAGE)
+    out = os.path.join(BASE, 'mods', mod, 'Packfile', 'Menus', 'chara_reference_map_bt3.bin')
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, 'wb') as g:
+        g.write(d)
+    print('cr: mapa original, entrada %d (base 1) de PZS3US1.AFS, %d bytes, en %s' % (STAGE, len(d), os.path.relpath(out, BASE)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--iso')
@@ -313,10 +329,13 @@ def main():
     ap.add_argument('--voice-lang', default='en')
     ap.add_argument('--mod', default='char_reference')
     ap.add_argument('--check', action='store_true')
+    ap.add_argument('--map', action='store_true')
     a = ap.parse_args()
     a.afs1 = a.afs1 or a.iso
     a.afs2 = a.afs2 or a.iso
-    if a.afs1 and a.find:
+    if a.afs1 and a.map:
+        mapa(a.afs1, a.mod)
+    elif a.afs1 and a.find:
         buscar(a.afs1)
     elif a.afs1 and (a.texts or a.entry is not None):
         poner_textos(a.afs1, a.entry, a.lang, a.mod, a.check)

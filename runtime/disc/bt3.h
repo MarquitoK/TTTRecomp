@@ -700,10 +700,7 @@ template <class F, class G> static bool shade_tpal(const File& f, const TexKeys&
             for (int i = 0; i < 16; i++) { int k = SHADE_IDX[15 - i]; uint32_t c = px[(k & ~0x18) | ((k & 8) << 1) | ((k & 16) >> 1)]; memcpy(&r[i * 4], &c, 3); r[i * 4 + 3] = 255; }
             it = ramp.emplace(kv.second, r).first;
         }
-        bool any = false;
-        for (int i = 0; i < 16; i++) any = any || it->second[i * 4] || it->second[i * 4 + 1] || it->second[i * 4 + 2];
         int gl = glow(kv.first);
-        if (!any && !gl) continue;
         size_t at = e.size();
         e.resize(at + 72, 0);
         e[at] = (uint8_t)kv.first; e[at + 1] = 3; e[at + 3] = (uint8_t)gl;

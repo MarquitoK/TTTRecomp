@@ -802,6 +802,7 @@ static bool fp_aura(uint32_t owner) { return fp_hide && owner < 8 && psp_l32(0x0
 // TTT draws from 10.3 units (BT3's 0.3 plus the 10 its cameras are pulled back): what is closer loses its depth order and the camera
 // sees through the model. Near plane by the closest bone, down to BT3's 0.3; far shots keep TTT's
 static float bc_near(uint32_t cam, float n) {
+    if (wi_3d) return std::min(n, 1.0f);   // the balls of the wish screen are close
     static uint32_t kc = 0, kt = 0, km[4] = {0, 0, 0, 0};
     static float kn = 0.0f;
     uint32_t t = psp_l32(0x08A78E14u), m[4];

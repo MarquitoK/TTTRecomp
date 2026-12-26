@@ -1128,6 +1128,8 @@ static uint8_t glow_now = 0;
 static float toon_lv[3] = {0, 0, 1};
 static uint32_t toon_tint = 0, toon_rg = 0, toon_epoch = 0, toon_grp = 0, toon_tp = 0, toon_kai = 0;   // toon_kai: Kaio-ken red of a fighter without cel (marker 0xFE), strength in the ext attribute's alpha
 static int toon_who = 0, toon_face = 0, toon_aura = 0;
+volatile uint8_t psp_glow_add[8] = {0};   // glow added to every part of a marked model (BT3 alphaAdd), by marker
+static uint8_t glow_plus(uint8_t g) { return toon_who >= 1 && toon_who <= 8 && psp_glow_add[toon_who - 1] ? (uint8_t)std::min(0x7F, g + psp_glow_add[toon_who - 1]) : g; }
 static uint32_t hd_ent = 0;   // first person: fighter drawn without head and torso (marker 0xFE bit 8)
 static bool hd_skip(uint32_t arg);
 static bool toon_eyes = false;   // eyes held closed (Character Reference viewer, marker 0xE3 bit 10)
@@ -1226,7 +1228,7 @@ static int toon_part(uint32_t va, int* mat, int* flag) {
 // TPAL: optional last entry of the character pak (Tools > Toon palettes): per material a BT3-style ramp added to the texture.
 // The editor can push a live table for a model (same model signature): it wins over the pak until the game restarts.
 struct TpalEnt { uint8_t mat, mode, flags, row, glow; };
-struct TpalSet { uint32_t hdr, pak, hash, ep, sig; std::vector<TpalEnt> e; int live; std::array<uint8_t, 256> gl; uint32_t src = 0; };
+struct TpalSet { uint32_t hdr, pak, hash, ep, sig; std::vector<TpalEnt> e; int live; std::array<uint8_t, 256> gl; uint32_t src = 0; bool cam = false; };
 static std::vector<TpalSet> tpal_sets;
 static std::vector<std::array<uint8_t, 64>> tpal_rows;
 static bool tpal_dirty = false;
@@ -1240,6 +1242,11 @@ void psp_tpal_live(uint32_t sig, const uint8_t* d, int n) {
 static std::vector<std::pair<uint32_t, std::vector<uint8_t>>> tpal_bt3;   // BT3 characters' own shading ramps (Cel BT3)
 static std::map<uint32_t, std::vector<uint8_t>> tpal_src, metal_src;   // BT3 tables by source (P file or opened folder of one colour or damaged)
 static std::map<uint32_t, uint32_t> bt3_pak_src;   // guest address of a character pak -> its BT3 source
+static std::set<uint32_t> cam_src, cam_sig;   // BT3 models lit from the camera (header +0x0C bit 24)
+void psp_cel_cam(uint32_t sig, uint32_t src, bool on) {
+    std::lock_guard<std::mutex> g(tpal_mx);
+    if (on) { cam_sig.insert(sig); if (src) cam_src.insert(src); } else { cam_sig.erase(sig); cam_src.erase(src); }
+}
 void psp_bt3_pak(uint32_t pak, uint32_t src) {
     std::lock_guard<std::mutex> g(tpal_mx);
     if (src) bt3_pak_src[pak] = src; else bt3_pak_src.erase(pak);
@@ -1383,6 +1390,7 @@ static uint32_t toon_tpal(uint32_t hdr, int mat) {
         set->gl.fill(0);
         {
             std::lock_guard<std::mutex> g(tpal_mx);
+            set->cam = set->src ? cam_src.count(set->src) > 0 : cam_sig.count(set->sig) > 0;
             if (auto t = bt3_ramps(*set)) gl_fill(*t);
         }
         if (src) gl_fill(d);
@@ -1454,6 +1462,7 @@ static uint32_t toon_tpal(uint32_t hdr, int mat) {
     }
     return r;
 }
+static bool toon_cam(uint32_t hdr) { for (auto& t : tpal_sets) if (t.hdr == hdr) return t.cam; return false; }
 static uint8_t toon_glow(uint32_t hdr, int mat) {
     if (!hdr || mat < 0) return 0;
     toon_tpal(hdr, mat);
@@ -2760,6 +2769,18 @@ struct CpJob { uint64_t t0; int k; CpJob(int c) : t0(cp_on() ? perf_clock() : 0)
 static uint64_t gv_t[8];   // cycles: skinned 3D prims, other 3D prims, cel scene, cel normals, whole GL flush, upload, job loop, last batch
 struct GvTime { uint64_t t0; int k; GvTime(int i) : t0(perf_clock()), k(i) {} ~GvTime() { if (k >= 0) gv_t[k] += perf_clock() - t0; } };
 #include "gpu/gpu_gl.h"
+// Cel BT3 light in view space: the GE view is only the Y/Z flip, the camera travels in the world matrix (EBOOT_TTT 68.2)
+static void cel_light(float sx, float sy, float sz, float* o) {
+    static int n = 0; static bool on = true;
+    if ((n++ & 255) == 0) { const char* e = getenv("TTT_CEL_SUNCAM"); on = !(e && *e == '0'); }
+    if (toon_mode() != 2 || !on) { mat43(m_view, sx, sy, sz, o, false); return; }
+    if (psp_map_lgtb[3] > 0.5f) { sy = -sy; sz = -sz; }   // the MAPD stores Y and Z the other way round
+    float e[3];
+    mat43(m_world, sx, sy, sz, e, false);
+    mat43(m_view, e[0], e[1], e[2], o, false);
+    static int lg = 0; static uint32_t at = 0;
+    if (lg < 24 && sc_frame - at >= 120) { at = (uint32_t)sc_frame; lg++; printf("cel: luz del mundo (%.2f %.2f %.2f), en vista (%.2f %.2f %.2f)\n", sx, sy, sz, o[0], o[1], o[2]); }
+}
 static void cel_sun_pick(float& sx, float& sy, float& sz) { if (psp_map_lgtb[3] > 0.5f) { sx = psp_map_lgtb[0]; sy = psp_map_lgtb[1]; sz = psp_map_lgtb[2]; } }   // BT3 stages: the fighters' light B
 
 static void fs_report() {
@@ -6132,7 +6153,7 @@ static void primitive_one(uint32_t arg) {
         toon_now = false;
         fig_now = toon_who != 0;
         glow_now = 0;
-        if (fig_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = toon_glow(toon_last_hdr, mt); }
+        if (fig_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = glow_plus(toon_glow(toon_last_hdr, mt)); }
         cap_face_prim = false;
         if (pnl_on && !cap_zoom) { int mt = -1, fl = 0; cap_face_prim = tpart(&mt, &fl) >= 0 && fl == 6; }
         prim_mat = -1; prim_blink = false;
@@ -6152,7 +6173,7 @@ static void primitive_one(uint32_t arg) {
                     if (l > 0.5f && l < 1.5f) { sx = x.f / l; sy = y.f / l; sz = z.f / l; }
                 }
                 cel_sun_pick(sx, sy, sz);
-                mat43(m_view, sx, sy, sz, nf_lv, false);
+                cel_light(sx, sy, sz, nf_lv);
                 float l = std::sqrt(nf_lv[0] * nf_lv[0] + nf_lv[1] * nf_lv[1] + nf_lv[2] * nf_lv[2]);
                 if (l > 1e-6f) { for (int k = 0; k < 3; k++) nf_lv[k] /= l; nf_sun = 1; } else nf_sun = 2;
             }
@@ -6162,6 +6183,7 @@ static void primitive_one(uint32_t arg) {
             toon_grp = part >= 0 ? (toon_epoch << 8) | (uint32_t)(part + 1) : 0;
             toon_face = part >= 0 && flag == 6;
             toon_tp = part >= 0 ? toon_tpal(toon_last_hdr, mat) : 0;
+            if (part >= 0 && toon_mode() == 2 && toon_cam(toon_last_hdr)) { toon_lv[0] = toon_lv[1] = 0; toon_lv[2] = -1; toon_now = true; }
             if (part >= 0 && mat >= 0 && toon_mode() == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }
         }
         pqk(4);
@@ -6212,7 +6234,7 @@ static void primitive_one(uint32_t arg) {
     toon_now = false;
     fig_now = toon_who && d3 && fm.wt;
     glow_now = 0;
-    if (fig_now && texture && !split_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = toon_glow(toon_last_hdr, mt); }
+    if (fig_now && texture && !split_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = glow_plus(toon_glow(toon_last_hdr, mt)); }
     cap_face_prim = false;
     if ((cap_on || pnl_on) && fig_now) { int m = -1, f = 0; cap_face_prim = tpart(&m, &f) >= 0 && f == 6; }
     prim_mat = -1; prim_blink = false;
@@ -6232,13 +6254,14 @@ static void primitive_one(uint32_t arg) {
         } else sun_src = 0;
         if (psp_map_lgtb[3] > 0.5f) sun_src = 2;
         cel_sun_pick(sx, sy, sz);
-        mat43(m_view, sx, sy, sz, toon_lv, false);
+        cel_light(sx, sy, sz, toon_lv);
         float l = std::sqrt(toon_lv[0] * toon_lv[0] + toon_lv[1] * toon_lv[1] + toon_lv[2] * toon_lv[2]);
         if (l > 1e-6f) { for (int k = 0; k < 3; k++) toon_lv[k] /= l; toon_now = true; }
         int mat = -1, flag = 0, part = toon_who ? tpart(&mat, &flag) : -1;
         toon_grp = part >= 0 ? (toon_epoch << 8) | (uint32_t)(part + 1) : 0;
         toon_face = part >= 0 && flag == 6;
         toon_tp = part >= 0 ? toon_tpal(toon_last_hdr, mat) : 0;
+        if (part >= 0 && toon_mode() == 2 && toon_cam(toon_last_hdr)) { toon_lv[0] = toon_lv[1] = 0; toon_lv[2] = -1; toon_now = true; }
         if (part >= 0 && mat >= 0 && toon_mode() == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }   // flags bits 2..7: metal slot + 1
         static int logs = 0;
         static int last_src = -1; static float last_s[3];

@@ -3050,6 +3050,7 @@ static void bt3_pak_read(uint32_t guest, int idx) {
     if (src && logs++ < 40) printf("cel: pak BT3 leido en 0x%08X, origen 0x%08X, %s\n", guest, src, key.c_str());
 }
 // BT3 cel (Graphics "Cel BT3"): the shading ramps of the character's own file, handed to the GPU by model signature
+void psp_cel_cam(uint32_t sig, uint32_t src, bool on);
 static void bt3_shade_reg(Bt3Data* b, const std::vector<uint8_t>& model, const std::string& real) {
     const bt3::File& f = *b->f;
     int first = bt3::shade_first(f);
@@ -3072,13 +3073,16 @@ static void bt3_shade_reg(Bt3Data* b, const std::vector<uint8_t>& model, const s
     std::vector<uint8_t> tp;
     bool ok = bt3::shade_tpal(f, b->tk, clut, glow, tp);
     uint32_t sig = psp_tpal_sig(model.data(), model.size());
+    const uint8_t* m2; uint32_t n2;
+    bool cam = f.entry(2, &m2, &n2) && n2 >= 0x70 && (bt3::u32(m2 + 0x0C) & 0x1000000u);
+    psp_cel_cam(sig, bt3_src_id(real), cam);
     int st = psp_tpal_bt3(sig, bt3_src_id(real), ok ? tp.data() : nullptr, ok ? (int)tp.size() : 0);
     static int logs = 0;
     if (logs < 400 && st != 1) {
         logs++;
         std::string nm = real; for (int k = 0, c = 0; k < (int)nm.size(); k++) if (nm[nm.size() - 1 - k] == '/' && ++c == 4) { nm = nm.substr(nm.size() - k); break; }
         static const char* SN[] = {"nueva", "igual", "reemplaza otra tabla con la misma firma", "sin rampas, se conserva la anterior", "sin rampas"};
-        printf("cel: rampas BT3 del personaje, %d materiales, firma 0x%08X, %s, %s\n", ok ? (int)(tp.size() / 72) : 0, sig, SN[st], nm.c_str());
+        printf("cel: rampas BT3 del personaje, %d materiales, firma 0x%08X, %s, luz %s, %s\n", ok ? (int)(tp.size() / 72) : 0, sig, SN[st], cam ? "de la camara" : "del escenario", nm.c_str());
     }
 }
 
@@ -7128,7 +7132,12 @@ static void cr_entries(uint8_t* header, uint32_t* distinct) {
     // 3D viewer map (TTT map pak, stage entry template)
     std::string mrel = "Menus/chara_reference_map", mreal = disc_dir + "/Packfile/" + mrel;
     PkEntry m = disc_pk[0x495];
-    if (pak_folder(m, mreal, mrel, 1)) m.fpath = mrel + ".pak";
+    std::string raw = mreal + "_bt3.bin";   // BT3's own backdrop comes before a map in TTT form
+    m.fpath = "Maps/cr_viewer.pak";
+    bool own = is_file(raw, &t);
+    if (own) { m.key.clear(); m.folder = false; m.sz = (uint32_t)t; own = bt3_stage_entry(m, raw, t); if (!own) m = disc_pk[0x495]; }
+    if (own) {}
+    else if (pak_folder(m, mreal, mrel, 1)) m.fpath = mrel + ".pak";
     else if (is_file(mreal + ".pak", &t)) { m.fpath = mrel + ".pak"; m.key.clear(); m.folder = false; m.sz = (uint32_t)t; }
     else { printf("disc: referencia de personajes sin mapa del visor (Menus/chara_reference_map)\n"); return; }
     cr_map_index = disc_pk.size();
@@ -7399,6 +7408,35 @@ static void sup_entries(uint8_t* header, uint32_t* distinct) {
     ro_appended = true;
     (*distinct)++;
 }
+// wish screen of the dragon balls: dragons and balls as extra characters, their backdrops as maps (DragonBalls/Models/*.bin of the mod)
+static int dbw_idx[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static void dbw_entries(uint8_t* header, uint32_t* distinct) {
+    static const char* const N[8] = {"dragon_0", "dragon_1", "dragon_2", "balls", "balls_gt", "stage_0", "stage_1", "stage_2"};
+    int n = 0;
+    for (int k = 0; k < 8; k++) {
+        dbw_idx[k] = -1;
+        std::string f = psp_cr_file(std::string("DragonBalls/Models/") + N[k] + ".bin");
+        uint64_t t = 0;
+        if (f.empty() || !is_file(f, &t) || disc_pk.size() <= 1389 || disc_pk.size() >= 32767) continue;
+        PkEntry y = disc_pk[k < 5 ? 1389 : 0x495];
+        if (k < 5) { if (!sup_bt3(y, std::string("Extra_Characters/dbw_") + N[k], f, 0x7F00 + k)) continue; }
+        else {
+            y.fpath = std::string("Maps/dbw_") + N[k] + ".pak"; y.key.clear(); y.folder = false; y.sz = (uint32_t)t;
+            if (!bt3_stage_entry(y, f, t)) continue;
+        }
+        dbw_idx[k] = (int)disc_pk.size();
+        disc_pk.push_back(y);
+        n++;
+    }
+    if (!n) return;
+    uint32_t cnt = (uint32_t)disc_pk.size();
+    memcpy(header + 4, &cnt, 4);
+    disc_pk_data = std::max(disc_pk_data, sectors_of((cnt + 1) * 16));
+    ro_appended = true;
+    (*distinct)++;
+    printf("disc: deseos: %d modelos y escenarios, hasta la entrada %d\n", n, (int)cnt - 1);
+}
+int psp_dbw_entry(int k) { return disc_ready && k >= 0 && k < 8 ? dbw_idx[k] : -1; }
 int psp_support_entry(uint32_t id) { auto it = sup_idx.find(id); return disc_ready && it != sup_idx.end() ? it->second : -1; }
 // a colour entry whose 1_p has level 1 damage textures (011_textures_dmg.*)
 std::string psp_disc_key(uint32_t idx) { return disc_ready && idx < disc_pk.size() ? (disc_pk[idx].key.empty() ? disc_pk[idx].fpath : disc_pk[idx].key) : std::string("-"); }
@@ -7817,6 +7855,7 @@ static bool disc_init() {
     trn_entries(header, &distinct);
     psp_boot_mark("disco: entradas de Character Reference");
     sup_entries(header, &distinct);
+    dbw_entries(header, &distinct);
     resolve_txt1(disc_dir + "/Packfile/");
     psp_boot_mark("disco: txt1");
     for (auto& x : disc_pk) if (x.folder) x.sz = compute_size(x.key);
