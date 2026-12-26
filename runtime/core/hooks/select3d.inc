@@ -45,6 +45,8 @@ static bool s3d_head_env = false;
 bool psp_cap_take(uint32_t tag, std::vector<uint32_t>& px, int* w, int* h, float* pts);
 void psp_render_save(int s, int c, int q, std::vector<uint32_t>&& px, int w, int h, const float* p);
 bool psp_render_have(int s, int c, int q);
+void psp_render_scan(int q);
+int psp_render_busy();
 struct GenJob { int sys, col, dmg; };
 static const int GEN_DMG = 64;   // render colour of a damaged level 2 costume = its colour + 64 (renders.h)
 void psp_window_busy(int kind, int done, int total);
@@ -53,6 +55,9 @@ static size_t gen_i = 0;
 static bool gen_run = false;
 static int gen_state = 0, gen_go_seen = 0, gen_tries = 0, gen_jf = 0, gen_q = 2;
 static uint32_t gen_tag = 0, gen_page = 0;
+static bool gen_host = false, gen_fresh = false;   // started from the port's select; new files not shown yet
+static int gen_rev = 0;
+static std::set<int> gen_bad;   // no model in this session: not tried at every opening
 static uint64_t gen_t0 = 0, gen_tj = 0;
 static const int GEN_SETTLE = 8;
 static bool cel_force_now = false, s3d_newobj = false;   // capture of a generated render: the fighter marker asks for cel (and so the absolute outline)
@@ -63,7 +68,9 @@ static int s3d_sys_of_menu(int n) {
     for (int s = 0, r = 0; s < roster::ALL; s++) if (!roster::vanilla(s)) { if (r == n - roster::FIRST_NEW) return roster::find(s) || cr_game_char(s) >= 0 ? s : -1; r++; }
     return -1;
 }
-static bool s3d_alive() { return s3d_obj && psp_l32(s3d_obj + 0x40) == s3d_vt; }
+static uint32_t sm_vt_of(uint32_t vt);
+static bool s3d_page() { return s3d_obj && sm_vt_of(psp_l32(s3d_obj + 0x40)) == s3d_vt; }   // also with the draw masked by the port's select (sm_mask)
+static bool s3d_alive() { return s3d_obj && (psp_l32(s3d_obj + 0x40) == s3d_vt || (gen_run && s3d_page())); }
 bool psp_sel3d_open() { return s3d_alive(); }   // the GPU keeps the battle screen effects off while the select page lives
 
 // colour paks kept in memory while the select is open: going back to a character shows it at once
@@ -550,6 +557,8 @@ static void gen_check(const Ctx& c) {
     if (!on || (!force && !page && !changed)) return;
     gen_q = q >= 4 ? 4 : q >= 2 ? 2 : 1;
     gen_jobs.clear(); gen_i = 0;
+    if (force) gen_bad.clear(); else psp_render_scan(gen_q);
+    auto need = [&](int s, int k) { return force || (!psp_render_have(s, k, gen_q) && !gen_bad.count(s << 8 | k)); };
     std::set<int> seen;
     int all = 0, dmg_all = 0, dmg_n = 0, lim = gen_env("TTT_GEN_LIMIT", 0);
     for (int n = 0; n < roster::MENU_N; n++) {   // also the new characters of the mods (menu numbers 0xA7..)
@@ -558,21 +567,23 @@ static void gen_check(const Ctx& c) {
         int nc = std::max(1, psp_col_count(s));
         for (int k = 0; k < nc; k++) {
             all++;
-            if ((force || !psp_render_have(s, k, gen_q)) && (!lim || (int)gen_jobs.size() < lim)) gen_jobs.push_back({s, k, 0});
+            if (need(s, k) && (!lim || (int)gen_jobs.size() < lim)) gen_jobs.push_back({s, k, 0});
             uint32_t d = 0;
             if (!psp_disc_dmg(mpm_call(c, 0x089C6CA0u, (uint32_t)s, (uint32_t)k) & 0xFFFFu, &d)) continue;
             all++; dmg_all++;
-            if ((force || !psp_render_have(s, k + GEN_DMG, gen_q)) && (!lim || (int)gen_jobs.size() < lim)) { gen_jobs.push_back({s, k, 2}); dmg_n++; }
+            if (need(s, k + GEN_DMG) && (!lim || (int)gen_jobs.size() < lim)) { gen_jobs.push_back({s, k, 2}); dmg_n++; }
         }
     }
     printf("render: %d de %d renders por generar (calidad x%d%s), trajes danados nivel 2: %d de %d\n", (int)gen_jobs.size(), all, gen_q, force ? ", regenerar" : "", dmg_n, dmg_all); fflush(stdout);
     if (gen_jobs.empty()) return;
+    gen_host = sm_gen_host();
     gen_run = true; gen_state = 0; gen_tries = 0; gen_t0 = gen_tj = psp_time_us(); gen_jf = s3d_frame;
     if (cv.on && cv_owner() != 5) { cv_term(c); s3d_cache_free(c); }
     s3d_last_obj = -1; s3d_last_n = -1;
 }
 static void gen_end(const Ctx& c, const char* why) {
     printf("render: generacion %s, %d renders en %.1f s\n", why, (int)gen_i, (psp_time_us() - gen_t0) / 1e6); fflush(stdout);
+    gen_fresh = true;
     gen_run = false; gen_jobs.clear(); gen_i = 0; gen_state = 0;
     psp_window_busy(0, 0, 0);
     if (cv.on && !cv_busy()) { cv_term(c); s3d_cache_free(c); }
@@ -585,6 +596,7 @@ static void gen_tick(const Ctx& c) {
     psp_window_busy(1, (int)gen_i, (int)gen_jobs.size());
     if (gen_state != 3 && s3d_frame - gen_jf > 900) {
         printf("render: personaje %d color %d%s sin modelo listo en 900 cuadros, se salta\n", j.sys, j.col + 1, j.dmg ? " danado" : ""); fflush(stdout);
+        gen_bad.insert(j.sys << 8 | (j.col + (j.dmg ? GEN_DMG : 0)));
         gen_i++; gen_state = 0; gen_jf = s3d_frame; return;
     }
     if (gen_state == 0 && s3d_phase == 2 && cv.sys == j.sys && cv.colour == j.col && cv.dmg == j.dmg && cv.cur >= 0 && !cv_busy() && s3d_land_f > gen_jf && s3d_frame - s3d_land_f >= GEN_SETTLE) gen_state = 1;   // the model of this job (a colour change loads a new one)
@@ -783,8 +795,12 @@ static void s3d_tick(const Ctx& c) {
     s3d_frame++;
     tn_fill(c);
     sv_tick(c);
+    if (gen_fresh && !gen_run && !psp_render_busy()) { gen_fresh = false; gen_rev++; }
     if (cv_owner() == 3 || cv_owner() == 4) return;   // the game room, the map select 3D (map3d.inc)
-    bool host = s3d_alive() && sm_gen_host();   // the port's BT3 / Sparking select: the game's page is never drawn, its big render neither
+    bool host = s3d_page() && sm_gen_host();   // the port's BT3 / Sparking select: the game's page is never drawn, its big render neither
+    static int vis_f = -999;   // each opening of the select looks again: the page often comes back at the same address
+    if (host || (s3d_alive() && s3d_rn >= 0 && s3d_frame - s3d_seen <= 3)) { if (s3d_frame - vis_f > 30) gen_page = 0; vis_f = s3d_frame; }
+    if (gen_run && gen_host && !host && s3d_frame - vis_f > 30) gen_end(c, "interrumpida (select cerrada)");
     if (host && !gen_run && (cv_owner() == 0 || cv_owner() == 5) && !cv_busy()) gen_check(c);
     if (host && gen_run) { if (s3d_rn < 0) s3d_rn = 0; s3d_seen = s3d_frame; }
     if (cv_owner() == 5) return;   // the BT3 style scene (scene3d.inc): it closes while renders are generated

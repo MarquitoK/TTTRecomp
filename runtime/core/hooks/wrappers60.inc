@@ -2208,7 +2208,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A05634u) { if (!mp_stage_draw(c)) orig(c); return; }
     if (dir == 0x089FA64Cu) { if (!mz_help(c)) orig(c); return; }
     if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); bm_tick(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); ip_trace(c); }
-    if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); orig(c); return; }
+    if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); db_draw(c); orig(c); return; }
     if (dir == 0x089D1B94u && c.r[31] == 0x08A268F0u) { ai_pause_panel(c, orig); return; }   // training pause CPU level list cursor bar (ai_master.inc)
     if (dir == 0x089D1B94u && c.r[31] == 0x089F228Cu && bh_tw_band(c, orig)) return;   // technique window band (BT3 HUD)
     if (dir == 0x089D1B94u && (c.r[31] == 0x089D8C14u || c.r[31] == 0x089D8CCCu) && sz_boost_inst(c, orig)) return;   // power-up title: SZ BBoost notice

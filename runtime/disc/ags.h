@@ -164,6 +164,19 @@ static bool remap(const std::vector<uint8_t>& d, int count, const std::map<int, 
     while (out.size() & 63) out.push_back(0);
     return true;
 }
+// main menu wheel: two states more (off / on) copied from an item with its own label (256x32) and icon (36x36), ids = {label off, label on, icon}
+static bool add_item(const std::vector<uint8_t>& d, int from, const int ids[3], std::vector<uint8_t>& out) {
+    std::vector<State> S;
+    if (!parse(d, S) || from + 1 >= (int)S.size()) return false;
+    int n = (int)S.size(), hit = 0;
+    if (!remap(d, n + 2, {{n, from}, {n + 1, from + 1}}, {}, out) || !parse(out, S)) return false;
+    for (int k = 0; k < 2; k++) for (auto& r : S[(size_t)(n + k)].refs) {
+        uint32_t sz = rd(out, r.pos + 8);
+        if (sz == (256u | 32u << 16)) { wr(out, r.pos + 4, (uint32_t)ids[k]); hit++; }
+        else if (sz == (36u | 36u << 16)) { wr(out, r.pos + 4, (uint32_t)ids[2]); hit++; }
+    }
+    return hit == 4;
+}
 static bool extend(const std::vector<uint8_t>& d, int count, const std::map<int, std::vector<int>>& tex, std::vector<uint8_t>& out) { return remap(d, count, {}, tex, out); }
 
 }

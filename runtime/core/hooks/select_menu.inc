@@ -642,6 +642,7 @@ static bool sm_rows(uint32_t w, int rows[2][2], int* cnt) {   // active rows per
 // gets a copy of its vtable whose draw entry (+0x68, grid page vtable 0x08A733D8 -> 0x089F9F34) is the empty 0x089F8FA0
 static std::map<uint32_t, uint32_t> sm_vtc, sm_vto;
 static bool sm_masked = false;
+static uint32_t sm_vt_of(uint32_t vt) { auto it = sm_vto.find(vt); return it == sm_vto.end() ? vt : it->second; }
 static void sm_mask(uint32_t w, bool on) {
     static const int PG[] = {SP_CHAR, SP_BOX, SP_FORM, SP_COLOR, SP_CUSTOM, SP_ROOM, SP_TIME, SP_MUSIC, SP_SENZU};
     if (!on && !sm_masked) return;
@@ -1566,6 +1567,7 @@ static void sm_cursor(Ctx& c, void (*orig)(Ctx&)) {
                 sm.hide--;
                 for (int i = 1; i < 6; i++) { uint32_t q = sm_page(sm.w, SP_GRID + i); if (sm_gp(q) && (int)psp_l32(q + 0x48) != -1 && (int)psp_l32(q + 0x48) != 2) mpm_call(c, 0x089D161Cu, q); }
             }
+            if (gen_run) return;   // renders being generated behind the progress panel
             if (sm_style() == 2) { mc_input_v(c); if (sm_probe_on()) sm_probe(o); return; }
             int k0 = -1;
             bool turn[4];   // decided before any input: a confirm that ends J1's turn is not read again by the next slot
@@ -1949,14 +1951,14 @@ static const BhTex* sm_piece_rot(const char* name, bool cw) {
 }
 static const int SM_LOCKED = 0x49;   // TTT's own mark for a locked character (blue "?") in the small renders AGS 017
 static const BhTex* sm_small(int menu) {
-    return sm_get("s:" + std::to_string(menu), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_small(menu, px, w, h); });
+    return sm_get("s:" + std::to_string(menu) + "|" + std::to_string(gen_rev), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_small(menu, px, w, h); });
 }
 int psp_render_big_col(int s, int c);
 static const BhTex* sm_big(int menu, int col) {
     int s = s3d_sys_of_menu(menu);
     if (s < 0) return nullptr;
     col = psp_render_big_col(s, col);   // without a generated render for this colour the game's one render: one key, no reload
-    return sm_get("b:" + std::to_string(s) + ":" + std::to_string(col), [s, col](std::vector<uint32_t>& px, int* w, int* h) {
+    return sm_get("b:" + std::to_string(s) + ":" + std::to_string(col) + "|" + std::to_string(gen_rev), [s, col](std::vector<uint32_t>& px, int* w, int* h) {
         return psp_render_big_gen(s, col, px, w, h) || (col && psp_render_big_gen(s, 0, px, w, h)) || sm_file(psp_big_png(s), px, w, h);
     }, true);
 }
@@ -2857,7 +2859,7 @@ static void mz_draw(const Ctx& c) {
 bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h);
 static const BhTex* mc_mid(int menu) {
     if (menu < 0) return nullptr;
-    return sm_get("md:" + std::to_string(menu), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_mid(menu, px, w, h); });
+    return sm_get("md:" + std::to_string(menu) + "|" + std::to_string(gen_rev), [menu](std::vector<uint32_t>& px, int* w, int* h) { return psp_sel_mid(menu, px, w, h); });
 }
 static void mc_nine(const BhTex* t, float x0, float y0, float x1, float y1, float b, uint32_t col) {   // 9-slice: 24 px corners of the 4x piece, b units on screen
     if (!t) return;

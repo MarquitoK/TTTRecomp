@@ -1,17 +1,17 @@
 #pragma once
 // item 82: BT3's main menu icons (mod bt3_menu_icons, Packfile/Menus/menu_main_bt3/icons_off.png, icons_play.png, icons_play_2.png).
-// dragonballs.png (the seven balls of BT3's menu, for a future Shenron screen) travels too. The mode selector's icon atlas (menu_main 1x_mode_selector_xx.rhg/02.png; Character Reference: 09.png) is served with BT3's still icon
+// dragonballs.png (the seven balls of BT3's menu, for a future Shenron screen) travels too. The mode selector's icon atlas (menu_main 1x_mode_selector_xx.rhg/02.png; Character Reference: 09.png, tournament: 12.png, dragon balls: 15.png) is served with BT3's still icon
 // per item and, on the item under the cursor, BT3's animated strip (decomp menu_a.c: 48x48 frames, a frame every 6 ticks at 60 Hz, item 3 every 3)
 namespace mi {
 static const int S = 4;
-static const int BT3[8] = {0, 1, 3, 4, 5, 6, 9, 8};   // TTT item (7 = Character Reference) -> BT3 item
+static const int BT3[10] = {0, 1, 3, 4, 5, 6, 9, 8, 2, 10};   // TTT item (7 Character Reference, 8 tournament, 9 dragon balls) -> BT3 item
 static const int COLS[11] = {4, 4, 4, 5, 5, 5, 5, 4, 5, 5, 4};
-static const float RECT[8][4] = {{0, 0, 43, 35}, {45, 2, 84.5f, 30}, {86, 2, 128, 30}, {0, 68, 44, 103}, {89, 37, 120, 66}, {5, 36, 41, 65}, {42, 38, 88, 65}, {0, 2, 36, 34}};   // AGS 08 clip of each item
+static const float RECT[10][4] = {{0, 0, 43, 35}, {45, 2, 84.5f, 30}, {86, 2, 128, 30}, {0, 68, 44, 103}, {89, 37, 120, 66}, {5, 36, 41, 65}, {42, 38, 88, 65}, {0, 2, 36, 34}, {0, 2, 36, 34}, {0, 2, 36, 34}};   // AGS 08 clip of each item
 static std::shared_ptr<gr::Img> off, play[2];
 static int ready = -1;
 static std::atomic<uint32_t> state{0};   // item under the cursor + 1 | frame << 8
 static std::mutex m;
-static std::map<uint32_t, int> kinds;   // texture id -> 0 atlas, 1 Character Reference, -1 other
+static std::map<uint32_t, int> kinds;   // texture id -> 0 atlas, 1 Character Reference, 2 tournament, 3 dragon balls, -1 other
 static std::map<uint32_t, std::shared_ptr<gr::Img>> base;
 static std::map<uint32_t, std::pair<uint32_t, std::shared_ptr<gr::Img>>> made;
 
@@ -46,12 +46,13 @@ static int kind(uint32_t id) {
     std::string k = lower(t.pak), n = lower(t.name);
     for (auto& ch : k) if (ch == '\\') ch = '/';
     int num = -1;
-    size_t e = n.rfind(".png");
+    size_t e = n.find('@');
+    if (e == std::string::npos) e = n.rfind(".png");
     if (e != std::string::npos) { size_t a = e; while (a > 0 && isdigit((unsigned char)n[a - 1])) a--; if (a < e) num = atoi(n.c_str() + a); }
     bool sel = k.find("menu_main/1") != std::string::npos && k.find("_mode_selector_") != std::string::npos && ends_with(k, ".rhg");
-    int r = sel && num == 2 ? 0 : sel && num == 9 ? 1 : -1;
+    int r = !sel ? -1 : num == 2 ? 0 : num == 9 ? 1 : num == 12 ? 2 : num == 15 ? 3 : -1;
     kinds[id] = r;
-    if (r >= 0) printf("iconos: textura %s (%s) de %s\n", t.name.c_str(), r ? "Referencia de personajes" : "atlas de modos", t.pak.c_str());
+    if (r >= 0) printf("iconos: textura %s (%s) de %s\n", t.name.c_str(), r == 0 ? "atlas de modos" : r == 1 ? "Referencia de personajes" : r == 2 ? "torneo" : "esferas", t.pak.c_str());
     return r;
 }
 static void draw(gr::Img& o, int it, int sel, int frame, float sx, float sy, bool psp) {
@@ -63,7 +64,7 @@ static void draw(gr::Img& o, int it, int sel, int frame, float sx, float sy, boo
     bool on = it == sel;
     const gr::Img& src = on ? *play[b / 10] : *off;
     float u0 = on ? frame * 48.0f : (b % 4) * 64.0f, v0 = on ? (b % 10) * 48.0f : (b / 4) * 64.0f, cell = on ? 48.0f : 64.0f;
-    float u = std::min((float)(y1 - y0), (x1 - x0) * 6.0f / 7.0f) * cell / 48.0f * (it == 7 ? 1.0f / 0.85f : 1.0f);   // Character Reference's element is drawn at 0.85 (AGS 08 states 14/15)   // a 48 px frame fills the item's box; BT3's still cell is 64 px
+    float u = std::min((float)(y1 - y0), (x1 - x0) * 6.0f / 7.0f) * cell / 48.0f * (it >= 7 ? 1.0f / 0.85f : 1.0f);   // the elements of the items with their own icon are drawn at 0.85 (AGS 08 states 14..19)   // a 48 px frame fills the item's box; BT3's still cell is 64 px
     int dh = (int)u, dw = (int)(u * 7.0f / 6.0f);   // PS2 pixels are 7/6 wide (512x448 shown at 4:3)
     if (dh <= 0 || dw <= 0) return;
     gr::Img c = gr::resample(src, u0, v0, u0 + cell, v0 + cell, dw, dh);
@@ -87,7 +88,7 @@ void psp_mm_icons(int sel) {
     auto now = std::chrono::steady_clock::now();
     if (sel != last) { last = sel; t0 = now; }
     int fr = 0;
-    if (sel >= 0 && sel < 8) {
+    if (sel >= 0 && sel < 10) {
         int b = mi::BT3[sel];
         long long tick = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count() * 60 / 1000;
         fr = (int)((tick / (b == 3 ? 3 : 6)) % mi::COLS[b]);
@@ -118,7 +119,7 @@ static bool mi_serve(uint32_t id, int* w, int* h, const uint32_t** px) {
         int sel = (int)(st & 0xFF) - 1, fr = (int)(st >> 8);
         float sx = (float)W / std::max(1, t.width0), sy = (float)H / std::max(1, t.height0);
         if (k == 0) for (int i = 0; i < 7; i++) mi::draw(*o, i, sel, fr, sx, sy, t.psp);
-        else mi::draw(*o, 7, sel, fr, sx, sy, t.psp);
+        else mi::draw(*o, 6 + k, sel, fr, sx, sy, t.psp);
         slot = {st, o};
     }
     *w = slot.second->w; *h = slot.second->h; *px = slot.second->px.data();

@@ -1062,6 +1062,7 @@ static void mod_check(const std::string& id, const std::vector<std::string>& add
         if (reason) for (auto& f : map_pre) if (r.compare(0, f.size(), f) == 0) { reason = nullptr; break; }
         if (reason && r.compare(0, 7, "planet/") == 0) reason = nullptr;   // planet destruction transition packs (item 71)
         if (reason && r.compare(0, 24, "menus/tournament_voices/") == 0) reason = nullptr;   // guides of the tournaments
+        if (reason && r.compare(0, 20, "menus/dragon_voices/") == 0) reason = nullptr;   // the dragons of the balls
         if (reason && r.compare(0, 15, "menus/bg_chars/") == 0) reason = nullptr;   // main menu flying characters (item 72)
         if (reason && warnings++ < 20) printf("mods: %s: %s %s\n", id.c_str(), o.c_str(), reason);
     }
@@ -1082,10 +1083,7 @@ static bool roster_png(const std::string& path, int w, int h, const std::vector<
 static bool roster_blank_png(const std::string& path, int w, int h);
 static std::map<int, std::array<uint32_t, 3>> ro_big;   // menu number -> select AGS, room AGS, RHG (1-based pak entries)
 
-static void ro_force(const std::string& srel, const std::string& src, int& n) {   // a port file over Shared srel, above any mod
-    DScope ds_(40);
-    std::vector<std::string> vs;
-    mod_shared_targets(srel, 0, vs);
+static void ro_force_at(const std::vector<std::string>& vs, const std::string& src, int& n) {   // a port file over these files of the PACKFILE tree
     std::string real = link_real(src);   // a Shared file can be a link: mod files are read without resolving links
     std::error_code ec;
     uint64_t sz = std::filesystem::file_size(std::filesystem::u8path(real), ec);
@@ -1109,6 +1107,12 @@ static void ro_force(const std::string& srel, const std::string& src, int& n) { 
             if (q == nl) { e.sz = sz; e.date = date; }
         }
     }
+}
+static void ro_force(const std::string& srel, const std::string& src, int& n) {   // a port file over Shared srel, above any mod
+    DScope ds_(40);
+    std::vector<std::string> vs;
+    mod_shared_targets(srel, 0, vs);
+    ro_force_at(vs, src, n);
 }
 
 static int ro_count_png(const std::string& dir) {
@@ -1657,6 +1661,46 @@ static void stage_assets(const std::string& root_d) {
     printf("mapas: %d archivos de seleccion para %d mapas nuevos\n", files, nm);
 }
 
+// item 98 (a mod with DragonBalls/wheel.png): the main menu wheel gets the summon item, states N and N + 1 of its AGS 08 and three textures more
+int psp_db_state = -1;
+static bool png_cabecera_file(const std::string& fpath, int* w, int* h, int* colors);
+static void dragon_assets(const std::string& root_d) {
+    std::string icon;
+    for (auto& m : mod_active) { std::string f = root_d + "/" + m.first + "/DragonBalls/wheel.png"; if (icon.empty() && is_file(f)) icon = f; }
+    if (icon.empty()) return;
+    const std::string dir = "Menus/menu_main/", own = "../../games/ttt/dragonballs/label_";
+    std::string src = disc_dir + "/Packfile/" + dir + "08_mode_selector.ags";
+    auto mf = mod_files.find(lower(dir + "08_mode_selector.ags"));
+    if (mf != mod_files.end()) src = mf->second;
+    std::vector<uint8_t> in, out, old;
+    std::vector<ags::State> st;
+    if (!read_file(src, in, true) || !ags::parse(in, st) || st.size() < 16) { printf("esferas: la rueda del menu principal no se pudo leer (%s)\n", src.c_str()); return; }
+    int ns = (int)st.size(), t = 0, files = 0;
+    for (auto& s : st) for (auto& r : s.refs) { uint32_t id = ags::rd(in, r.pos + 4); if (id != 0xFFFFFFFFu) t = std::max(t, (int)id + 1); }
+    if (ns == 16) t = std::max(t, 12);   // an older wheel of a mod: the tournament's textures are there without states
+    const int ids[3] = {t, t + 1, t + 2};
+    if (!ags::add_item(in, ns >= 18 ? 16 : 14, ids, out)) { printf("esferas: la rueda del menu principal no se pudo ampliar (%d estados)\n", ns); return; }
+    std::string cache = disc_dir + "/cache/dragonballs", dst = cache + "/08_mode_selector.ags";
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(cache), ec);
+    if (!read_file(dst, old, true) || old != out) if (FILE* f = fopen(dst.c_str(), "wb")) { fwrite(out.data(), 1, out.size(), f); fclose(f); }
+    static const char* L[2][2] = {{"10_mode_selector_en.rhg", "en"}, {"11_mode_selector_es.rhg", "es"}};
+    for (auto& l : L) {
+        char n[3][32];
+        for (int k = 0; k < 3; k++) {   // 256x32 labels and 36x36 icon, or a multiple
+            int w = 0, h = 0, c = 0, one = k == 2 ? 36 : 256;
+            png_cabecera_file(k == 2 ? icon : own + (k ? "on_" : "off_") + l[1] + ".png", &w, &h, &c);
+            snprintf(n[k], sizeof n[k], "/%02d@%dx.png", ids[k] + 1, std::max(1, w / one));
+        }
+        ro_force_at({dir + l[0] + n[0]}, own + "off_" + l[1] + ".png", files);
+        ro_force_at({dir + l[0] + n[1]}, own + "on_" + l[1] + ".png", files);
+        ro_force_at({dir + l[0] + n[2]}, icon, files);
+    }
+    ro_force_at({dir + "08_mode_selector.ags"}, dst, files);
+    psp_db_state = ns;
+    printf("esferas: rueda del menu principal de %d a %d estados, texturas nuevas desde la %d\n", ns, ns + 2, t + 1);
+}
+
 // big render PNG of a character for the SZ portrait: a mod character's Roster big.png, else the select's RHG 184+n (a mod's Shared copy first)
 std::string psp_cr_file(const std::string& rel);
 std::string psp_big_png(int sysid) {
@@ -1820,6 +1864,7 @@ static void mods_init() {
     roster_assets(root_d);
     psp_boot_mark("mods: seleccion de personajes");
     { DScope d_(41); stage_assets(root_d); }
+    dragon_assets(root_d);
     psp_boot_mark("mods: seleccion de mapas");
     mod_enabled = !mod_files.empty();
     voice_resolve();

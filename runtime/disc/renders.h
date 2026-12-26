@@ -21,7 +21,7 @@ static const char* KIND[] = {"big", "mid", "small", "hud1", "hud2", "clash1", "c
 enum { K_BIG, K_MID, K_SMALL, K_HUD1, K_HUD2, K_CLASH1, K_CLASH2, K_N };
 static const int DMG = 64;   // colour + 64 = its damaged level 2 costume (big, HUD and clash only)
 static const int BIG_W = 272, BIG_H = 176;
-struct Src { float w, h, p[7]; float tw = 0; };   // tw: signature of the tweak the files were made with   // capture size; head x, y, waist x, y, mouth x, y (-1 none) in its pixels, head to waist distance over Goku's (world)
+struct Src { float w, h, p[7]; float tw = 0; uint32_t who = 0; };   // tw: signature of the tweak the files were made with   // capture size; head x, y, waist x, y, mouth x, y (-1 none) in its pixels, head to waist distance over Goku's (world)
 static std::mutex mx;
 static std::map<uint64_t, Src> pts;
 static std::atomic<bool> loaded[5] = {false, false, false, false, false};
@@ -273,6 +273,15 @@ static int derive(int q, int s, int c, const Img& src, const float* p, int mask 
     return n;
 }
 
+// whose render an index line is: the system ids of the mods' characters move when a character is added or removed
+static uint32_t who_of(int s) {
+    if (roster::vanilla(s)) return 1;
+    const roster::Char* c = roster::find(s);
+    if (!c) return 0;
+    uint32_t h = 2166136261u;
+    for (char ch : lower(c->key.empty() ? c->id : c->key)) h = (h ^ (uint8_t)ch) * 16777619u;
+    return h > 1 ? h : 2;
+}
 static std::mutex imx;
 static const int INDEX_VER = 6;   // the framing (render_frame.h) is part of the files: another version generates everything again
 static void index_write(int q) {
@@ -285,7 +294,7 @@ static void index_write(int q) {
         std::lock_guard<std::mutex> g(mx);
         for (auto& e : pts) if ((int)(e.first >> 40) == q) {
             const float* v = e.second.p;
-            fprintf(o, "%d %d %.0f %.0f %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f\n", (int)((e.first >> 8) & 0xFFFFFFFFu), (int)(e.first & 255), e.second.w, e.second.h, v[0], v[1], v[2], v[3], v[4], v[5], v[6], e.second.tw);
+            fprintf(o, "%d %d %.0f %.0f %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f %u\n", (int)((e.first >> 8) & 0xFFFFFFFFu), (int)(e.first & 255), e.second.w, e.second.h, v[0], v[1], v[2], v[3], v[4], v[5], v[6], e.second.tw, e.second.who);
         }
     }
     fclose(o);
@@ -300,20 +309,44 @@ static void index_load(int q) {
     FILE* f = fopen((dir(q) + "/index.txt").c_str(), "r");
     if (!f) return;
     char line[512];
-    int n = 0, ver = 0;
+    int n = 0, ver = 0, moved = 0;
     std::vector<std::pair<uint64_t, Src>> v;
     while (fgets(line, sizeof line, f)) {
         int s, c; Src e;
         if (!strncmp(line, "version ", 8)) ver = atoi(line + 8);
-        else if (sscanf(line, "%d %d %f %f %f %f %f %f %f %f %f %f", &s, &c, &e.w, &e.h, &e.p[0], &e.p[1], &e.p[2], &e.p[3], &e.p[4], &e.p[5], &e.p[6], &e.tw) >= 11) { v.push_back({key(q, s, c), e}); if (s == REF_SYS && c == 0) { memcpy(ref, e.p, sizeof ref); ref_ok = true; } }
+        else if (sscanf(line, "%d %d %f %f %f %f %f %f %f %f %f %f %u", &s, &c, &e.w, &e.h, &e.p[0], &e.p[1], &e.p[2], &e.p[3], &e.p[4], &e.p[5], &e.p[6], &e.tw, &e.who) >= 11) {
+            uint32_t w = who_of(s);
+            if (w && w != e.who && (e.who || s >= roster::SYS)) { moved++; continue; }   // another character has this id now
+            if (w) e.who = w;
+            v.push_back({key(q, s, c), e}); if (s == REF_SYS && c == 0) { memcpy(ref, e.p, sizeof ref); ref_ok = true; } }
     }
     fclose(f);
     if (ver != INDEX_VER) { printf("render: indice q%d de otra version (%d): se generan de nuevo\n", q, ver); return; }
     { std::lock_guard<std::mutex> g(mx); for (auto& e : v) { pts[e.first] = e.second; n++; } }
     printf("render: indice q%d, %d renders\n", q, n);
+    if (moved) printf("render: %d renders eran de otro personaje con el mismo id, se generan de nuevo\n", moved);
 }
 }
 
+// captures whose files are gone are forgotten, so they are made again
+void psp_render_scan(int q) {
+    gr::index_load(q);
+    if (gr::busy.load()) return;
+    std::set<std::string> f;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(std::filesystem::u8path(gr::dir(q)), ec), end; !ec && it != end; it.increment(ec)) f.insert(it->path().filename().u8string());
+    int n = 0;
+    std::lock_guard<std::mutex> g(gr::mx);
+    for (auto it = gr::pts.begin(); it != gr::pts.end();) {
+        if ((int)(it->first >> 40) != q) { ++it; continue; }
+        int c = (int)(it->first & 255);
+        std::string b = std::to_string((int)((it->first >> 8) & 0xFFFFFFFFu)) + "_" + std::to_string(c) + "_";
+        bool ok = true;
+        for (int k : {gr::K_BIG, gr::K_MID, gr::K_SMALL}) if ((k == gr::K_BIG || !c) && !f.count(b + gr::KIND[k] + ".png")) ok = false;
+        if (ok) ++it; else { it = gr::pts.erase(it); n++; }
+    }
+    if (n) { printf("render: %d renders del indice sin archivo\n", n); fflush(stdout); }
+}
 bool psp_render_have(int s, int c, int q) {   // made, and with the tweak the file now gives this character
     gr::index_load(q);
     float sig = gr::tweak_sig(gr::tweak_of(s));
@@ -331,7 +364,7 @@ void psp_render_save(int s, int c, int q, std::vector<uint32_t>&& px, int w, int
     gr::index_load(q);
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::u8path(gr::dir(q)), ec);
-    gr::Src e; e.w = (float)w; e.h = (float)h; e.tw = gr::tweak_sig(gr::tweak_of(s)); e.p[0] = p[0]; e.p[1] = p[1]; e.p[2] = p[2]; e.p[3] = p[3]; e.p[4] = p[4]; e.p[5] = p[5]; e.p[6] = p[8] > 0.1f ? p[8] : 1.0f;
+    gr::Src e; e.w = (float)w; e.h = (float)h; e.tw = gr::tweak_sig(gr::tweak_of(s)); e.who = gr::who_of(s); e.p[0] = p[0]; e.p[1] = p[1]; e.p[2] = p[2]; e.p[3] = p[3]; e.p[4] = p[4]; e.p[5] = p[5]; e.p[6] = p[8] > 0.1f ? p[8] : 1.0f;
     { std::lock_guard<std::mutex> g(gr::mx); gr::pts[gr::key(q, s, c)] = e; }
     if (s == gr::REF_SYS && c == 0) { memcpy(gr::ref, e.p, sizeof gr::ref); gr::ref_ok = true; }
     gr::busy++;
