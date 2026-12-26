@@ -723,43 +723,63 @@ static void tb_result(int side, float life) {
     tb.win = side; tb_e(side).life = life; tb_m().flags |= TM_DONE;
     printf("torneo: combate %d (ronda %d): gana el id %d al id %d\n", tb.match, tb.round + 1, tb_e(side).f.sys, tb_e(side ^ 1).f.sys);
 }
-// ---- reward window (BT3's "get" movie): the money, in TTT's D points
+// ---- reward window (BT3's "get" movie): the money, in TTT's D points, and the dragon ball (item 98)
 static TnMovie gw;
-static int gw_sum = 0;
+struct GwItem { bool ball; int v; };   // D points, or ball 0..6
+static std::vector<GwItem> gw_list;
+static size_t gw_i = 0;
+static int db_prize(int tour, int level, int second);   // dragonballs.inc: -1 none
 static bool gw_real() { const char* e = getenv("TTT_TOUR_FINAL"); return tn_cur[TL_TOP] == 0 || (e && *e == '1'); }   // test: the free one pays too
 static bool gw_due() { return gw_real() && tb_m().flags & TM_FINAL; }
-static void gw_give(int second) {
+static void gw_money(int second) {
     static auto rev = [](uint32_t v) { uint32_t r = 0; for (int i = 0; i < 32; i++) r |= (v >> i & 1) << (31 - i); return r; };   // the save keeps them bit reversed
     uint32_t p = psp_l32(0x08A7F708u);
-    gw_sum = tn_d.prize[tn_cur[TL_TOUR]][3 * second + std::min(2, std::max(0, tn_cur[TL_LEVEL]))];
-    if (gw_sum <= 0 || !guest_ptr(p)) { gw_sum = 0; return; }
-    uint32_t a = std::min(rev(psp_l32(p + 0x80)), 9999999u), b = std::min(a + (uint32_t)gw_sum, 9999999u);
+    int sum = tn_d.prize[tn_cur[TL_TOUR]][3 * second + std::min(2, std::max(0, tn_cur[TL_LEVEL]))];
+    if (sum <= 0 || !guest_ptr(p)) return;
+    uint32_t a = std::min(rev(psp_l32(p + 0x80)), 9999999u), b = std::min(a + (uint32_t)sum, 9999999u);
     psp_s32(p + 0x80, rev(b)); tn_paid = true;
-    printf("torneo: premio de %d puntos D (%s), %u -> %u\n", gw_sum, second ? "segundo puesto" : "campeon", a, b);
+    printf("torneo: premio de %d puntos D (%s), %u -> %u\n", sum, second ? "segundo puesto" : "campeon", a, b);
+    gw_list.push_back({false, sum});
 }
-static bool gw_open() {
-    if (gw_sum <= 0 || gw.t.empty()) return false;
-    fod::Movie& m = gw.m;
-    gw.on = true; m.go("fl_get_in"); tn_play("2_06");
+static void gw_give(int second) {
+    gw_list.clear(); gw_i = 0;
+    gw_money(second);
+    int b = db_prize(tn_cur[TL_TOUR], tn_cur[TL_LEVEL], second);
+    if (b >= 0) gw_list.push_back({true, b});
+}
+static bool gw_more() { return gw_i + 1 < gw_list.size(); }
+static bool gw_open() {   // the first prize opens the window, the next ones change it
+    if (gw_list.empty() || gw.t.empty()) return false;
+    if (gw.on) gw_i++;
+    gw.m.go(gw.on ? "fl_next_get" : "fl_get_in"); tn_play(gw_list[gw_i].ball ? "2_08" : "2_06");
+    gw.on = true;
     return true;
 }
 static void gw_set() {
     fod::Movie& m = gw.m;
-    m.uv("mc_icon_get_1_loop", 128, 64, 64, 64);
-    for (const char* n : {"mc_icon_get_2_loop", "mc_battle_text_base", "mc_text_base_1", "mc_dammy_text_1", "mc_dammy_text_2"}) m.show(n, false);
-    m.show("mc_text_base_2", true);
-    int v = gw_sum; char n[24];
-    for (int i = 0; i < 7; i++, v /= 10) { snprintf(n, sizeof n, "mc_pay_num_%d", i); m.show(n, v > 0 || !i); m.uv(n, v % 10 % 4 * 32.0f, v % 10 / 4 * 32.0f, 32, 32); }
+    const GwItem& g = gw_list[gw_i];
+    m.uv("mc_icon_get_1_loop", g.ball ? 192.0f : 128.0f, 64, 64, 64);
+    for (const char* n : {"mc_icon_get_2_loop", "mc_battle_text_base", "mc_text_base_1", "mc_dammy_text_1"}) m.show(n, false);
+    m.show("mc_text_base_2", true); m.show("mc_dammy_text_2", g.ball); m.mark("mc_dammy_text_2");
+    int v = g.v; char n[24];
+    for (int i = 0; i < 7; i++, v /= 10) { snprintf(n, sizeof n, "mc_pay_num_%d", i); m.show(n, !g.ball && (v > 0 || !i)); m.uv(n, v % 10 % 4 * 32.0f, v % 10 / 4 * 32.0f, 32, 32); }
 }
 static bool gw_end() { return !(gw.m.root.st & fod::ST_PLAY); }
 static void gw_draw() {
     if (!gw.on) return;
     TnXf m{TN_SX, TN_RX / 2, TN_SY, 0};
     tn_q.clear(); gw.m.draw(tn_q);
+    const GwItem& g = gw_list[gw_i];
     for (auto& q : tn_q) {
+        if (q.img == -2) {   // the prize's line
+            char s[40];
+            if (sm_lang()) snprintf(s, sizeof s, "Esfera de %d estrella%s", g.v + 1, g.v ? "s" : ""); else snprintf(s, sizeof s, "%d-Star Dragon Ball", g.v + 1);
+            sm_text_at(sm_text(s, 0, 260, 20, 1), 110, (q.p[0][1] + 7) * m.sy - 10, 260, 20, (uint32_t)std::min(255, q.c[3] * 255 / 128) << 24 | 0xFFFFFFu);
+            continue;
+        }
         if (q.img != 7) { tn_quad(gw, q, m); continue; }
         uint32_t w = (uint32_t)std::min(255, q.c[3] * 255 / 128) << 24 | 0x50E0FFu;
-        sm_text_at(sm_text(sm_lang() ? "\xC2\xA1Puntos D conseguidos!" : "D-Points obtained!", 0, 210, 22, 0), q.p[0][0] * m.sx + m.ox + 2, q.p[0][1] * m.sy + 6, 210, 22, w);
+        sm_text_at(sm_text(g.ball ? sm_lang() ? "\xC2\xA1" "Esfera conseguida!" : "Dragon Ball obtained!" : sm_lang() ? "\xC2\xA1Puntos D conseguidos!" : "D-Points obtained!", 0, 210, 22, 0), q.p[0][0] * m.sx + m.ox + 2, q.p[0][1] * m.sy + 6, 210, 22, w);
     }
 }
 static void tb_talker(int l) {
@@ -864,7 +884,7 @@ static void tb_seq(const Ctx& c, bool ok, bool st) {
         case 0xFF: tn_hush(); tb_window(false); title.go("fl_yusyo_out"); gw_give(0); tb_seqn = 0x100; break;
         case 0x101: case 0x164: if (gw_open()) tb_seqn++; else { tb_seqn = 0; tb_leave(15, 0); } break;
         case 0x102: case 0x165: if (gw_end()) tb_seqn++; break;
-        case 0x103: case 0x166: if (go) { snd(); gw.m.go("fl_get_out"); tb_seqn++; } break;
+        case 0x103: case 0x166: if (go) { snd(); if (gw_more()) tb_seqn -= 2; else { gw.m.go("fl_get_out"); tb_seqn++; } } break;
         case 0x104: case 0x167: if (gw_end()) { gw.on = false; tb_seqn = 0; tb_leave(15, 0); } break;
         case 0x161: if (go) { snd(); tb_seqn = 0x162; } break;
         case 0x162: tb_fl |= BF_SECOND; title.go("fl_jyunyusyo_in"); gw_give(1); tb_seqn = 0x163; break;

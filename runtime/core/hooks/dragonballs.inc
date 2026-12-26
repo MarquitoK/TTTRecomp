@@ -1,7 +1,7 @@
 // Item 98, dragon balls of BT3 (mod with a DragonBalls folder): the balls owned, drawn in the main menu
 struct DbSave { int balls = 0; };   // bits 0-6, as BT3's unlockFlags
 static DbSave db_s;
-static bool db_easy() { static const bool v = getenv("TTT_DB_STORY") != nullptr; return v; }   // tests: free battle counts as story, every object holds the ball, own file
+static bool db_easy() { static const bool v = getenv("TTT_DB_STORY") != nullptr; return v; }   // tests: free battle counts as story, every object and tournament gives the ball, own file
 static std::string db_path() { const char* e = getenv("TTT_SAVE_DIR"); return std::string(e && *e ? e : "save") + (db_easy() ? "/dragonballs_test.txt" : "/dragonballs.txt"); }
 static bool db_on() {
     static int v = -1; static uint32_t at = 0;
@@ -23,6 +23,17 @@ static void db_load() {
 static int db_test = -1;
 static int db_balls() { db_load(); return db_test >= 0 ? (1 << db_test) - 1 : db_s.balls; }
 static bool db_seven() { return db_on() && db_balls() == 0x7F; }
+// prize of a tournament, BT3's Bracket_DrawDragonBall: a random missing ball, by tournament (4 = Yamcha), place and level
+static int db_prize(int tour, int level, int second) {
+    static const int P[2][2][3] = {{{20, 30, 40}, {5, 10, 15}}, {{40, 50, 60}, {15, 20, 25}}};
+    if (!db_on() || db_balls() == 0x7F) return -1;
+    int own = db_balls(), n = 0, miss[7], pc = db_easy() ? 100 : P[tour == 4][second != 0][std::min(2, std::max(0, level))], r = rand() % 100;
+    for (int i = 0; i < 7; i++) if (!(own >> i & 1)) miss[n++] = i;
+    int b = r < pc ? miss[rand() % n] : -1;
+    if (b >= 0) { db_s.balls |= 1 << b; db_store(); }
+    printf("esferas: premio del torneo %d (%s, nivel %d): sale %d de %d%%, %s %d (0x%02X)\n", tour, second ? "segundo puesto" : "campeon", level, r, pc, b >= 0 ? "esfera" : "sin esfera", b + 1, db_s.balls);
+    return b;
+}
 static bool db_visit() {
     if (!db_on()) return false;
     if (const char* e = getenv("TTT_DB_BALLS")) if (*e) {
