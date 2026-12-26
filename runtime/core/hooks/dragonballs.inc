@@ -1,7 +1,8 @@
 // Item 98, dragon balls of BT3 (mod with a DragonBalls folder): the balls owned, drawn in the main menu
 struct DbSave { int balls = 0; };   // bits 0-6, as BT3's unlockFlags
 static DbSave db_s;
-static std::string db_path() { const char* e = getenv("TTT_SAVE_DIR"); return std::string(e && *e ? e : "save") + "/dragonballs.txt"; }
+static bool db_easy() { static const bool v = getenv("TTT_DB_STORY") != nullptr; return v; }   // tests: free battle counts as story, every object holds the ball, own file
+static std::string db_path() { const char* e = getenv("TTT_SAVE_DIR"); return std::string(e && *e ? e : "save") + (db_easy() ? "/dragonballs_test.txt" : "/dragonballs.txt"); }
 static bool db_on() {
     static int v = -1; static uint32_t at = 0;
     uint32_t vb = psp_l32(0x08A78E14u);
@@ -119,4 +120,76 @@ static void db_draw(Ctx& c) {
     bh_end();
     mpm_call(c, 0x08838120u, list);
     mpm_call(c, 0x08837F54u, 0x08B4E690u, list, 0);
+}
+
+// Story mode: BT3's rule (BtlStage_DestroyObj). A battle holds the lowest missing ball; an object broken by the player gives it 1 time in 8, kept if the battle is won.
+// The game still has this code at 0x089B8210, but its HUD mark writes through a pointer that is never set: its pending ball (setup +0x20) stays 0 and the port does it
+struct DbBattle { bool on = false, got = false, kept = false; int pend = 0, ph = -1, broken = 0; };
+static DbBattle db_b;
+static BhTex db_mk{0, 0, 0};
+static uint32_t db_objs(int* n) {
+    uint32_t st = psp_l32(0x08A7E678u);
+    if (!guest_ptr(st)) return 0;
+    *n = (int)psp_l32(st + 0x58);
+    uint32_t o = psp_l32(st + 0x5C);
+    return guest_ptr(o) && *n > 0 && *n <= 256 ? o : 0;
+}
+static void db_mark_free() { if (db_mk.a) { psp_free(db_mk.a); db_mk.a = 0; } }
+static void db_mark_load() {
+    std::vector<uint32_t> s, px(64 * 64, 0); int w = 0, h = 0;
+    if (db_mk.a || !sm_file(psp_cr_file("DragonBalls/mark.png"), s, &w, &h) || w != 32 || h != 32) return;
+    uint32_t a = psp_alloc_try(64 * 64 * 4);
+    if (!a) return;
+    db_twice(s, w, h, px.data(), 64);
+    tn_edges(px, 64, 64);
+    memcpy(psp_p(a), px.data(), px.size() * 4);
+    db_mk = {a, 64, 64, 64, 64};
+}
+static void db_tick(const Ctx& c) {
+    uint32_t m = psp_l32(0x08A7EA50u), sc = guest_ptr(m) ? psp_l32(m + 0x10) : 0;
+    if ((sc != 5 && !(db_easy() && sc == 6)) || psp_l32(0x08B48A28u) != 0 || !db_on()) {
+        if (db_b.on) { db_b = DbBattle(); db_mark_free(); }
+        return;
+    }
+    int ph = bh_phase();
+    if (ph < 0 || ph > 7) return;
+    if ((!db_b.on || (ph < 3 && db_b.ph >= 3)) && ph <= 4 && battle_active()) {   // a battle starts, or starts again
+        db_b = DbBattle(); db_b.on = true;
+        int own = db_balls(), n = 0;
+        for (int i = 6; i >= 0; i--) if (!(own >> i & 1)) db_b.pend = i + 1;
+        db_objs(&n);
+        if (db_b.pend) { db_mark_load(); if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE); }
+        printf("esferas: combate de historia en %s, %d objetos rompibles, esfera pendiente %d\n", dc_map_name(c, 1).c_str(), n, db_b.pend);
+    }
+    if (!db_b.on) return;
+    if (ph != db_b.ph) {
+        db_b.ph = ph;
+        if (ph >= 5) printf("esferas: fase %d, resultado %u, esfera %s\n", ph, psp_l32(0x08B49028u), db_b.got ? "encontrada" : "no");
+    }
+    if (db_b.got && !db_b.kept && (psp_l32(0x08B49028u) & 3) == 1) {
+        db_b.kept = true;
+        db_s.balls |= 1 << (db_b.pend - 1);
+        db_store();
+        printf("esferas: combate ganado, esfera %d guardada (0x%02X)\n", db_b.pend, db_s.balls);
+    }
+}
+static void db_break(Ctx& c, void (*orig)(Ctx&)) {
+    int who = (int)c.r[4], idx = (int)c.r[5], n = 0;
+    uint32_t t = db_b.on && db_b.pend && !db_b.got ? db_objs(&n) : 0, o = t && idx >= 0 && idx < n ? t + 0x50u * (uint32_t)idx : 0;
+    if (!o || (psp_l32(o) & 1)) { orig(c); return; }
+    orig(c);
+    if (!(psp_l32(o) & 1)) return;
+    bool cpu = who < 0 || (mpm_call(c, 0x0898FCA0u, (uint32_t)who) & 0xFF), marked = false;
+    for (int i = 0; i < n; i++) marked = marked || (psp_l32(t + 0x50u * (uint32_t)i + 0x34) & 0x20000000u);   // BT3 maps say which objects can hold it; TTT's say nothing
+    bool can = !marked || (psp_l32(o + 0x34) & 0x20000000u);
+    db_b.got = !cpu && can && (db_easy() || ((rand() >> 8) & 7) == 0);
+    printf("esferas: objeto %d de %d roto por %s%s%s\n", idx + 1, n, who < 0 ? "una rafaga" : cpu ? "la CPU" : "el jugador", can ? "" : ", sin marca de esfera", db_b.got ? ", tiene la esfera" : "");
+    if (db_b.got) mpm_call(c, 0x088530B4u, 0, 0x891A);   // BT3's sound, in the empty entry TTT left for it (sfx_empty_2)
+}
+static void db_mark() {
+    if (!db_b.got || !db_mk.a || bh_vpass >= 0 || bh_phase() < 4 || bh_phase() > 5) return;
+    float y = !bh_on ? 36.0f : bh_sz ? 42.0f : 53.0f * BH_SY, h = 32.0f * BH_SY, w = 32.0f * BH_SX;
+    bh_begin(true);
+    bh_quad(&db_mk, 0, 64, 0, 64, 240 - w / 2, 240 + w / 2, y - h / 2, y + h / 2);
+    bh_end();
 }

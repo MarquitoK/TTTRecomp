@@ -2207,7 +2207,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A0A0A0u) { sm_cursor(c, orig); return; }
     if (dir == 0x08A05634u) { if (!mp_stage_draw(c)) orig(c); return; }
     if (dir == 0x089FA64Cu) { if (!mz_help(c)) orig(c); return; }
-    if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); bm_tick(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); ip_trace(c); }
+    if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); bm_tick(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); db_tick(c); ip_trace(c); }
     if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); db_draw(c); orig(c); return; }
     if (dir == 0x089D1B94u && c.r[31] == 0x08A268F0u) { ai_pause_panel(c, orig); return; }   // training pause CPU level list cursor bar (ai_master.inc)
     if (dir == 0x089D1B94u && c.r[31] == 0x089F228Cu && bh_tw_band(c, orig)) return;   // technique window band (BT3 HUD)
@@ -2224,6 +2224,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         ld_tick(); psp_disc_reload_poll(ld_on || net_online_on()); sn_tick();
         if (psp_l32(0x08A78E14u) - s3d_a1a0_vb > 2) { cv_tick(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); }   // net session (scene 8, mode 8 in its select): the main loop skips 0x0881A1A0, the 3D views tick from the local pad read
     }
+    if (dir == 0x089B8210u) { db_break(c, orig); return; }
     if (dir == 0x088566C4u) { rs_result(c); tr_result(c); orig(c); return; }
     if (dir == 0x08819FA0u) { nc_take(c.r[4]); orig(c); return; }
     if ((dir == 0x0881A140u || dir == 0x08905008u) && ws_wrap(dir, c, orig)) return;

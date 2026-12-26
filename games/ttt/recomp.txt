@@ -42,6 +42,7 @@
 0x0891A464 0x08919EB4 0x0891A49C  # fighter camera cut request, fighter demo camera update, cut end: pre-animation CMAN (wrappers60.inc pc_*)
 0x089A6F28                        # stage collision BVH descent: depth guard (a cycle in the map data overflowed the stack)
 0x089DC2A0                        # HUD clash prompt
+0x089B8210                        # breakable stage object destroyed (fighter, object): story mode dragon ball (dragonballs.inc)
 0x0880E0C8                        # bone-matrix block size of objects (bone_room)
 0x08981C7C 0x089A42B0 0x08949B78 0x0894AFE4  # Kaio-ken by levels: skill apply, skill cost, end, fighter tick (kaioken.inc)
 0x0899F598 0x0899F488 0x0899F510 0x08988404  # Kaio-ken: ki regen, ki charge rates, action check (charge input) (kaioken.inc)

@@ -5,6 +5,7 @@ static bool hud_on = false;
 static void bh_battle_start(bool want, int lay, bool wlan);
 static bool bh_bar(const Ctx& c, uint32_t o, int idx);
 static bool bh_timer(uint32_t tobj);
+static void db_mark();   // dragonballs.inc: ball found in this battle, under the timer
 static bool bh_skip_node(uint32_t node);
 static bool bh_senzu(const Ctx& c, uint32_t o, int idx);
 static void ot_team(uint32_t o, int idx);
@@ -833,7 +834,7 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         orig(c);
         return true;
     }
-    if (dir == 0x089F4990u) { hud_timer(psp_l32(c.r[4] + 0x94)); if (bh_timer(c.r[4])) return true; orig(c); return true; }
+    if (dir == 0x089F4990u) { hud_timer(psp_l32(c.r[4] + 0x94)); if (!bh_timer(c.r[4])) orig(c); db_mark(); return true; }
     if (dir == 0x089E2D58u || dir == 0x089E2BB4u) {   // bar of one fighter unloaded / reloaded (transformation): opponents' portrait
         uint32_t fi = c.r[5];
         if (dir == 0x089E2D58u)

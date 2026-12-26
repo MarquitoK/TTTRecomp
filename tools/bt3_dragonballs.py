@@ -419,7 +419,7 @@ def main():
             else:
                 say('FALTA el sonido %d_%02d' % (k, i))
     g, voc = next(iter(discs.values()))[2:]
-    jobs = [(os.path.join(out, 'Music', 'wish.wav'), crb.leer(g, voc[MUSIC - tn.AFS2])), (os.path.join(out, 'Sounds', 'pick.wav'), crb.leer(g, voc[PICK - tn.AFS2]))]
+    jobs = [(os.path.join(out, 'Music', 'wish.wav'), crb.leer(g, voc[MUSIC - tn.AFS2])), (os.path.join(root, 'Packfile', 'General_Audios', 'SFX', 'sfx_empty_2.wav'), crb.leer(g, voc[PICK - tn.AFS2]))]
     for lang, path in packs.items():
         v = lang_voices(discs, lang)
         if v:
