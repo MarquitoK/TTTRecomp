@@ -16,9 +16,18 @@ static bool wi_shown() { return wi.ph != WP_OFF && psp_l32(0x08A78E14u) - wi.see
 static void wi_ask() { wi.want = true; }
 static int wi_n() { return (int)wi.w.size(); }
 static int wi_at(int i) { int n = wi_n(); return ((i % n) + n) % n; }
-static void wi_say(int l) { tn_say = l; tn_sayt = 0; tn_voiced = false; }
+static void wi_say(int l) {
+    char b[16];
+    snprintf(b, sizeof b, "dbw_line_%02d", l);
+    tn_say = l; tn_sayt = 0; tn_voiced = psp_cr_voice(b) >= 0;
+    if (tn_voiced) cr_vplay_file(b, 5);
+}
+static void wi_music(const Ctx& c, bool on) { int id = psp_cr_voice("dbw_wish"); cr_music(c, on, id >= 0 ? (uint32_t)id : 0x112Au); }
 static void wi_close(const Ctx& c, const char* why) {
     printf("esferas: pantalla de deseos cerrada (%s), %d fotogramas, %d dibujos\n", why, wi.frames, wi.draws);
+    if (cr_vplay && psp_l32(CR_SND)) mpm_call(c, 0x0883A5A4u, psp_l32(CR_SND), 1);
+    cr_vstop(); cr_vkill = false;
+    wi_music(c, false);
     if (wi.me) {
         mpm_call(c, 0x089CFD08u, mpm_root(), wi.me);
         for (uint32_t ch : {wi.hdr, wi.nav}) {
@@ -277,6 +286,8 @@ static void wi_frame(const Ctx& c) {
     if (wi.ph == WP_OFF) return;
     uint32_t vb = psp_l32(0x08A78E14u), dv = std::min(vb - wi.vb, 8u);
     wi.vb = wi.seen = vb; wi.frames++;
+    cr_vtick(c);
+    if (wi.ph != WP_LOAD) wi_music(c, wi.ph != WP_OUT);
     if (wi.ph == WP_LOAD) {
         psp_gpu_fade(1, 1);
         if (!wi.loaded) return;
