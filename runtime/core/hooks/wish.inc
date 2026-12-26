@@ -514,11 +514,6 @@ static void wi_frame(const Ctx& c) {
     }
 }
 
-// half a texel inside its cell: the smoothing took the colour of the next cell, or of the opposite edge, into a thin line
-static void wi_quad(const TnMovie& v, fod::Quad q, const TnXf& f) {
-    if (q.img >= 0) { q.uv[0] += 0.5f; q.uv[1] += 0.5f; q.uv[2] -= 0.5f; q.uv[3] -= 0.5f; }
-    tn_quad(v, q, f);
-}
 static const TnXf WI_MID = {TN_SX, TN_RX / 2, TN_SY, 0};
 static uint32_t wi_col(const fod::Quad& q, float k = 1) { uint32_t g = (uint32_t)(255 * k); return (uint32_t)std::min(255, q.c[3] * 255 / 128) << 24 | g << 16 | g << 8 | g; }
 static void wi_text(const Ctx& c, const fod::Quad& q, const std::string& s, float x, float y, float room, int buf, float k = 1) {   // x, y = middle of the line's left edge
@@ -557,11 +552,11 @@ static void wi_list_draw(const Ctx& c) {
     auto plate = [&](const fod::Quad& q) { int r = 0; return q.top >= 0 && sscanf(m.clips[(size_t)q.top].name.c_str(), WI_ROW, &r) == 1 ? r : 0; };
     const uint32_t Y0 = (uint32_t)(106 * TN_SY), H = (uint32_t)(180 * TN_SY + 0.5f);
     bh_begin();
-    for (auto& q : tn_q) if (q.img != -2 && !plate(q)) wi_quad(wi.list, q, WI_MID);
+    for (auto& q : tn_q) if (q.img != -2 && !plate(q)) tn_quad(wi.list, q, WI_MID);
     bh_end();
     mpm_call(c, 0x08A6495Cu, 0, Y0, 480, H);
     bh_begin();
-    for (auto& q : tn_q) if (q.img != -2 && plate(q)) wi_quad(wi.list, q, WI_MID);
+    for (auto& q : tn_q) if (q.img != -2 && plate(q)) tn_quad(wi.list, q, WI_MID);
     bh_end();
     for (auto& q : tn_q) if (int r = q.img == -2 ? plate(q) : 0) { const Wish& w = wi.w[(size_t)row(r - 1)]; wi_text(c, q, w.name, q.p[0][0] * TN_SX + WI_MID.ox + 4, (q.p[0][1] + 9) * TN_SY, 262, r - 1, w.own ? 0.5f : 1.0f); }
     mpm_call(c, 0x08A6495Cu, 0, 0, 480, 272);
@@ -577,7 +572,7 @@ static void wi_conf_draw() {
     }
     tn_q.clear(); m.draw(tn_q);
     bh_begin();
-    for (auto& q : tn_q) wi_quad(wi.conf, q, WI_MID);
+    for (auto& q : tn_q) tn_quad(wi.conf, q, WI_MID);
     bh_end();
 }
 static void wi_help_draw(const Ctx& c) {
@@ -591,7 +586,7 @@ static void wi_help_draw(const Ctx& c) {
     tn_q.clear(); m.draw(tn_q);
     const TnXf full{480.0f / 512.0f, 0, TN_SY, 0};
     bh_begin();
-    for (auto& q : tn_q) if (q.img != -2) wi_quad(wi.help, q, q.img == 0 ? full : WI_MID);
+    for (auto& q : tn_q) if (q.img != -2) tn_quad(wi.help, q, q.img == 0 ? full : WI_MID);
     bh_end();
     uint32_t font = psp_l32(0x08A78EECu);
     for (auto& q : tn_q) {

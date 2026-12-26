@@ -196,8 +196,12 @@ static bool tn_arrow(const TnMovie& v, const fod::Quad& q, const TnXf& f) {
     if (uint32_t a = (uint32_t)std::min(255, q.c[3] * 255 / 128)) bh_quad(t, 0, (float)t->ow, 0, (float)t->oh, x - w / 2, x + w / 2, y - h / 2, y + h / 2, a << 24 | 0xFFFFFFu);
     return true;
 }
-static void tn_quad(const TnMovie& v, const fod::Quad& q, const TnXf& f) {   // PS2 colours: 128 = the texture as it is, more adds light
+static void tn_quad(const TnMovie& v, fod::Quad q, const TnXf& f) {   // PS2 colours: 128 = the texture as it is, more adds light
     if (tn_arrow(v, q, f)) return;
+    if (q.img >= 0) for (int i = 0; i < 2; i++) {   // half a texel inside its cell: the smoothing took the colour of the next cell, or of the opposite edge, into a thin line
+        float d = q.uv[i + 2] - q.uv[i], k = d > 1 ? 0.5f : d < -1 ? -0.5f : 0.0f;
+        q.uv[i] += k; q.uv[i + 2] -= k;
+    }
     const BhTex* t = nullptr;
     if (q.img < 0) t = sm_white();
     else if (!v.t[(size_t)q.img].empty()) { auto& n = v.t[(size_t)q.img]; t = tn_tex(n[(size_t)std::min(std::max(q.sub, 0), (int)n.size() - 1)]); }
@@ -236,11 +240,11 @@ static int tn_saylen() { return tn_say >= 0 && tn_say < (int)tn_d.line.size() ? 
 static bool tn_idle() { return tn_voiced && tn_say >= 0 ? tn_sayt > 3600 || (cr_vname.empty() && !cr_vplay) : tn_sayt >= tn_saylen(); }
 static bool tn_speaks() { return tn_w && tn_voiced && tn_say >= 0 && !tn_idle(); }
 static int tn_mouth() { return tn_say < 0 || tn_idle() ? 1 : tn_voiced ? !(psp_lip_dir("menus/tournament_voices") > 0) : tn_sayt / 6 % 2; }   // 0 open
-// TTT's description box (state 3 of the multiplayer selector) behind the text, moved by BT3's window
+// TTT's description box (state 5 of the multiplayer selector) behind the text, moved by BT3's window
 static uint32_t tn_box = 0, tn_boxr = 0;
 static void tn_box_make(const Ctx& c, uint32_t hnd, uint32_t root) {
     tn_box = hnd && root ? mpm_alloc(c, 0x54) : 0; tn_boxr = root;
-    if (tn_box) { mpm_call(c, 0x089D1EE8u, tn_box, hnd, 3, 3); mpm_state(c, tn_box, 3); }
+    if (tn_box) { mpm_call(c, 0x089D1EE8u, tn_box, hnd, 5, 5); mpm_state(c, tn_box, 5); }
 }
 static void tn_box_free(const Ctx& c) { if (tn_box) mpm_call(c, 0x089D248Cu, tn_box, 3); tn_box = tn_boxr = 0; }
 static float tn_box_draw(const Ctx& c, float dy) {   // returns its top
