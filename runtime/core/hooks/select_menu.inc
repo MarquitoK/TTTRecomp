@@ -799,7 +799,7 @@ static void mp_open(const Ctx& c, uint32_t o) {
     mp.on = true; mp.cur = o;
     { static int n = 0; if (n < 12) { n++; printf("sel81: fase de mapa: abre, cursor 0x%08X estado %d mando %d\n", o, (int)psp_l32(o + 0x78), (int)(psp_l32(o + 0x80) & 3)); } }
     int n = st_get().n;
-    for (int i = 0; i < n; i++) if (mpm_call(c, 0x08A07220u, o, (uint32_t)i)) mp.ids.push_back(i);
+    for (int i = 0; i < n; i++) if (mpm_call(c, 0x08A07220u, o, (uint32_t)i)) mp.ids.push_back(i); else if (st_closed(i)) mp.ids.push_back(-2 - i);   // closed: shown, the cursor skips it
     mp.ids.push_back(n);
     mp.rows = ((int)mp.ids.size() + MP_COLS - 1) / MP_COLS;
     uint32_t b = mp_blk();
@@ -996,7 +996,7 @@ static void mz_help_sync(const Ctx& c) {   // the entry runs when the page asks:
     if (mz_hst != on) { mz_hst = on; if (on) mz_help_set(c, mz_hbar, on); }
 }
 static int mz_count(int t) { return t == 0 ? (int)mz.rules.size() : t == 1 ? (int)mz.cells.size() : psp_songs_n(); }
-static bool mz_pick(int t, int k) { return t != 0 || mz.rules[(size_t)k].kind != 2; }   // team headers are not rows to stand on
+static bool mz_pick(int t, int k) { return t == 0 ? mz.rules[(size_t)k].kind != 2 : t != 1 || mz.vars[(size_t)k][0] >= 0; }   // team headers and closed maps are not rows to stand on
 static void mz_song(Ctx& c, int s) {   // preview as the game's music row (0x0883A430, id 0x112E + song)
     mz.song = s;
     Ctx c2 = c; c2.r[4] = psp_l32(0x08A78EE8u); c2.r[5] = 0; c2.r[6] = 0; c2.r[7] = (uint32_t)psp_song_entry(s); c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
@@ -1005,11 +1005,12 @@ static void mz_song(Ctx& c, int s) {   // preview as the game's music row (0x088
 static void mz_open(Ctx& c) {
     uint32_t o = sm.drv, b = mp_blk();
     int n = st_get().n, st0 = (int)psp_l32(b);
-    std::vector<int> av;
-    for (int i = 0; i < n; i++) if (mpm_call(c, 0x08A07220u, o, (uint32_t)i)) av.push_back(i);
+    std::vector<int> av, all;
+    for (int i = 0; i < n; i++) if (mpm_call(c, 0x08A07220u, o, (uint32_t)i)) { av.push_back(i); all.push_back(i); } else if (st_closed(i)) all.push_back(i);
     auto has = [&](int m) { return std::find(av.begin(), av.end(), m) != av.end(); };
     mz.cells.clear(); mz.vars.clear(); mz.vsel.clear();
-    for (int i : av) {
+    for (int i : all) {
+        if (!has(i)) { mz.cells.push_back(i); mz.vars.push_back({-2 - i}); mz.vsel.push_back(0); continue; }
         const std::vector<int>* g = stages::variants_of(i);
         if (g && (*g)[0] != i && has((*g)[0])) continue;   // a variant lives in its base cell
         std::vector<int> v{i};
@@ -2558,7 +2559,7 @@ static void mp_draw(const Ctx& c) {
             return;
         } else {
             int m = mp_id(r, i);
-            if (m < 0) { if (r * MP_COLS + i >= (int)mp.ids.size()) return; q(sm_piece("cell_x"), x + 2 * k, y + 2 * k, -1, -1, s); }
+            if (m < 0) { if (r * MP_COLS + i >= (int)mp.ids.size()) return; q(sm_small(SM_LOCKED), x + 2 * k, y + 2 * k, 46 * k, 30 * k, s); }
             else q(mp_img(m, 1), x + 2 * k, y + 2 * k, 46 * k, 30 * k, s);
         }
         q(sm_piece("cell_frame"), x, y, -1, -1, s);
@@ -2806,7 +2807,8 @@ static void mz_draw(const Ctx& c) {
         float edge = sm_cl(std::min(r + 1, MZ_VIS - r));   // rows fade at the list's ends while it scrolls
         float ra = a * ea * edge;
         if (ra <= 0.003f) continue;
-        uint32_t C = sm_a(ra);
+        bool shut = tb == 1 && mz.vars[(size_t)k][0] < 0;
+        uint32_t C = sm_a(ra, shut ? 0x707070 : 0xFFFFFF);
         if (tb == 0 && mz.rules[(size_t)k].kind == 2) {   // team header
             int tm = mz.rules[(size_t)k].idx;
             mz_txt(l ? (tm ? "Equipo B" : "Equipo A") : (tm ? "Team B" : "Team A"), 3, 40 + ex, y + 2, 80, 7.5f, 0, sm_a(ra, tm ? 0xFFB08A : 0x9FD4FF));
@@ -2824,7 +2826,8 @@ static void mz_draw(const Ctx& c) {
             sm_at(mz_piece("arrow_r"), x + 134 + bl + (mz.adir > 0 ? push : 0), y + 2.5f, 4, 6, C);
         }
         float vo = on && arr ? 6 * mz.adir * (1 - af) * (1 - af) : 0;   // the value slides in from the side it came
-        if (tb == 1) mz_txt(stages::name_of(mz.vars[(size_t)k][(size_t)mz.vsel[(size_t)k]], l), 3, x + 12 + vo, y + 1.5f, 117, 8, 1, C);
+        if (shut) mz_txt("???", 3, x + 12, y + 1.5f, 117, 8, 1, C);
+        else if (tb == 1) mz_txt(stages::name_of(mz.vars[(size_t)k][(size_t)mz.vsel[(size_t)k]], l), 3, x + 12 + vo, y + 1.5f, 117, 8, 1, C);
         else if (tb == 2) mz_txt(song(k), 3, x + 12, y + 1.5f, 117, 8, 1, C);
         else {
             const MzRow& q = mz.rules[(size_t)k];

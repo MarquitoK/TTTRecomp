@@ -4,7 +4,7 @@
 #include "disc/stages_def.h"
 int psp_stage_base();
 
-struct StageState { bool ready = false; int n = 10, base = -1; std::vector<uint8_t> tour; };
+struct StageState { bool ready = false; int n = 10, base = -1; std::vector<uint8_t> tour, own; std::vector<int> lk; };   // lk: number among the closed maps (-1 open), own: already given
 static StageState stg;
 static int st_shown = -1;   // map under the cursor of the stage select (item 33), Random keeps the previous one
 static int st_cur = -1;     // cell under the cursor, Random included (map select 3D)
@@ -27,6 +27,7 @@ static StageState& st_get() {
             stg.n = stages::OLD + (int)d.maps.size();
             int nt = ot;
             for (size_t j = 0; j < d.maps.size(); j++) if (d.maps[j].tour) { stg.tour[stages::OLD + j] = 1; nt++; }
+            for (int j = 0, k = 0; j < (int)d.maps.size(); j++) { stg.lk.push_back(d.maps[(size_t)j].unlocked ? -1 : k++); stg.own.push_back(0); }
             printf("mapas: %d mapas en la seleccion (%d nuevos, %d con reglas de torneo), Random en %d\n", stg.n, stg.n - stages::OLD, nt, stg.n);
         } else printf("mapas: %d mapas originales con reglas de torneo\n", ot);
     }
@@ -119,6 +120,22 @@ static const uint32_t ST_TOUR_RA[] = {
     0x08965BC8, 0x08969E34, 0x0896A34C, 0x0896A588, 0x0896D0CC, 0x08971808, 0x08972BB4, 0x089785E0, 0x089789C4, 0x0897B874,
     0x0897C418, 0x0897CEBC, 0x0897E430, 0x0897F14C, 0x0897FD5C, 0x08980484, 0x08980B58, 0x0898112C, 0x08981944, 0x089943D4};
 
+// closed map not given yet: shown with the locked mark
+static bool st_closed(int i) { StageState& g = st_get(); size_t j = (size_t)(i - stages::OLD); return i >= stages::OLD && j < g.lk.size() && g.lk[j] >= 0 && !g.own[j]; }
+// the closed maps take bits 10.. of the save's map word: a net room shares the whole word, so every machine draws from the same maps
+static void st_sync(bool (*has)(const std::string&)) {
+    StageState& g = st_get();
+    uint32_t s = psp_l32(0x08A7F708u);
+    auto& m = stages::defs().maps;
+    for (size_t j = 0; j < g.lk.size(); j++) {
+        if (g.lk[j] < 0) continue;
+        g.own[j] = has(m[j].id);
+        if (g.lk[j] >= 22 || s < 0x08800000u || s >= 0x10000000u) continue;
+        uint32_t bit = 1u << (stages::OLD + g.lk[j]), v = psp_l32(s + 0x21A4);
+        psp_s32(s + 0x21A4, g.own[j] ? v | bit : v & ~bit);
+    }
+}
+
 static bool st_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A03C0Cu) {   // constructor: the tail arrays start empty
         orig(c);
@@ -148,9 +165,16 @@ static bool st_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         return true;
     }
     if (g.base < 0) return false;
-    if (dir == 0x08A07170u) {   // availability: new maps are always offered
+    if (dir == 0x08A07170u) {   // availability: new maps are offered unless they are closed
         uint32_t i = c.r[5];
-        if (i >= (uint32_t)stages::OLD && i < (uint32_t)g.n) { c.r[2] = 1; return true; }
+        if (i >= (uint32_t)stages::OLD && i < (uint32_t)g.n) {
+            int k = g.lk[i - stages::OLD];
+            if (k >= 0 && (c.r[4] & 0xFF)) {   // net: the room's word
+                uint32_t r = hud_guest(c, 0x08811930u, hud_guest(c, 0x08811A58u, 0));
+                c.r[2] = k < 22 && r >= 0x08800000u && r < 0x10000000u && psp_l32(r + 0xC) >> (stages::OLD + k) & 1;
+            } else c.r[2] = k < 0 || g.own[i - stages::OLD];
+            return true;
+        }
         return false;
     }
     if (dir == 0x08858764u) {

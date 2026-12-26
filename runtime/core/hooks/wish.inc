@@ -2,10 +2,10 @@
 static const int WI_TITLE = 207;   // title of the header in the multiplayer pak, as TN_TITLE
 enum { WP_OFF, WP_LOAD, WP_TALK, WP_SELECT, WP_CONFIRM, WP_DETAIL, WP_GET, WP_BYE, WP_CLOSE, WP_OUT };
 enum { WK_ITEM, WK_MAP, WK_CHARA, WK_MONEY };
-struct Wish { int kind, id; std::string name, desc; int cls, cost, type; };
+struct Wish { int kind, id; std::string name, desc; int cls, cost, type; bool own = false; std::string form; };   // own: already given, dimmed
 struct WishScreen {
     int ph = WP_OFF, dragon = 0, most = 1, granted = 0, cur = 0, top = 0, out = 0, yes = 1, wait = 0, timer = 0, frames = 0, draws = 0, age = 0, bar = 0;
-    bool want = false, scrolled = false, loaded = false, failed = false;
+    bool want = false, scrolled = false, loaded = false, failed = false, shut = false, paid = false;
     uint32_t me = 0, loader = 0, hnd = 0, root = 0, hdr = 0, nav = 0, vb = 0, acc = 0, seen = 0;
     std::vector<Wish> w;
     TnMovie list, conf, help;
@@ -34,6 +34,7 @@ static void wi_close(const Ctx& c, const char* why) {
         mpm_call(c, 0x089D1590u, wi.me, 3);
     }
     wi = WishScreen();
+    gw = TnMovie(); gw_list.clear(); gw_i = 0;
     tn_msg = TnMovie(); tn_d = TnData(); tn_dir = "Tournament/"; tn_say = -1;
     sm_release("deseos cerrado");
     cr_ret_to(c, CR_ITEM + 2);
@@ -55,6 +56,58 @@ static const char* wi_desc(int k) {
         {92, {"Your aura turns violet-blue.", "Tu aura cambia a color violeta azulado."}}};
     for (auto& d : D) if (d.k == k) return d.t[sm_lang()];
     return "";
+}
+// id of the mod's folder of a map or character of BT3 (from 1)
+static std::string wi_key(int kind, int id) {
+    if (kind == WK_MAP) return id >= 1 && id <= 35 ? TR_MAPS[id - 1] : "";
+    if (kind == WK_CHARA) for (auto& ch : roster::defs().chars) if (ch.sysid == id - 1) return ch.id;
+    return "";
+}
+static bool wi_own(int kind, int id) {   // what no mod brings cannot be given: it counts as owned
+    uint32_t s = psp_l32(0x08A7F708u);
+    if (kind == WK_MONEY || !guest_ptr(s)) return false;
+    if (kind == WK_ITEM) return psp_l8(s + 0x84 + (uint32_t)id - 1) != 0;
+    if (kind == WK_MAP) {
+        auto& d = stages::defs().maps;
+        for (size_t j = 0; j < d.size(); j++) if (d[j].id == wi_key(kind, id)) return !st_closed(stages::OLD + (int)j);
+        return true;
+    }
+    int m = roster::menu_of(id - 1);
+    if (m < 0 || !ro_valid((uint32_t)m)) return true;
+    if (int f = ro_force(m)) return f > 0;
+    return psp_l32(s + 0x184 + ((uint32_t)m >> 5) * 4) >> (m & 31) & 1;
+}
+static void wi_give() {
+    Wish& w = wi.w[(size_t)wi_at(wi.top + wi.cur)];
+    static const int SECOND = 160;   // Future Gohan comes with his Super Saiyan
+    gw_list.clear(); gw_i = 0;
+    if (!wi.granted++ && db_test < 0) db_s.balls = 0;
+    if (w.kind == WK_MONEY) gw_points(w.id);
+    else if (w.kind == WK_ITEM) {
+        uint32_t s = psp_l32(0x08A7F708u);
+        if (guest_ptr(s)) psp_s8(s + 0x84 + (uint32_t)w.id - 1, 1);
+        gw_list.push_back({w.type == 0 ? GW_SLOT : w.type == 1 ? GW_TEAM : GW_PLAN, 0, w.name, ""});
+    } else {
+        db_s.got.insert(wi_key(w.kind, w.id));
+        gw_list.push_back({w.kind == WK_MAP ? GW_MAP : GW_CHARA, 0, w.name, ""});
+        if (w.kind == WK_CHARA && w.id == SECOND && !wi_own(WK_CHARA, SECOND + 1)) { db_s.got.insert(wi_key(WK_CHARA, SECOND + 1)); gw_list.push_back({GW_CHARA, 0, w.name, w.form}); }
+    }
+    db_store(); db_sync(); tn_paid = false;
+    w.own = wi_own(w.kind, w.id); wi.paid = true;
+    printf("esferas: deseo concedido %s (%d de %d), en la partida %s, esferas 0x%02X\n", w.name.c_str(), wi.granted, wi.most, w.kind == WK_MONEY || w.own ? "si" : "NO", db_s.balls);
+}
+// the menu's unlock code opens the wishes too
+static void wi_all() {
+    db_load();
+    if (db_on()) for (auto& l : tn_lines(psp_cr_file("DragonBalls/tables.txt"))) {
+        size_t q = l.compare(0, 7, "dragon.") ? std::string::npos : l.find(' ');
+        if (q == std::string::npos) continue;
+        const char* p = l.c_str() + q;
+        for (int kind, id, n = 0; sscanf(p, " %d:%d%n", &kind, &id, &n) == 2; p += n)
+            for (int k = id; k <= id + (kind == WK_CHARA && id == 160); k++) { std::string s = wi_key(kind, k); if (!s.empty()) db_s.got.insert(s); }
+        db_store();
+    }
+    db_sync();
 }
 static bool wi_list(const Ctx& c) {
     std::map<std::string, std::string> kv;
@@ -79,7 +132,9 @@ static bool wi_list(const Ctx& c) {
             w.desc = wi_desc(k); w.id = k;
             if (guest_ptr(tab)) { uint32_t a = tab + (uint32_t)(k - 1) * 0x40; w.type = psp_l8(a); w.cls = psp_l8(a + 2); w.cost = std::min<int>(psp_l8(a + 3), 7); }
         }
-        printf("esferas: deseo %d, tipo %d, numero %d, %s\n", wi_n() + 1, kind, w.id, w.name.c_str());
+        w.own = kind == WK_ITEM && !k ? true : wi_own(kind, w.id);
+        if (kind == WK_CHARA) w.form = kv["form." + std::to_string(id)];   // of the next one, as numbered from 0
+        printf("esferas: deseo %d, tipo %d, numero %d, %s%s\n", wi_n() + 1, kind, w.id, w.name.c_str(), w.own ? " (ya lo tiene)" : "");
         wi.w.push_back(w);
     }
     return wi_n() >= 4;
@@ -89,6 +144,7 @@ static void wi_open(const Ctx& c) {
     wi.ph = WP_LOAD; wi.vb = wi.seen = psp_l32(0x08A78E14u);
     tn_dir = "DragonBalls/"; tn_d = TnData(); tn_say = -1;
     if (!tn_data(sm_lang()) || !wi_list(c) || !tn_open_movie(wi.list, "list") || !tn_open_movie(wi.conf, "confirm") || !tn_open_movie(wi.help, "help") || !tn_open_movie(tn_msg, "msg")) { wi_close(c, "faltan archivos del mod"); return; }
+    if (tn_d.movies.count("get")) tn_open_movie(gw, "get");
     uint32_t w = mpm_alloc(c, 0x80);
     if (!w) { wi_close(c, "sin memoria"); return; }
     mpm_call(c, 0x089D1538u, w);
@@ -156,6 +212,7 @@ static void wi_move(const Ctx& c, int d) {
     mpm_sfx(c, 1, 3);
 }
 static const Wish& wi_cur() { return wi.w[(size_t)wi_at(wi.top + wi.cur)]; }
+static void wi_no(const Ctx& c) { if (!tn_play("1_07")) mpm_sfx(c, 1, 0); }   // a dimmed answer
 static void wi_input(const Ctx& c) {
     uint32_t pad = 0x08B4E990u, pr = psp_l32(pad + 0x30), rep = psp_l32(pad + 0x34);
     bool ok = pr & psp_l32(0x08A793D4u), back = pr & psp_l32(0x08A793D0u), item = wi_cur().kind == WK_ITEM;
@@ -178,16 +235,14 @@ static void wi_input(const Ctx& c) {
             if (v) { wi_plate(wi.conf, WI_ASK, wi.yes, "fl_off_start"); wi.yes = (wi.yes + v + 3) % 3; wi_plate(wi.conf, WI_ASK, wi.yes, "fl_on_start"); mpm_sfx(c, 1, 3); }
             else if (ok && wi.yes == 2) {
                 wi_plate(wi.conf, WI_ASK, 2, "fl_ok");
-                if (!item) { mpm_sfx(c, 1, 0); break; }
+                if (!item) { wi_no(c); break; }
                 wi.help.on = true; wi.help.m.go("fl_details_in"); wi.ph = WP_DETAIL; mpm_sfx(c, 1, 6);
-            } else if (ok || back) {
+            } else if (ok && wi.yes == 0 && wi_cur().own) { wi_plate(wi.conf, WI_ASK, 0, "fl_ok"); wi_no(c); }
+            else if (ok || back) {
                 bool yes = ok && wi.yes == 0;
                 if (ok) wi_plate(wi.conf, WI_ASK, wi.yes, "fl_ok");
                 wi.conf.m.go("fl_window_out");
-                if (yes) {
-                    wi.granted++; wi_say((wi.dragon == 1 ? 12 : 4) + rand() % 2);
-                    printf("esferas: deseo elegido %s (%d de %d), todavia no se entrega\n", wi_cur().name.c_str(), wi.granted, wi.most);
-                }
+                if (yes) { wi_give(); if (gw_open()) gw.m.advance(); wi.shut = false; wi_say((wi.dragon == 1 ? 12 : 4) + rand() % 2); }
                 wi.ph = yes ? WP_GET : WP_SELECT; mpm_sfx(c, 1, yes ? 6 : 0);
             }
             break;
@@ -195,7 +250,17 @@ static void wi_input(const Ctx& c) {
             if (ok || back) { wi.help.m.go("fl_details_out"); wi.ph = WP_CONFIRM; mpm_sfx(c, 1, 0); }
             break;
         case WP_GET:
-            if (!ok && !back && !tn_idle()) break;
+            if (gw.on) {
+                if (!gw_end()) break;
+                if (!wi.shut) {
+                    if (!ok && !back) break;
+                    mpm_sfx(c, 1, 6);
+                    if (gw_more()) gw_open(); else { gw.m.go("fl_get_out"); wi.shut = true; }
+                    gw.m.advance();
+                    break;
+                }
+                gw.on = false;
+            } else if (!ok && !back && !tn_idle()) break;
             if (wi.granted < wi.most) { wi.ph = WP_SELECT; break; }
             wi_say(wi.dragon == 1 ? 15 : 7);
             wi.list.m.go("fl_out"); wi.scrolled = false; wi.ph = WP_BYE;
@@ -218,7 +283,7 @@ static void wi_frame(const Ctx& c) {
         if (wi.failed) { wi_close(c, "sin memoria"); return; }
         mpm_advance(c, wi.root);
         bool rdy = !psp_l32(0x08A79400u) && sm_white() != nullptr;
-        for (const TnMovie* v : {&wi.list, &wi.conf, &wi.help, &tn_msg}) rdy = tn_ready(*v) && rdy;
+        for (const TnMovie* v : {&wi.list, &wi.conf, &wi.help, &tn_msg, &gw}) rdy = tn_ready(*v) && rdy;
         if ((!rdy || ++wi.age < 16) && ++wi.wait < 300) return;   // the bar's own start blackens the screen once: it stays unseen
         printf("esferas: texturas de los deseos %s en %d fotogramas\n", rdy ? "listas" : "incompletas", wi.wait);
         tn_msg.on = true; tn_msg.m.go("fl_l_in");
@@ -227,10 +292,11 @@ static void wi_frame(const Ctx& c) {
         psp_gpu_fade(0, 667);
         return;
     }
+    if (wi.paid && !psp_l32(0x08A79400u)) { wi.paid = false; mpm_call(c, 0x088512ACu, 0); }   // the game's own autosave
     mpm_advance(c, wi.root);
     if (wi.ph == WP_OUT) {
         psp_gpu_fade(1, 667);
-        if (psp_gpu_fade_now() >= 1 || ++wi.wait > 700) wi_close(c, "fin");
+        if ((psp_gpu_fade_now() >= 1 && !wi.paid) || ++wi.wait > 700) wi_close(c, "fin");
         return;
     }
     tn_sayt += (int)dv;
@@ -238,7 +304,7 @@ static void wi_frame(const Ctx& c) {
     wi_bar(c);
     wi.acc += dv;
     for (; wi.acc >= 2; wi.acc -= 2) {
-        for (TnMovie* v : {&wi.list, &wi.conf, &wi.help, &tn_msg}) if (v->on) v->m.advance();
+        for (TnMovie* v : {&wi.list, &wi.conf, &wi.help, &tn_msg, &gw}) if (v->on) v->m.advance();
         if (wi.ph == WP_CLOSE && --wi.timer < 0) { wi.ph = WP_OUT; wi.wait = 0; }
     }
 }
@@ -280,7 +346,7 @@ static void wi_list_draw(const Ctx& c) {
         snprintf(s, sizeof s, WI_ROW, i + 1);
         float u = w.kind == WK_MAP ? 64.0f : w.kind == WK_ITEM ? (w.cls == 0 ? 192.0f : w.cls == 2 ? 64.0f : 128.0f) : 0.0f, v = w.kind == WK_MAP || w.kind == WK_CHARA ? 64.0f : 0.0f;
         m.uv("mc_icon_play", u, v, 64, 64, s);
-        m.show(s, i < 4 || wi.scrolled);
+        m.show(s, i < 4 || wi.scrolled); m.color(s, w.own ? 0.5f : 1.0f);
     }
     tn_q.clear(); m.draw(tn_q);
     auto plate = [&](const fod::Quad& q) { int r = 0; return q.top >= 0 && sscanf(m.clips[(size_t)q.top].name.c_str(), WI_ROW, &r) == 1 ? r : 0; };
@@ -292,7 +358,7 @@ static void wi_list_draw(const Ctx& c) {
     bh_begin();
     for (auto& q : tn_q) if (q.img != -2 && plate(q)) wi_quad(wi.list, q, WI_MID);
     bh_end();
-    for (auto& q : tn_q) if (int r = q.img == -2 ? plate(q) : 0) wi_text(c, q, wi.w[(size_t)row(r - 1)].name, q.p[0][0] * TN_SX + WI_MID.ox + 4, (q.p[0][1] + 9) * TN_SY, 262, r - 1);
+    for (auto& q : tn_q) if (int r = q.img == -2 ? plate(q) : 0) { const Wish& w = wi.w[(size_t)row(r - 1)]; wi_text(c, q, w.name, q.p[0][0] * TN_SX + WI_MID.ox + 4, (q.p[0][1] + 9) * TN_SY, 262, r - 1, w.own ? 0.5f : 1.0f); }
     mpm_call(c, 0x08A6495Cu, 0, 0, 480, 272);
 }
 static void wi_conf_draw() {
@@ -302,7 +368,7 @@ static void wi_conf_draw() {
     for (int i = 0; i < 3; i++) {
         snprintf(s, sizeof s, WI_ASK, i + 1);
         m.uv("mc_reconfir_text_on", 0, 32.0f * i, 256, 32, s); m.uv("mc_reconfir_text_off", 0, 32.0f * i, 256, 32, s);
-        if (i == 2) m.color(s, wi_cur().kind == WK_ITEM ? 1.0f : 0.5f);
+        m.color(s, i == 2 ? (wi_cur().kind == WK_ITEM ? 1.0f : 0.5f) : i == 0 && wi_cur().own ? 0.5f : 1.0f);
     }
     tn_q.clear(); m.draw(tn_q);
     bh_begin();
@@ -347,4 +413,5 @@ static void wi_draw(const Ctx& c) {
     tn_msg_draw(c);
     wi_conf_draw();
     wi_help_draw(c);
+    if (gw.on) { gw_set(); bh_begin(); gw_draw(); bh_end(); }
 }

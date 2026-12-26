@@ -1,5 +1,5 @@
 // Item 98, dragon balls of BT3 (mod with a DragonBalls folder): the balls owned, drawn in the main menu
-struct DbSave { int balls = 0; };   // bits 0-6, as BT3's unlockFlags
+struct DbSave { int balls = 0; std::set<std::string> got; };   // bits 0-6, as BT3's unlockFlags; ids of the characters and maps given by wishes
 static DbSave db_s;
 static bool db_easy() { static const bool v = getenv("TTT_DB_STORY") != nullptr; return v; }   // tests: free battle counts as story, every object and tournament gives the ball, own file
 static std::string db_path() { const char* e = getenv("TTT_SAVE_DIR"); return std::string(e && *e ? e : "save") + (db_easy() ? "/dragonballs_test.txt" : "/dragonballs.txt"); }
@@ -10,14 +10,14 @@ static bool db_on() {
     return v > 0;
 }
 static void db_store() {
-    if (FILE* f = fopen(db_path().c_str(), "w")) { fprintf(f, "%d\n", db_s.balls); fclose(f); }
+    if (FILE* f = fopen(db_path().c_str(), "w")) { fprintf(f, "%d\n", db_s.balls); for (auto& s : db_s.got) fprintf(f, "%s\n", s.c_str()); fclose(f); }
     else printf("esferas: no se pudo guardar %s\n", db_path().c_str());
 }
 static void db_load() {
     static bool read = false;
     if (read) return;
     read = true;
-    if (FILE* f = fopen(db_path().c_str(), "r")) { int b = 0; if (fscanf(f, "%d", &b) == 1) db_s.balls = b & 0x7F; fclose(f); }
+    if (FILE* f = fopen(db_path().c_str(), "r")) { int b = 0; if (fscanf(f, "%d", &b) == 1) db_s.balls = b & 0x7F; char s[64]; while (fscanf(f, "%63s", s) == 1) db_s.got.insert(s); fclose(f); }
 }
 // TTT_DB_BALLS=N or N+M (tests, never saved): the first N balls, M more at each visit to the main menu
 static int db_test = -1;
@@ -34,7 +34,10 @@ static int db_prize(int tour, int level, int second) {
     printf("esferas: premio del torneo %d (%s, nivel %d): sale %d de %d%%, %s %d (0x%02X)\n", tour, second ? "segundo puesto" : "campeon", level, r, pc, b >= 0 ? "esfera" : "sin esfera", b + 1, db_s.balls);
     return b;
 }
+static bool db_has(const std::string& id) { return db_s.got.count(id) > 0; }
+static void db_sync() { db_load(); ro_sync(db_has); st_sync(db_has); }
 static bool db_visit() {
+    db_sync();
     if (!db_on()) return false;
     if (const char* e = getenv("TTT_DB_BALLS")) if (*e) {
         int n = 0, m = 0;

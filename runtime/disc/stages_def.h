@@ -17,7 +17,7 @@ static const char* const NAMES[OLD] = {"Wasteland", "Rocky Area", "Island", "Cit
 
 struct Map {
     std::string mod, id;
-    bool tour = false;
+    bool tour = false, unlocked = true;   // unlocked = 0: closed until a wish of the dragon balls gives it
     int sfx = 0;   // original map whose SFX are used while the mod has none
     std::string name[2];   // en, es (empty = the other language, then the id)
     std::string destroy_to, planet;   // item 71: map that replaces it when the planet is destroyed (id, 1..10 or none); planet = earth|namek marks a destroyed planet map
@@ -75,6 +75,7 @@ inline void read_file(const std::string& path, const std::string& mod, Defs& d) 
         if (k == "name_en" || k == "name_es") { cur->name[k == "name_es"] = v; continue; }
         if (k == "id") cur->id = v;
         else if (k == "tournament") cur->tour = atoi(v.c_str()) != 0;
+        else if (k == "unlocked") cur->unlocked = !(v == "0" || v == "no" || v == "off" || v == "false");
         else if (k == "destroy_to") cur->destroy_to = v;
         else if (k == "planet") cur->planet = v;
         else if (k == "sfx") { int x = atoi(v.c_str()); cur->sfx = x >= 1 && x <= OLD ? x - 1 : 0; }

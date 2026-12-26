@@ -32,6 +32,7 @@ static uint32_t tn_desc(uint32_t lang);
 static void tn_frame(const Ctx& c);
 static void tn_menu_back();
 static void wi_ask();   // wish.inc
+static void wi_all();
 void psp_gpu_fade(float to, int ms);
 float psp_gpu_fade_now();
 enum { CRN_LOAD = 40, CRN_PAK, CRN_ANIM, CRN_DRAW, CRN_PAK2 };
@@ -271,6 +272,7 @@ static void ck_unlock() {
     }
     psp_s32(s + 0x21A4, 0xFFFFFFFFu);
     printf("clave: todo desbloqueado en la partida cargada (%d personajes nuevos, mapas)\n", n);
+    wi_all();
     psp_cheat_done();
 }
 // tournament chosen: the menu's exit [w+0x78] waits before its last frames until the characters [w+0x84] are out and the picture is black

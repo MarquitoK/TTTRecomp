@@ -322,7 +322,7 @@ def characters(a, root, discs, us, packs, jobs):
                     put(q, tn.wav(b'', 1, 24000))
     lines = ['# BT3 dragon balls: characters of the wishes']
     for n, (cid, en, es, form) in CHARS.items():
-        lines += ['', '[character %d]' % n, 'id = ' + cid] + (['name_en = ' + en, 'name_es = ' + es] if en else []) + ['base = none'] + (['form = %d' % form] if form is not None else [])
+        lines += ['', '[character %d]' % n, 'id = ' + cid] + (['name_en = ' + en, 'name_es = ' + es] if en else []) + ['base = none', 'unlocked = 0'] + (['form = %d' % form] if form is not None else [])
     put(os.path.join(root, 'Roster', 'roster.txt'), ('\n'.join(lines) + '\n').encode('utf-8'))
 
 
@@ -343,7 +343,7 @@ def maps(a, root):
             os.makedirs(os.path.dirname(os.path.join(root, x)), exist_ok=True)
             shutil.copyfile(os.path.join(src, x), os.path.join(root, x))
         done.append(m)
-        lines += ['', '[stage]', 'id = ' + m, 'name_en = ' + en, 'name_es = ' + es]
+        lines += ['', '[stage]', 'id = ' + m, 'name_en = ' + en, 'name_es = ' + es, 'unlocked = 0']
     if done:
         put(os.path.join(root, 'Stages', 'stages.txt'), ('\n'.join(lines) + '\n').encode('utf-8'))
     say('mapas: %d de %d (%s)' % (len(done), len(MAPS), ' '.join(done)))

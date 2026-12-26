@@ -728,44 +728,50 @@ static void tb_result(int side, float life) {
 }
 // ---- reward window (BT3's "get" movie): the money, in TTT's D points, and the dragon ball (item 98)
 static TnMovie gw;
-struct GwItem { bool ball; int v; };   // D points, or ball 0..6
+enum { GW_CHARA = 0, GW_MAP = 1, GW_SLOT = 3, GW_TEAM = 4, GW_PLAN = 5, GW_MONEY = 6, GW_BALL = 9 };   // BT3's kinds
+struct GwItem { int kind, v; std::string name, form; };   // v: D points, or ball 0..6
 static std::vector<GwItem> gw_list;
 static size_t gw_i = 0;
 static int db_prize(int tour, int level, int second);   // dragonballs.inc: -1 none
 static bool gw_real() { const char* e = getenv("TTT_TOUR_FINAL"); return tn_cur[TL_TOP] == 0 || (e && *e == '1'); }   // test: the free one pays too
 static bool gw_due() { return gw_real() && tb_m().flags & TM_FINAL; }
-static void gw_money(int second) {
+static bool gw_points(int sum) {
     static auto rev = [](uint32_t v) { uint32_t r = 0; for (int i = 0; i < 32; i++) r |= (v >> i & 1) << (31 - i); return r; };   // the save keeps them bit reversed
     uint32_t p = psp_l32(0x08A7F708u);
-    int sum = tn_d.prize[tn_cur[TL_TOUR]][3 * second + std::min(2, std::max(0, tn_cur[TL_LEVEL]))];
-    if (sum <= 0 || !guest_ptr(p)) return;
+    if (sum <= 0 || !guest_ptr(p)) return false;
     uint32_t a = std::min(rev(psp_l32(p + 0x80)), 9999999u), b = std::min(a + (uint32_t)sum, 9999999u);
     psp_s32(p + 0x80, rev(b)); tn_paid = true;
-    printf("torneo: premio de %d puntos D (%s), %u -> %u\n", sum, second ? "segundo puesto" : "campeon", a, b);
-    gw_list.push_back({false, sum});
+    printf("premio: %d puntos D, %u -> %u\n", sum, a, b);
+    gw_list.push_back({GW_MONEY, sum, "", ""});
+    return true;
 }
 static void gw_give(int second) {
     gw_list.clear(); gw_i = 0;
-    gw_money(second);
+    gw_points(tn_d.prize[tn_cur[TL_TOUR]][3 * second + std::min(2, std::max(0, tn_cur[TL_LEVEL]))]);
     int b = db_prize(tn_cur[TL_TOUR], tn_cur[TL_LEVEL], second);
-    if (b >= 0) gw_list.push_back({true, b});
+    if (b >= 0) gw_list.push_back({GW_BALL, b, "", ""});
 }
 static bool gw_more() { return gw_i + 1 < gw_list.size(); }
 static bool gw_open() {   // the first prize opens the window, the next ones change it
     if (gw_list.empty() || gw.t.empty()) return false;
     if (gw.on) gw_i++;
-    gw.m.go(gw.on ? "fl_next_get" : "fl_get_in"); tn_play(gw_list[gw_i].ball ? "2_08" : "2_06");
+    gw.m.go(gw.on ? "fl_next_get" : "fl_get_in"); 
+    int k = gw_list[gw_i].kind;
+    tn_play(k == GW_BALL ? "2_08" : k == GW_CHARA || k == GW_MAP ? "2_07" : "2_06");
     gw.on = true;
     return true;
 }
 static void gw_set() {
     fod::Movie& m = gw.m;
     const GwItem& g = gw_list[gw_i];
-    m.uv("mc_icon_get_1_loop", g.ball ? 192.0f : 128.0f, 64, 64, 64);
-    for (const char* n : {"mc_icon_get_2_loop", "mc_battle_text_base", "mc_text_base_1", "mc_dammy_text_1"}) m.show(n, false);
-    m.show("mc_text_base_2", true); m.show("mc_dammy_text_2", g.ball); m.mark("mc_dammy_text_2");
+    static const int ICON[10][2] = {{64, 0}, {128, 0}, {0, 0}, {192, 0}, {0, 64}, {64, 64}, {128, 64}, {0, 0}, {0, 0}, {192, 64}};
+    bool two = !g.form.empty(), money = g.kind == GW_MONEY;
+    m.uv("mc_icon_get_1_loop", (float)ICON[g.kind][0], (float)ICON[g.kind][1], 64, 64);
+    for (const char* n : {"mc_icon_get_2_loop", "mc_battle_text_base"}) m.show(n, false);
+    m.show("mc_text_base_1", two); m.show("mc_dammy_text_1", two); m.mark("mc_dammy_text_1");
+    m.show("mc_text_base_2", true); m.show("mc_dammy_text_2", !money); m.mark("mc_dammy_text_2");
     int v = g.v; char n[24];
-    for (int i = 0; i < 7; i++, v /= 10) { snprintf(n, sizeof n, "mc_pay_num_%d", i); m.show(n, !g.ball && (v > 0 || !i)); m.uv(n, v % 10 % 4 * 32.0f, v % 10 / 4 * 32.0f, 32, 32); }
+    for (int i = 0; i < 7; i++, v /= 10) { snprintf(n, sizeof n, "mc_pay_num_%d", i); m.show(n, money && (v > 0 || !i)); m.uv(n, v % 10 % 4 * 32.0f, v % 10 / 4 * 32.0f, 32, 32); }
 }
 static bool gw_end() { return !(gw.m.root.st & fod::ST_PLAY); }
 static void gw_draw() {
@@ -773,16 +779,18 @@ static void gw_draw() {
     TnXf m{TN_SX, TN_RX / 2, TN_SY, 0};
     tn_q.clear(); gw.m.draw(tn_q);
     const GwItem& g = gw_list[gw_i];
+    static const char* const T[5][2] = {{"Dragon Ball obtained!", "\xC2\xA1" "Esfera conseguida!"}, {"D-Points obtained!", "\xC2\xA1Puntos D conseguidos!"}, {"New character!", "\xC2\xA1Nuevo personaje!"},
+        {"New stage!", "\xC2\xA1Nuevo escenario!"}, {"Item obtained!", "\xC2\xA1Objeto conseguido!"}};
     for (auto& q : tn_q) {
         if (q.img == -2) {   // the prize's line
-            char s[40];
-            if (sm_lang()) snprintf(s, sizeof s, "Esfera de %d estrella%s", g.v + 1, g.v ? "s" : ""); else snprintf(s, sizeof s, "%d-Star Dragon Ball", g.v + 1);
+            std::string s = !g.form.empty() && gw.m.clips[(size_t)q.clip].name == "mc_dammy_text_2" ? g.form : g.name;
+            if (g.kind == GW_BALL) s = sm_lang() ? "Esfera de " + std::to_string(g.v + 1) + (g.v ? " estrellas" : " estrella") : std::to_string(g.v + 1) + "-Star Dragon Ball";
             sm_text_at(sm_text(s, 0, 260, 20, 1), 110, (q.p[0][1] + 7) * m.sy - 10, 260, 20, (uint32_t)std::min(255, q.c[3] * 255 / 128) << 24 | 0xFFFFFFu);
             continue;
         }
         if (q.img != 7) { tn_quad(gw, q, m); continue; }
         uint32_t w = (uint32_t)std::min(255, q.c[3] * 255 / 128) << 24 | 0x50E0FFu;
-        sm_text_at(sm_text(g.ball ? sm_lang() ? "\xC2\xA1" "Esfera conseguida!" : "Dragon Ball obtained!" : sm_lang() ? "\xC2\xA1Puntos D conseguidos!" : "D-Points obtained!", 0, 210, 22, 0), q.p[0][0] * m.sx + m.ox + 2, q.p[0][1] * m.sy + 6, 210, 22, w);
+        sm_text_at(sm_text(T[g.kind == GW_BALL ? 0 : g.kind == GW_MONEY ? 1 : g.kind == GW_CHARA ? 2 : g.kind == GW_MAP ? 3 : 4][sm_lang()], 0, 210, 22, 0), q.p[0][0] * m.sx + m.ox + 2, q.p[0][1] * m.sy + 6, 210, 22, w);
     }
 }
 static void tb_talker(int l) {
@@ -1229,15 +1237,15 @@ static void tr_pick(Ctx& c) {
     }
     if (sm.n != 2) printf("torneo: aviso, %d puestos en la seleccion\n", sm.n);
 }
-static int tr_find_map(int bt) {   // BT3's map: the mod's one, else the game's own equivalent
-    static const char* const N[35] = {"Wasteland_Noon", "Rocky_Area_Noon", "Planet_Namek", "Dying_Namek", "World_Tournament_Stage_Noon", "Kamis_Lookout", "Cell_Games_Arena_Evening", "Supreme_Kais_World", "Hyperbolic_Time_Chamber",
+static const char* const TR_MAPS[35] = {"Wasteland_Noon", "Rocky_Area_Noon", "Planet_Namek", "Dying_Namek", "World_Tournament_Stage_Noon", "Kamis_Lookout", "Cell_Games_Arena_Evening", "Supreme_Kais_World", "Hyperbolic_Time_Chamber",
         "City_Ruins_Noon", "Mountain_Road_Noon", "Islands", "Kame_House", "Planet_Night", "Glacier", "Ruined_Earth", "Outer_Space", "Penguin_Village", "Hell", "Desert_Noon", "Kings_Castle", "Muscule_Tower", "Mount_Paozu",
         "Wasteland_Evening", "Wasteland_Night", "Rocky_Area_Evening", "Rocky_Area_Night", "World_Tournament_Stage_Evening", "Cell_Games_Arena_Noon", "City_Ruins_Evening", "City_Ruins_Night", "Desert_Evening", "Desert_Night",
         "Mountain_Road_Evening", "Planet_Evening"};
+static int tr_find_map(int bt) {   // BT3's map: the mod's one, else the game's own equivalent
     static const std::map<int, int> OLD = {{0, 0}, {1, 1}, {2, 4}, {3, 6}, {4, 8}, {6, 8}, {7, 9}, {9, 3}, {10, 7}, {11, 2}, {27, 8}, {28, 8}};
     auto has = [](int m) { return std::find(mp.ids.begin(), mp.ids.end(), m) != mp.ids.end(); };
     auto& d = stages::defs();
-    for (size_t j = 0; j < d.maps.size(); j++) if (d.maps[j].id == N[bt] && has(stages::OLD + (int)j)) return stages::OLD + (int)j;
+    for (size_t j = 0; j < d.maps.size(); j++) if (d.maps[j].id == TR_MAPS[bt] && has(stages::OLD + (int)j)) return stages::OLD + (int)j;
     auto o = OLD.find(bt);
     return o != OLD.end() && has(o->second) ? o->second : -1;
 }
@@ -1253,7 +1261,7 @@ static bool tr_map(Ctx& c) {
         for (int b : t == 4 ? YAM : BIG) if (int x = tr_find_map(b); x >= 0) l.push_back(x);
         if (!l.empty()) m = l[(size_t)rand() % l.size()];
     }
-    if (m < 0) m = mp.ids[(size_t)rand() % (mp.ids.size() - 1)];
+    while (m < 0) m = mp.ids[(size_t)rand() % (mp.ids.size() - 1)];
     mp.song = rand() % std::max(1, psp_songs_n()); mp.tsel = 4; mp.sz[0] = mp.sz[1] = 0;
     tr.map = m; tr.st = TR_LOAD; tr.vb = psp_l32(0x08A78E14u);
     printf("torneo: mapa %d (%s), cancion %d\n", m, stages::name_of(m, 1).c_str(), mp.song);
