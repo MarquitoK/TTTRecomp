@@ -106,13 +106,19 @@ static void ro_build() {
     }
     // new characters missing from the layout get a cell of their own before Random
     int extra = 0;
-    for (auto& c : d.chars) {
+    for (int pass = 0; pass < 2; pass++) for (auto& c : d.chars) {   // bases first
         if (!patch_roster.val) break;
+        if ((c.parent >= 0) != (pass == 1)) continue;
         int m = roster::menu_of(c.sysid);
         if (m >= neb) continue;
         bool used = false;
         for (auto& x : cells) for (int j = 0; j < x.n; j++) used = used || x.ids[j] == m;
         if (used || cells.size() >= (size_t)RO_MAX) continue;
+        int pm = c.parent >= 0 && c.parent < RO_ALL ? ro.grid[c.parent] : 0xFF;
+        if (pm != 0xFF) {
+            for (auto& x : cells) if (x.ids[0] == pm && x.n < 5) { x.ids[x.n++] = (uint8_t)m; used = true; break; }
+            if (used) { ro.custom = true; printf("roster: %s dentro de la casilla de su base (id %d)\n", c.id.c_str(), c.parent); continue; }
+        }
         RosterCell nc{}; nc.n = 1; nc.ids[0] = (uint8_t)m;
         cells.insert(cells.end() - 1, nc);
         extra++;

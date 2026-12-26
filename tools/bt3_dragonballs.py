@@ -322,7 +322,7 @@ def characters(a, root, discs, us, packs, jobs):
                     put(q, tn.wav(b'', 1, 24000))
     lines = ['# BT3 dragon balls: characters of the wishes']
     for n, (cid, en, es, form) in CHARS.items():
-        lines += ['', '[character %d]' % n, 'id = ' + cid] + (['name_en = ' + en, 'name_es = ' + es] if en else []) + ['base = none', 'unlocked = 0'] + (['form = %d' % form] if form is not None else [])
+        lines += ['', '[character %d]' % n, 'id = ' + cid] + (['name_en = ' + en, 'name_es = ' + es] if en else []) + ['base = none', 'unlocked = 0'] + (['form = %d' % form, 'form_of = %d' % (n - 1)] if form is not None else [])
     put(os.path.join(root, 'Roster', 'roster.txt'), ('\n'.join(lines) + '\n').encode('utf-8'))
 
 

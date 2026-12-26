@@ -289,6 +289,7 @@ inline void read_file(const std::string& path, const std::string& mod, bool take
             else if (k == "voice_donor" || k == "base") cur->donor = v == "none" ? -1 : atoi(v.c_str());
             else if (k == "unlocked") cur->unlocked = !(v == "0" || v == "no" || v == "off" || v == "false");
             else if (k == "form_en" || k == "form_es") cur->form_old[k == "form_es"] = v;
+            else if (k == "form_of") cur->parent = atoi(v.c_str());   // transformation of this id: inside its cell when no layout places it
             else if (k == "form") cur->form = v == "none" ? -1 : atoi(v.c_str());
             else if (!ref_key(k, v, cur->tf_key, cur->fu_key, cur->vs)) label_key(k, v, cur->lab);
         }
