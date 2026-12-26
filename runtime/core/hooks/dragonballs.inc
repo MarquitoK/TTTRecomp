@@ -102,6 +102,8 @@ static bool db_pic() {
     return true;
 }
 // after the frame's scene: BT3's tray under the wheel, right of its arrow, with a slot per ball
+static bool wi_busy();   // wish.inc
+static void wi_frame(const Ctx& c);
 static void db_draw(Ctx& c) {
     if (!db_w) return;
     if (psp_l32(0x08A78E14u) - db_vb > 3 || cr_w || tn_busy()) {   // out of the main menu: the texture goes back to the pool
@@ -157,6 +159,7 @@ static void db_mark_load() {
     db_mk = {a, 64, 64, 64, 64};
 }
 static void db_tick(const Ctx& c) {
+    wi_frame(c);
     uint32_t m = psp_l32(0x08A7EA50u), sc = guest_ptr(m) ? psp_l32(m + 0x10) : 0;
     if ((sc != 5 && !(db_easy() && sc == 6)) || psp_l32(0x08B48A28u) != 0 || !db_on()) {
         if (db_b.on) { db_b = DbBattle(); db_mark_free(); }

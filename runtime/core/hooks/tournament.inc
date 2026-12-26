@@ -60,8 +60,10 @@ static bool tn_on() {
     return v > 0;
 }
 static bool tr_busy();
-static bool tn_busy() { return tn_w || tn_want || tr_busy(); }
-static bool tn_shown() { return tn_w && psp_l32(0x08A78E14u) - tn_seen <= 3; }
+static bool wi_busy();   // wish.inc: the wish screen of the dragon balls uses the same movies and textures
+static bool wi_shown();
+static bool tn_busy() { return tn_w || tn_want || tr_busy() || wi_busy(); }
+static bool tn_shown() { return (tn_w && psp_l32(0x08A78E14u) - tn_seen <= 3) || wi_shown(); }
 static void tn_ask() { tn_want = true; }
 static void tn_menu_back() { tn_back = 10; }
 
@@ -71,10 +73,11 @@ static uint32_t tn_desc(uint32_t lang) {
     return cr_u16(T[mpm_li(lang)], 14);
 }
 
+static std::string tn_dir = "Tournament/";   // folder of the mod being read
 static std::string tn_file(const std::string& rel) {
-    std::string f = psp_cr_file(std::string("Tournament/") + (tn_d.lang ? "es/" : "en/") + rel);
-    if (f.empty()) f = psp_cr_file("Tournament/common/" + rel);
-    if (f.empty()) f = psp_cr_file(std::string("Tournament/") + (tn_d.lang ? "en/" : "es/") + rel);
+    std::string f = psp_cr_file(tn_dir + (tn_d.lang ? "es/" : "en/") + rel);
+    if (f.empty()) f = psp_cr_file(tn_dir + "common/" + rel);
+    if (f.empty()) f = psp_cr_file(tn_dir + (tn_d.lang ? "en/" : "es/") + rel);
     return f;
 }
 static std::vector<uint8_t> tn_read(const std::string& f) {
@@ -97,7 +100,7 @@ static bool tn_data(int lang) {
     if (tn_d.ok && tn_d.lang == lang) return true;
     tn_d = TnData(); tn_d.lang = lang;
     std::vector<std::pair<int, std::vector<std::string>>>* mv = nullptr;
-    for (auto& l : tn_lines(psp_cr_file("Tournament/movies.txt"))) {
+    for (auto& l : tn_lines(psp_cr_file(tn_dir + "movies.txt"))) {
         size_t q = l.find('=');
         if (l.size() > 2 && l[0] == '[') mv = &tn_d.movies[l.substr(1, l.size() - 2)];
         else if (mv && q != std::string::npos) {
@@ -106,15 +109,15 @@ static bool tn_data(int lang) {
             mv->push_back({atoi(l.c_str()), n});
         }
     }
-    std::string tx = psp_cr_file(lang ? "Tournament/es.txt" : "Tournament/en.txt");
-    if (tx.empty()) tx = psp_cr_file(lang ? "Tournament/en.txt" : "Tournament/es.txt");
+    std::string tx = psp_cr_file(tn_dir + (lang ? "es.txt" : "en.txt"));
+    if (tx.empty()) tx = psp_cr_file(tn_dir + (lang ? "en.txt" : "es.txt"));
     for (auto& l : tn_lines(tx)) if (!l.compare(0, 5, "line.")) {
         size_t q = l.find('='); int k = atoi(l.c_str() + 5);
         if (q == std::string::npos || k < 0 || k > 999) continue;
         if ((int)tn_d.line.size() <= k) tn_d.line.resize((size_t)k + 1);
         tn_d.line[(size_t)k] = l.substr(q + 1);
     }
-    for (auto& l : tn_lines(psp_cr_file("Tournament/tables.txt"))) {
+    for (auto& l : tn_lines(psp_cr_file(tn_dir + "tables.txt"))) {
         size_t q = l.find('=');
         if (!l.compare(0, 4, "cpu=")) tn_ints(l.substr(4), tn_d.cpu, 15);
         else if (!l.compare(0, 5, "cost=")) { tn_d.cost.assign(161, 7); tn_ints(l.substr(5), tn_d.cost.data(), 161); }
@@ -152,7 +155,7 @@ static void tn_edges(std::vector<uint32_t>& px, int w, int h) {
     for (size_t i = 0; i < px.size(); i++) if (!f[i]) px[i] = 0;
 }
 static const BhTex* tn_tex(const std::string& n) {
-    return sm_get("p:trn/" + n, [n](std::vector<uint32_t>& px, int* w, int* h) { if (!sm_file(tn_file(n + ".png"), px, w, h)) return false; tn_edges(px, *w, *h); return true; });
+    return sm_get((tn_dir[0] == 'T' ? "p:trn/" : "p:dbw/") + n, [f = tn_file(n + ".png")](std::vector<uint32_t>& px, int* w, int* h) { if (!sm_file(f, px, w, h)) return false; tn_edges(px, *w, *h); return true; });
 }
 static bool tn_ready(const TnMovie& v) { bool r = true; for (auto& s : v.t) for (auto& n : s) if (!tn_tex(n)) r = false; return r; }
 
@@ -1113,7 +1116,7 @@ static void tn_loaded(const Ctx& c, uint32_t w) {
     printf("torneo: pantalla cargada, fondo 0x%08X, cabecera 0x%08X%s, botones 0x%08X\n", tn_hnd[TH_BG], tn_hdr, tn_hdr ? "" : " (pak sin el titulo)", tn_nav);
 }
 static bool tr_back();
-static void tn_open(const Ctx& c) {
+static void tn_setup() {
     cr_setup();
     mpm_setup_mem();
     if (!tn_mem) {
@@ -1125,6 +1128,9 @@ static void tn_open(const Ctx& c) {
     }
     if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
     sm_hold = false;
+}
+static void tn_open(const Ctx& c) {
+    tn_setup();
     tn_store(true);
     tn_check_open();
     if (!tn_data(sm_lang()) || !tn_open_movie(tn_menu, "menu") || !tn_open_movie(tn_msg, "msg") || !tn_open_movie(tn_inv, "invite_" + std::to_string(tn_s.open))) { cr_ret_to(c, CR_ITEM + 1); return; }
@@ -1447,7 +1453,7 @@ static void tn_frame(const Ctx& c) {
 }
 static void tn_draw(const Ctx& c) {
     if (tn_phase == TP_LOAD) return;
-    for (int k : {TH_BG, TH_LAYERS, TH_FIRE}) mpm_draw_holder(c, tn_hld[k]);
+    for (int k : {TH_BG, TH_LAYERS, TH_FIRE, TH_ROOT}) mpm_draw_holder(c, tn_hld[k]);   // the root shows nothing, but its slots only get their place when it is drawn
     sm_frame++;
     if (tn_phase == TP_WAIT || tn_phase == TP_DONE) return;
     if (tn_scr) { if (tn_scr == 2) tb_draw(c); else ts_draw(c); return; }
@@ -1459,7 +1465,9 @@ static void tn_draw(const Ctx& c) {
     bh_end();
     tn_msg_draw(c);
 }
+static bool wi_native(const Ctx& c, int k);
 static void tn_native(Ctx& c, int k) {
+    if (k != TNN_END && wi_native(c, k)) return;
     switch (k) {
         case TNN_LOAD:
             tn_loader = mpm_alloc(c, 0x28);

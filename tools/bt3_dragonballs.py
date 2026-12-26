@@ -99,6 +99,10 @@ def movies(b):
     b.write('movies.txt', ('\n'.join(b.movies) + '\n').encode())
 
 
+ES = (('Bolas Dragón', 'Esferas del Dragón'), ('Bola de', 'Esfera de'), ('reunido la siete', 'reunido las siete'), ('¡Vale!', '¡De acuerdo!'), ('Saiyan', 'Saiyajin'),
+      ('en la de un Super Saiyajin.', 'en la de un Súper Saiyajin 4.'), ('Des. - Medi.', 'Desierto de mediodía'), ('Chi-chi', 'Chi-Chi'))   # words the port uses
+
+
 def texts(b):
     for l, p in b.langs.items():
         out = []
@@ -108,7 +112,10 @@ def texts(b):
         for i, kind in wishes(p['screen'][2]):
             if kind == 0 and 0 < i <= len(desc):
                 out.append('desc.%d=%s' % (i, text(desc[i - 1])))
-        b.write('%s.txt' % l, ('\n'.join(out) + '\n').encode('utf-8'))
+        body = '\n'.join(out) + '\n'
+        for old, new in ES if l == 'es' else ():
+            body = body.replace(old, new)
+        b.write('%s.txt' % l, body.encode('utf-8'))
         say('%d textos (%s)' % (len(out), l))
 
 
