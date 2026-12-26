@@ -208,6 +208,7 @@ static void wi_close(const Ctx& c, const char* why) {
             uint32_t v = psp_l32(ch + 0x40) + 8;
             mpm_call(c, psp_l32(v + 4), ch + (uint32_t)(int32_t)(int16_t)psp_l16(v), 3);
         }
+        tn_box_free(c);
         if (wi.root) mpm_call(c, 0x089D248Cu, wi.root, 3);
         if (wi.hnd) mpm_call(c, 0x08840640u, 0x08B48200u, wi.hnd);
         if (wi.loader) mpm_call(c, 0x089D27D0u, wi.loader, 3);
@@ -353,7 +354,7 @@ static void wi_loaded(const Ctx& c, uint32_t w) {
     if (!psp_l32(0x08B48A08u)) { psp_s32(0x08B48A08u, 1); mpm_call(c, 0x088402C0u, 0x08B48200u); }
     wi.hnd = mpm_call(c, 0x088404D8u, 0x08B48200u, pak, 97, 98 + lang);
     wi.root = wi.hnd ? mpm_alloc(c, 0x54) : 0;
-    if (wi.root) { mpm_call(c, 0x089D1EE8u, wi.root, wi.hnd, 0, 2); mpm_state(c, wi.root, 1); }
+    if (wi.root) { mpm_call(c, 0x089D1EE8u, wi.root, wi.hnd, 0, 2); mpm_state(c, wi.root, 1); tn_box_make(c, wi.hnd, wi.root); }
     if (hud_has(pak, (uint32_t)WI_TITLE + 4)) {
         psp_s32(tt, (uint32_t)WI_TITLE); psp_s32(tt + 4, (uint32_t)WI_TITLE + 1 + lang); psp_s32(tt + 8, 0); psp_s32(tt + 12, 0);
         wi.hdr = mpm_alloc(c, 0x1FC);
@@ -616,9 +617,9 @@ static void wi_draw(const Ctx& c) {
         bh_w(0x00, 0xF30000u);
         if (float f = ws_flash(); f > 0) { bh_begin(); if (const BhTex* t = sm_white()) bh_quad(t, 1, 7, 1, 7, 0, 480, 0, 272, (uint32_t)(f * 255) << 24 | 0xFFFFFFu); bh_end(); }
     }
-    wi_list_draw(c);
     tn_msg.m.mark("mc_message_text");
     tn_msg_draw(c);
+    wi_list_draw(c);   // its frame ends over the box
     wi_conf_draw();
     wi_help_draw(c);
     if (gw.on) { gw_set(); bh_begin(); gw_draw(); bh_end(); }

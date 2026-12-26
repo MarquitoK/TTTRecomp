@@ -184,7 +184,20 @@ static void tn_prim(const BhTex* t, const fod::Quad& q, const TnXf& f, uint32_t 
     }
     bh_w(0x10, ((v >> 24) & 0xF) << 16); bh_w(0x01, v); bh_w(0x04, (5u << 16) | 4);
 }
+// TTT's arrow (up; turned for the sides) in the place, size kept, and fade of BT3's
+static bool tn_arrow(const TnMovie& v, const fod::Quad& q, const TnXf& f) {
+    if (q.img < 0 || q.clip < 0) return false;
+    const std::string& n = v.m.clips[(size_t)q.clip].name;
+    if (n.compare(0, 11, "mc_yajirusi")) return false;
+    bool up = n.find("_up") != std::string::npos, down = n.find("_down") != std::string::npos, left = n == "mc_yajirusi_l" || n == "mc_yajirusi_left";
+    const BhTex* t = up ? sm_piece("arrow_up") : down ? sm_piece("arrow_down") : sm_piece_rot("arrow_up", !left);
+    if (!t) return true;
+    float x = (q.p[0][0] + q.p[3][0]) / 2 * f.sx + f.ox, y = (q.p[0][1] + q.p[3][1]) / 2 * f.sy + f.oy, k = n == "mc_yajirusi_left" ? 0.5f : 0.8f, w = t->ow * k, h = t->oh * k;
+    if (uint32_t a = (uint32_t)std::min(255, q.c[3] * 255 / 128)) bh_quad(t, 0, (float)t->ow, 0, (float)t->oh, x - w / 2, x + w / 2, y - h / 2, y + h / 2, a << 24 | 0xFFFFFFu);
+    return true;
+}
 static void tn_quad(const TnMovie& v, const fod::Quad& q, const TnXf& f) {   // PS2 colours: 128 = the texture as it is, more adds light
+    if (tn_arrow(v, q, f)) return;
     const BhTex* t = nullptr;
     if (q.img < 0) t = sm_white();
     else if (!v.t[(size_t)q.img].empty()) { auto& n = v.t[(size_t)q.img]; t = tn_tex(n[(size_t)std::min(std::max(q.sub, 0), (int)n.size() - 1)]); }
@@ -223,19 +236,42 @@ static int tn_saylen() { return tn_say >= 0 && tn_say < (int)tn_d.line.size() ? 
 static bool tn_idle() { return tn_voiced && tn_say >= 0 ? tn_sayt > 3600 || (cr_vname.empty() && !cr_vplay) : tn_sayt >= tn_saylen(); }
 static bool tn_speaks() { return tn_w && tn_voiced && tn_say >= 0 && !tn_idle(); }
 static int tn_mouth() { return tn_say < 0 || tn_idle() ? 1 : tn_voiced ? !(psp_lip_dir("menus/tournament_voices") > 0) : tn_sayt / 6 % 2; }   // 0 open
+// TTT's description box (state 3 of the multiplayer selector) behind the text, moved by BT3's window
+static uint32_t tn_box = 0, tn_boxr = 0;
+static void tn_box_make(const Ctx& c, uint32_t hnd, uint32_t root) {
+    tn_box = hnd && root ? mpm_alloc(c, 0x54) : 0; tn_boxr = root;
+    if (tn_box) { mpm_call(c, 0x089D1EE8u, tn_box, hnd, 3, 3); mpm_state(c, tn_box, 3); }
+}
+static void tn_box_free(const Ctx& c) { if (tn_box) mpm_call(c, 0x089D248Cu, tn_box, 3); tn_box = tn_boxr = 0; }
+static float tn_box_draw(const Ctx& c, float dy) {   // returns its top
+    uint32_t s = mpm_slot(c, tn_boxr, S_SETSUMEI);
+    int x = s ? (int)psp_l32(s + 0xE4) : 0, y = s ? (int)psp_l32(s + 0xE8) : 0;
+    if (y < 100 || y > 272 || x) { x = 0; y = 190; }
+    psp_s32(tn_box + 8, 0); psp_s32(tn_box + 0x18, (uint32_t)x); psp_s32(tn_box + 0x1C, (uint32_t)(y + (int)dy));
+    mpm_advance(c, tn_box);
+    mpm_draw_holder(c, tn_box);
+    return (float)(y + (int)dy);
+}
 static void tn_msg_draw(const Ctx& c) {
     if (!tn_msg.on) return;
     TnXf f{480.0f / 512.0f, 0, TN_SY, 0};
     tn_q.clear(); tn_msg.m.draw(tn_q);
-    bh_begin();
-    float tx = -1, ty = 0;
-    for (auto& q : tn_q) { if (q.img == -2) { tx = q.p[0][0] * f.sx; ty = q.p[0][1] * f.sy; } else tn_quad(tn_msg, q, f); }
-    bh_end();
+    float tx = -1, ty = 0; int wd = 344;
+    if (tn_box) {
+        for (auto& q : tn_q) if (q.img == -2) { tx = tn_dir[0] == 'T' ? q.p[0][0] * f.sx : 14; ty = (q.p[0][1] - 338) * f.sy; }   // 338: at rest
+        if (tx < 0 || ty > 80) return;
+        if (tx < 20) wd = 452;
+        ty = tn_box_draw(c, ty) + 11;
+    } else {
+        bh_begin();
+        for (auto& q : tn_q) { if (q.img == -2) { tx = q.p[0][0] * f.sx; ty = q.p[0][1] * f.sy; } else tn_quad(tn_msg, q, f); }
+        bh_end();
+    }
     uint32_t font = psp_l32(0x08A78EECu);
     if (tx < 0 || !font || tn_say < 0 || tn_say >= (int)tn_d.line.size()) return;
     mpm_call(c, 0x08832448u, font);
     static CrWrap wk;
-    const std::vector<std::string>& ls = cr_wrap(c, font, tn_d.line[(size_t)tn_say], 344, 1.0f, wk);
+    const std::vector<std::string>& ls = cr_wrap(c, font, tn_d.line[(size_t)tn_say], wd, 1.0f, wk);
     int n = std::min(3, (int)ls.size());
     for (int i = 0; i < n; i++) mpm_call(c, 0x08832530u, font, (uint32_t)(int)tx, (uint32_t)((int)ty + 15 * i), cr_u16(ls[(size_t)i], 10 + i), 0xFFFFFFFFu, 0xFFFFFFFFu);
     mpm_call(c, 0x08832500u, font);
@@ -1110,6 +1146,7 @@ static void tn_loaded(const Ctx& c, uint32_t w) {
         tn_hld[k] = h;
         mpm_state(c, h, k == TH_ROOT ? 1 : 0);
     }
+    tn_box_make(c, tn_hnd[TH_ROOT], tn_hld[TH_ROOT]);
     uint32_t nt = tn_mem + 0x100, tt = tn_mem + 0x140;
     if (hud_has(pak, (uint32_t)TN_TITLE + 4)) {
         psp_s32(tt, (uint32_t)TN_TITLE); psp_s32(tt + 4, (uint32_t)TN_TITLE + 1 + lang); psp_s32(tt + 8, 0); psp_s32(tt + 12, 0);
@@ -1165,6 +1202,7 @@ static void tn_destroy(const Ctx& c, bool battle = false) {   // battle: the bra
         uint32_t v = psp_l32(ch + 0x40) + 8;
         mpm_call(c, psp_l32(v + 4), ch + (uint32_t)(int32_t)(int16_t)psp_l16(v), 3);
     }
+    tn_box_free(c);
     for (int k = 0; k < TH_N; k++) {
         if (tn_hld[k]) mpm_call(c, 0x089D248Cu, tn_hld[k], 3);
         if (tn_hnd[k]) mpm_call(c, 0x08840640u, 0x08B48200u, tn_hnd[k]);
