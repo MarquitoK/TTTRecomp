@@ -2461,6 +2461,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0894A614u) { uint32_t pf = c.r[4], nx = psp_l32(pf + 0x988); rv_forced(c, orig); pd_forced(pf, nx); return; }   // SZ Revenge Counter (sz_mech.inc)
     if (dir == 0x0894DA3Cu) { uint32_t pf = c.r[4]; rv_update(c, orig); pd_tick(pf); return; }
     if (dir == 0x089499FCu) { gb_form(c, orig); return; }
+    if (dir == 0x089A1FB8u) { orig(c); if (mg_off()) mg_cut(c); return; }   // ultimate minigame off (sz_mech.inc)
     if (dir == 0x0885311Cu) { gb_voice_group(c, orig); return; }
     if (dir == 0x08947A14u) { sp_timers(c, orig); return; }   // SZ Super Perception (sz_mech.inc)
     if (dir == 0x0891D130u) { sp_dodge(c, orig); return; }

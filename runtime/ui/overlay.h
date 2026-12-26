@@ -612,6 +612,7 @@ static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
         r.push_back(ov_gw("Mid-air floating", "Flotar en el aire", &g.floating, OFF()));
         r.push_back(ov_gw("Transform wait", "Espera de transformación", &g.trwait, lv({{"Off", "No"}, {"Until loaded", "Hasta cargar"}, {"Loaded + 1 s", "Cargado + 1 s"}, {"Loaded + 2 s", "Cargado + 2 s"}, {"Loaded + 3 s", "Cargado + 3 s"}})));
         r.push_back(ov_gw("Quick blast recovery (fix)", "Recuperación rápida de ráfaga (fix)", &g.blastend, OFF()));
+        r.push_back(ov_gw("Ultimate minigame", "Minijuego de los ultimates", &g.ultmg, OFF()));
         r.push_back(ov_gw("Aerial clash", "Choque aéreo", &g.aclash, OFF()));
         r.push_back(ov_gw("Kaio-ken by levels", "Kaio-ken por niveles", &g.kaioken, OFF()));
         r.push_back(ov_gw("Real body change", "Cambio de cuerpos real", &g.bodych, OFF()));
@@ -834,6 +835,7 @@ static const OvDesc OV_DESC[] = {
     {"Aura outline", "Animations can surround the fighter with a soft colored outline.", "Las animaciones pueden rodear al luchador con un contorno suave de color."},
     {"Afterimage trail", "Animations can leave translucent copies of the fighter while moving.", "Las animaciones pueden dejar copias translúcidas del luchador al moverse."},
     {"Metallic body", "Animations can give the fighter a shiny metallic look.", "Las animaciones pueden dar al luchador un aspecto metálico brillante."},
+    {"Ultimate minigame", "Button struggle during ultimate attacks. Always on online.", "Forcejeo de botones durante los ultimates. Siempre activo en línea."},
     {"Aerial clash", "Two fighters in Sparking mode colliding in a dash start BT3's aerial clash.", "Dos luchadores en modo Sparking que chocan en acometida inician el choque aéreo de BT3."},
     {"Real body change", "Ginyu's Body Change really swaps both fighters when he wins or ties the struggle.", "El Cambio de cuerpo de Ginyu intercambia de verdad a ambos luchadores si gana o empata el forcejeo."},
     {"Kaio-ken by levels", "Using Kaio-ken again raises it up to x20: stronger at every level, with a higher cost.", "Usar el Kaio-ken otra vez lo sube hasta x20: más fuerte en cada nivel, con un costo mayor."},

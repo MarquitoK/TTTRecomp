@@ -102,6 +102,19 @@ static uint32_t gb_fighter(uint32_t side) {
     for (uint32_t i = 0; i < n && i < 8; i++) { uint32_t f = base + 0x1A90u * i; if (psp_l32(f + 0xC) && psp_l32(f) == side) return f; }
     return 0;
 }
+// item 99, ultimates without the button-mash minigame (TTT_ULT_MINIGAME=0): technique flag 0x20000 reads as unset; one on screen (states 0x27..0x2A) ends, online keeps it
+static bool mg_off() {
+    const char* e = getenv("TTT_ULT_MINIGAME");
+    if (!e || *e != '0') return false;
+    uint32_t md = psp_l32(0x08B48A28u), t = psp_l32(0x08A7DBC8u);
+    return !(md >= 11 && md <= 13) && !(guest_ptr(t) && psp_l32(t + 0x40) - 0x27u < 4u);
+}
+static void mg_cut(Ctx& c) {
+    if (!(c.r[2] & 0x20000u)) return;
+    c.r[2] &= ~0x20000u;
+    static int lg = 0;
+    if (lg < 6) { lg++; printf("ultimate: minijuego desactivado (ra 0x%08X)\n", c.r[31]); }
+}
 static uint32_t gb_member(uint32_t f) { return psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8); }
 static void gb_form(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t cb = c.r[4];
@@ -112,7 +125,7 @@ static void gb_form(Ctx& c, void (*orig)(Ctx&)) {
     uint32_t am = gb_member(cb), vm = gb_member(v), as = psp_l32(cb);
     // minigame score [0x08A7DBC8]+0xEC (event 0x27..0x2A, 0x0893B6C8): +1 per press of the attacker's team, -1 of the other; the
     // game's tiers (0x08A7DC60): <= -6.5 the defender wins, up to 6 a tie
-    int score = (int)psp_l32(psp_l32(0x08A7DBC8u) + 0xEC);
+    int score = mg_off() ? 0 : (int)psp_l32(psp_l32(0x08A7DBC8u) + 0xEC);   // no minigame: a tie, not the score of an older one
     gb_atk = (int)as;
     if (score < -6) {
         psp_s32(cb + 0x16EC, psp_l32(am + 0xC)); psp_s32(cb + 0x16F0, psp_l32(am + 0x10)); psp_s8(cb + 0x16FC, psp_l8(cb + 0x1A58));

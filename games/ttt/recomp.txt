@@ -126,6 +126,7 @@
 0x089D1B94                        # AGS instance draw: the character select's big render shown (item 33)
 0x0885332C 0x08853290             # battle voice subtitle: start/stop handler, centred draw (item 48, BT3 bars)
 0x08A00D20                        # Free battle background with characters (W+0x300) draw: the item 90 mode menu goes above it
+0x089A1FB8                        # technique flags getter: ultimates without the minigame (item 99, bit 0x20000)
 0x08832448 0x08834518             # font begin and centred text: the centred subtitle draws without depth test, above the bottom bars
 
 # overlay functions wrapped by psp_wrap: <overlay> <addresses>
