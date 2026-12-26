@@ -15,9 +15,10 @@ static uint8_t pd_fl[2][0x344];
 static void pd_trace(int t, uint32_t f);
 static int pd_trace_t = -1, pd_trace_n = 0, pd_trace_logs = 0;
 static uint32_t pd_trace_act = 0xFFFFFFFFu, pd_trace_mo = 0xFFFFFFFFu, pd_trace_hid = 0xFFFFFFFFu;
-static std::atomic<int> pd_req{0};   // manual switch asked by the input thread: team + 1
-static std::atomic<int> pd_pk{0};   // candidate move asked by the input thread: (team + 1) * 4 + 1 next / 2 previous
-static std::atomic<int> pd_open{0}, pd_slot{0};   // SZ bars team panel: held = team + 1 (device << 4); pick = (team + 1) * 8 + slot
+static std::atomic<int> pd_req[2];   // per team, asked by the input thread: manual switch
+static std::atomic<int> pd_pk[2];   // candidate move: 1 next, 2 previous
+static std::atomic<int> pd_open[2], pd_slot[2];   // SZ bars team panel: held (1 | device << 4 | player << 8); pick = slot + 1
+static int lmp_fighter_of(int k);   // fighter slot of a local player
 static int pd_szon[2] = {-1, -1}, pd_szon_n[2] = {0, 0};   // last slot that switched (HUD chosen animation)
 static int pd_choice = 0;   // mode menu before Free battle / Training (mp_menu.inc): 0 Tag Team, 1 PD battle
 static bool pd_menu_on() { static int on = -1; if (on < 0) { const char* e = getenv("TTT_PD_MENU"); on = !(e && *e == '0'); } return on; }
@@ -141,7 +142,7 @@ static void pd_reserve(int t, uint32_t f, int k) {
 }
 static void pd_drop() {   // the fighters are gone: no switch in flight may write through their old address
     for (int t = 0; t < 2; t++) { pd_t[t].sw_to = -1; pd_t[t].sw_st = 0; pd_t[t].f = 0; pd_t[t].fzc = -1; }
-    pd_req.store(0); pd_pk.store(0); pd_slot.store(0);
+    for (int t = 0; t < 2; t++) { pd_req[t].store(0); pd_pk[t].store(0); pd_slot[t].store(0); }
 }
 static void pd_reset() {
     pd_drop();
@@ -154,11 +155,9 @@ static int pd_alive(const PdTeam& T) { int n = 0; for (int i = 0; i < T.n; i++) 
 // BT3 BtlAct_CanSwitch: two living members and a full gauge; the port also waits for an idle change queue and a free fighter
 static bool pd_take_sw(int t) {
     if (pd_net_on()) { bool v = pd_nsw[t] != 0; pd_nsw[t] = 0; return v; }
-    if (pd_req.load() != t + 1) return false;
-    pd_req.store(0);
-    return true;
+    return pd_req[t].exchange(0) != 0;
 }
-static void pd_ask_sw(int t) { if (pd_net_on()) pd_nsw[t] = 1; else pd_req.store(t + 1); }
+static void pd_ask_sw(int t) { if (pd_net_on()) pd_nsw[t] = 1; else pd_req[t].store(1); }
 static bool pd_can_switch(int t, uint32_t f) {
     const PdTeam& T = pd_t[t];
     if (!pd_live || !pd_init[t] || T.n < 2 || T.pend >= 0 || T.sw_to >= 0 || T.gauge < 100000 || pd_alive(T) < 2) return false;
@@ -264,58 +263,50 @@ static bool pd_job(Ctx& c, void (*orig)(Ctx&)) {
     orig(c);
     return true;
 }
-// input thread: L3+R3 or X pressed by the local player; 1 when a switch was asked
-int psp_input_switch() {
+// input thread: team of a local player's fighter in a PD battle with at least min members, else -1
+static int pd_team_of(int k, int min) {
     uint32_t tb = psp_l32(0x08A7DBC8u), b = guest_ptr(tb) ? psp_l32(tb + 4) : 0;
-    int n = guest_ptr(tb) ? (int)psp_l32(tb) : 0;
-    if (!pd_live || !guest_ptr(b) || n <= 0 || n > 8) return 0;
+    int n = guest_ptr(tb) ? (int)psp_l32(tb) : 0, slot = lmp_fighter_of(k);
+    if (!pd_live || !guest_ptr(b) || n <= 0 || n > 8) return -1;
     for (int i = 0; i < n; i++) {
         uint32_t f = b + i * 0x1A90u;
-        if ((int)psp_l32(f + 0x2C) != local_slot_cache || !psp_l32(f + 0xC)) continue;
+        if ((int)psp_l32(f + 0x2C) != slot || !psp_l32(f + 0xC)) continue;
         int t = (int)psp_l32(f + 4);
-        if (t < 0 || t > 1 || pd_t[t].n < 2) return 0;
-        pd_req.store(t + 1);
-        return 1;
+        return t < 0 || t > 1 || pd_t[t].n < min ? -1 : t;
     }
-    return 0;
+    return -1;
 }
-// input thread: right stick up / down (pad) or the mouse wheel moved the switch candidate (BT3 btl_char_action.c ~1082)
+// L3+R3 or X pressed by local player k; 1 when a switch was asked
+int psp_input_switch(int k) {
+    int t = pd_team_of(k, 2);
+    if (t < 0) return 0;
+    pd_req[t].store(1);
+    return 1;
+}
+// right stick up / down (pad) or the mouse wheel moved the switch candidate (BT3 btl_char_action.c ~1082)
 static bool pd_sz_bars();
-int psp_input_pick(int dir) {
-    uint32_t tb = psp_l32(0x08A7DBC8u), b = guest_ptr(tb) ? psp_l32(tb + 4) : 0;
-    int n = guest_ptr(tb) ? (int)psp_l32(tb) : 0;
-    if (!pd_live || !guest_ptr(b) || n <= 0 || n > 8 || pd_sz_bars()) return 0;
-    for (int i = 0; i < n; i++) {
-        uint32_t f = b + i * 0x1A90u;
-        if ((int)psp_l32(f + 0x2C) != local_slot_cache || !psp_l32(f + 0xC)) continue;
-        int t = (int)psp_l32(f + 4);
-        if (t < 0 || t > 1 || pd_t[t].n < 3) return 0;
-        pd_pk.store((t + 1) * 4 + (dir > 0 ? 1 : 2));
-        return 1;
-    }
-    return 0;
+int psp_input_pick(int k, int dir) {
+    int t = pd_sz_bars() ? -1 : pd_team_of(k, 3);
+    if (t < 0) return 0;
+    pd_pk[t].store(dir > 0 ? 1 : 2);
+    return 1;
 }
-// input thread, every frame: with SZ bars holding the switch control opens the team panel (1 while open; a tap does nothing)
-int psp_input_pd_panel(int held, int dev) {
-    uint32_t tb = psp_l32(0x08A7DBC8u), b = guest_ptr(tb) ? psp_l32(tb + 4) : 0;
-    int n = guest_ptr(tb) ? (int)psp_l32(tb) : 0;
-    if (!held || !pd_live || !pd_sz_bars() || !guest_ptr(b) || n <= 0 || n > 8) { pd_open.store(0); return 0; }
-    for (int i = 0; i < n; i++) {
-        uint32_t f = b + i * 0x1A90u;
-        if ((int)psp_l32(f + 0x2C) != local_slot_cache || !psp_l32(f + 0xC)) continue;
-        int t = (int)psp_l32(f + 4);
-        if (t < 0 || t > 1 || pd_t[t].n < 2) break;
-        static int lg = 0;
-        if ((pd_open.exchange((t + 1) | dev << 4) & 15) != t + 1 && lg++ < 20) printf("pd: panel de equipo abierto (equipo %d, %s)\n", t, dev ? "teclado" : "mando");
-        return 1;
-    }
-    pd_open.store(0);
-    return 0;
+// every frame: with SZ bars holding the switch control opens the team panel (1 while open; a tap does nothing)
+static int pd_pan_t[4] = {-1, -1, -1, -1};
+int psp_input_pd_panel(int k, int held, int dev) {
+    int t = held && pd_sz_bars() ? pd_team_of(k, 2) : -1, &was = pd_pan_t[k & 3];
+    if (was >= 0 && was != t) pd_open[was].store(0);
+    static int lg = 0;
+    if (t >= 0 && was != t && lg++ < 20) printf("pd: panel de equipo abierto (equipo %d, J%d, %s)\n", t, k + 1, dev ? "teclado" : "mando");
+    was = t;
+    if (t < 0) return 0;
+    pd_open[t].store(1 | dev << 4 | k << 8);
+    return 1;
 }
-int psp_input_pd_slot(int j) {
-    int o = pd_open.load() & 15;
-    if (!o || j < 0 || j > 3) return 0;
-    pd_slot.store(o * 8 + j);
+int psp_input_pd_slot(int k, int j) {
+    int t = pd_pan_t[k & 3];
+    if (t < 0 || j < 0 || j > 3) return 0;
+    pd_slot[t].store(j + 1);
     return 1;
 }
 static int pd_bench(const PdTeam& T, int j) {   // j-th bench member in team order (the active one left out)
@@ -325,7 +316,7 @@ static int pd_bench(const PdTeam& T, int j) {   // j-th bench member in team ord
 static void pd_slot_tick(int t, uint32_t f) {
     int j;
     if (pd_net_on()) { if (!pd_nslot[t]) return; j = pd_nslot[t] - 1; pd_nslot[t] = 0; }
-    else { int v = pd_slot.load(); if (!v || v / 8 != t + 1) return; pd_slot.store(0); j = v & 7; }
+    else { int v = pd_slot[t].exchange(0); if (!v) return; j = v - 1; }
     PdTeam& T = pd_t[t];
     int k = pd_bench(T, j);
     bool ok = k >= 0 && !T.m[k].dead && pd_can_switch(t, f);
@@ -338,7 +329,7 @@ static void pd_slot_tick(int t, uint32_t f) {
 static void pd_pick_tick(int t) {
     int v;
     if (pd_net_on()) { v = pd_npk[t]; pd_npk[t] = 0; if (!v) return; }
-    else { v = pd_pk.load(); if (!v || v / 4 != t + 1) return; pd_pk.store(0); }
+    else { v = pd_pk[t].exchange(0); if (!v) return; }
     PdTeam& T = pd_t[t];
     if (pd_alive(T) < 3) return;
     int was = pd_target(T);
@@ -350,10 +341,12 @@ static void pd_pick_tick(int t) {
 // net: the local requests of the input thread leave as command 7 (team, 1 switch, 2 next, 3 previous, 4..7 panel slot)
 static void pd_net_out() {
     int v, t = -1, code = 0;
-    if ((v = pd_req.exchange(0))) { t = v - 1; code = 1; }
-    else if ((v = pd_pk.exchange(0))) { t = v / 4 - 1; code = v & 1 ? 2 : 3; }
-    else if ((v = pd_slot.exchange(0))) { t = v / 8 - 1; code = 4 + (v & 3); }
-    if (t < 0 || t > 1) return;
+    for (int i = 0; i < 2 && t < 0; i++) {
+        if (pd_req[i].exchange(0)) { t = i; code = 1; }
+        else if ((v = pd_pk[i].exchange(0))) { t = i; code = v & 1 ? 2 : 3; }
+        else if ((v = pd_slot[i].exchange(0))) { t = i; code = 3 + v; }
+    }
+    if (t < 0) return;
     uint8_t d[2] = {(uint8_t)t, (uint8_t)code};
     nc_send(7, d);
     static int logs = 0;
@@ -415,7 +408,7 @@ static int pd_cpu_limit(uint32_t f) {
 }
 static void pd_cpu_tick(int t, uint32_t f) {
     PdTeam& T = pd_t[t];
-    if (pd_net_on() || !psp_l8(f + 0x1690) || T.sw_to >= 0 || T.pend >= 0 || pd_req.load() == t + 1) return;
+    if (pd_net_on() || !psp_l8(f + 0x1690) || T.sw_to >= 0 || T.pend >= 0 || pd_req[t].load()) return;
     if (psp_l8(f + 0xDDB) || psp_l8(f + 0xF7D) || !pd_can_switch(t, f)) return;
     if (--pd_cpu_wait[t] > 0) return;
     pd_cpu_wait[t] = -1;
@@ -441,7 +434,7 @@ static void pd_cpu_tick(int t, uint32_t f) {
     else if (n == 3) sel = r < 50 ? mb[0] : r < 85 ? mb[1] : mb[2];
     else if (n == 4) sel = r < 40 ? mb[0] : r < 70 ? mb[1] : mb[2];
     T.tgt = sel;
-    pd_req.store(t + 1);
+    pd_req[t].store(1);
     char s[160];
     snprintf(s, sizeof s, "pd: equipo %d CPU cambia al miembro %d (puntos %d de %d, %d candidatos)\n", t, sel, score, lim, n);
     pd_log_cap(s);

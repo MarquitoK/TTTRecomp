@@ -639,7 +639,7 @@ static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
     } else {
         r.push_back(ov_head("Select screens", "Pantallas de selección"));
         r.push_back(ov_gw("Character select style", "Estilo de la selección de personajes", &g.selstyle, lv({{"Original", "Original"}, {"BT3", "BT3"}, {"Sparking", "Sparking"}})));
-        r.push_back(ov_gw("3D model in select", "Modelo 3D en la selección", &g.sel3d, OFF(), true));
+        r.push_back(ov_gw("3D model in select", "Modelo 3D en la selección", &g.sel3d, OFF()));
         if (g.sel3d) r.push_back(ov_gw("3D view entrance", "Entrada en la vista 3D", &g.selentry, lv({{"Fall", "Caída"}, {"Teleport", "Teletransporte"}})));
         r.push_back(ov_gw("3D map in select", "Mapa 3D en la selección", &g.map3d, OFF()));
         r.push_back(ov_gw("Names as text", "Nombres como texto", &g.textn, OFF()));
@@ -706,15 +706,15 @@ static std::vector<OvRow> ov_page() {
         std::vector<std::string> scales = {ov_s("Auto", "Auto")};
         for (int i = 1; i <= 10; i++) scales.push_back("x" + std::to_string(i) + " (" + std::to_string(480 * i) + " x " + std::to_string(272 * i) + ")");
         r.push_back(ov_head("Window", "Ventana"));
-        r.push_back(ov_gw("Window size", "Tamaño de ventana", &g.size, sizes, true));
+        r.push_back(ov_gw("Window size", "Tamaño de ventana", &g.size, sizes));
         r.push_back(ov_val("Image fit", "Ajuste de imagen", [] { return modo_vista(); }, [](int v) { vista_var = v; limpiar_fondo = true; settings_save(); },
                            lv({{"Black bars", "Bandas negras"}, {"Stretch", "Estirar"}, {"Widen 3D view", "Ampliar vista 3D"}})));
         r.push_back(ov_val("Fullscreen", "Pantalla completa", [] { return completa ? 1 : 0; }, [](int v) { if ((v != 0) != completa) fullscreen_switch(); }, OFF()));
         r.push_back(ov_gw("Hide cursor", "Ocultar cursor", &g.cursor, lv({{"Off", "No"}, {"1 s", "1 s"}, {"3 s", "3 s"}, {"5 s", "5 s"}, {"10 s", "10 s"}})));
         r.push_back(ov_head("Image", "Imagen"));
-        r.push_back(ov_gw("Internal resolution", "Resolución interna", &g.scale, scales, true));
-        r.push_back(ov_gw("Antialiasing", "Antialiasing", &g.msaa, lv({{"Off", "No"}, {"FXAA", "FXAA"}, {"MSAA 2x", "MSAA 2x"}, {"MSAA 4x", "MSAA 4x"}, {"MSAA 8x", "MSAA 8x"}, {"MSAA 4x + FXAA", "MSAA 4x + FXAA"}}), true, g.gpu != 0));
-        r.push_back(ov_gw("Texture filter", "Filtro de texturas", &g.texf, lv({{"Original", "Original"}, {"xBR 2x", "xBR 2x"}, {"xBR 4x", "xBR 4x"}}), true, g.gpu != 0));
+        r.push_back(ov_gw("Internal resolution", "Resolución interna", &g.scale, scales));
+        r.push_back(ov_gw("Antialiasing", "Antialiasing", &g.msaa, lv({{"Off", "No"}, {"FXAA", "FXAA"}, {"MSAA 2x", "MSAA 2x"}, {"MSAA 4x", "MSAA 4x"}, {"MSAA 8x", "MSAA 8x"}, {"MSAA 4x + FXAA", "MSAA 4x + FXAA"}}), false, g.gpu != 0));
+        r.push_back(ov_gw("Texture filter", "Filtro de texturas", &g.texf, lv({{"Original", "Original"}, {"xBR 2x", "xBR 2x"}, {"xBR 4x", "xBR 4x"}}), false, g.gpu != 0));
         r.push_back(ov_val("Screen filter", "Filtro de pantalla", [] { return gw_v.filter; }, [](int v) { gw_v.filter = v; filtro_var = v; gw_save(); },
                            lv({{"Sharp pixels", "Píxeles nítidos"}, {"Smooth", "Suave"}, {"High quality", "Alta calidad"}})));
         r.push_back(ov_val("Sharpness", "Nitidez", [] { return gw_v.sharpness; }, [](int v) { gw_v.sharpness = v; nitidez_var = GW_SHARP[v]; gw_save(); },
@@ -746,14 +746,14 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Metallic body", "Cuerpo metálico", &g.afxmt, OFF()));
     } else if (ov_sub == 2) {
         r.push_back(ov_head("Shading", "Sombreado"));
-        r.push_back(ov_gw("Cel shading", "Cel shading", &g.cel, lv({{"Off", "No"}, {"Cel shading", "Cel shading"}, {"Cel BT3", "Cel BT3"}, {"Mixed", "Mixto"}, {"Mixed BT3", "Mixto BT3"}})));
+        r.push_back(ov_gw("Character shader", "Shader de personajes", &g.cel, lv({{"Off", "Apagado"}, {"On", "Encendido"}, {"Cel shading", "Cel shading"}, {"BT3 shader", "Shader BT3"}})));
         r.push_back(ov_gw("Cel smoothing", "Suavizado del cel", &g.smooth, lv({{"Off", "No"}, {"Low", "Bajo"}, {"Medium", "Medio"}, {"High", "Alto"}, {"Maximum", "Máximo"}}), false, g.cel != 0));
         r.push_back(ov_gw("BT3 glow", "Brillo BT3", &g.celglow, OFF()));
         r.push_back(ov_gw("Soft shadows", "Sombras suaves", &g.soft, OFF()));
-        r.push_back(ov_gw("Outline", "Contorno", &g.outline, lv({{"No outline", "Sin contorno"}, {"Thin", "Fino"}, {"Normal", "Normal"}, {"Thick", "Grueso"}}), true));
+        r.push_back(ov_gw("Outline", "Contorno", &g.outline, lv({{"No outline", "Sin contorno"}, {"Thin", "Fino"}, {"Normal", "Normal"}, {"Thick", "Grueso"}})));
         r.push_back(ov_gw("Outline style", "Estilo del contorno", &g.olmode, lv({{"Original", "Original"}, {"Absolute", "Absoluto"}}), false, g.outline != 0));
         r.push_back(ov_head("Model", "Modelo"));
-        r.push_back(ov_gw("Distance quality", "Calidad a distancia", &g.lod, OFF(), true));
+        r.push_back(ov_gw("Distance quality", "Calidad a distancia", &g.lod, OFF()));
         r.push_back(ov_gw("Colors from files", "Colores desde archivos", &g.dyncol, OFF(), true));
         r.push_back(ov_gw("Partner glow", "Brillo del compañero", &g.glow, OFF()));
         r.push_back(ov_head("Faces", "Caras"));
@@ -770,8 +770,8 @@ static std::vector<OvRow> ov_page() {
     } else {
         r.push_back(ov_head("Performance", "Rendimiento"));
         r.push_back(ov_gw("GPU rendering", "Dibujo por GPU", &g.gpu, OFF(), true));
-        r.push_back(ov_norec(ov_gw("Vertical sync", "Sincronía vertical", &g.vsync, OFF(), true)));
-        r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60 (experimental)", "60 (experimental)"}}), true));
+        r.push_back(ov_norec(ov_gw("Vertical sync", "Sincronía vertical", &g.vsync, OFF())));
+        r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60 (experimental)", "60 (experimental)"}})));
         r.push_back(ov_gw("Smooth motion", "Movimiento suave", &g.smotion, lv({{"Off", "No"}, {"On", "Sí"}, {"On (low latency)", "Sí (baja latencia)"}})));
         r.push_back(ov_gw("FPS counter", "Contador de FPS", &g.fpsc, lv({{"Off", "No"}, {"Top left", "Arriba izquierda"}, {"Top right", "Arriba derecha"}, {"Bottom left", "Abajo izquierda"}, {"Bottom right", "Abajo derecha"}})));
         r.push_back(ov_act("Benchmark", "Prueba de rendimiento", ov_s("Start", "Iniciar"), [] { SetEnvironmentVariableA("TTT_BENCHMARK", "1"); _putenv_s("TTT_BENCHMARK", "1"); ov_restart(); }, !ov_net));
@@ -810,7 +810,7 @@ static const OvDesc OV_DESC[] = {
     {"Rain", "Style of the rain on rainy maps.", "Estilo de la lluvia en los mapas lluviosos."},
     {"Wet surfaces", "Floors and models look wet when it rains.", "El suelo y los modelos se ven mojados cuando llueve."},
     {"Impact effects", "Screen shake, lines or flashes on strong hits.", "Temblor de pantalla, líneas o destellos en los golpes fuertes."},
-    {"Cel shading", "Anime style shading on the fighters. Mixed combines it with the original lighting.", "Sombreado estilo anime en los luchadores. Mixto lo combina con la iluminación original."},
+    {"Character shader", "On (recommended) gives each character its own shader. The other two put the same one on everybody.", "Encendido (recomendado) usa el shader de cada personaje. Los otros dos ponen el mismo a todos."},
     {"Cel smoothing", "Softens the edge between light and shadow of the cel shading.", "Suaviza el borde entre luz y sombra del cel shading."},
     {"BT3 glow", "Glow of Cel BT3 on the bright parts of the fighters.", "Brillo de Cel BT3 en las partes luminosas de los luchadores."},
     {"Soft shadows", "Shadows with soft edges instead of hard ones.", "Sombras con bordes suaves en lugar de duros."},

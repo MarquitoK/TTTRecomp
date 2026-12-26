@@ -30,11 +30,9 @@ static S3dSwitch s3d_sw;
 
 static bool sc_blocks();
 static bool sm_gen_host();
-static bool s3d_enabled() {
-    static int v = 0, n = 0;
-    if ((n++ & 63) == 0) { const char* e = getenv("TTT_SELECT_3D"); v = e && *e ? atoi(e) : 0; }
-    return v > 0;
-}
+static bool s3d_env() { const char* e = getenv("TTT_SELECT_3D"); return e && *e && atoi(e) > 0; }
+static int s3d_on = -1;   // the value in use: a change waits until the select is closed (lv_tick)
+static bool s3d_enabled() { if (s3d_on < 0) s3d_on = s3d_env(); return s3d_on > 0; }
 // generated renders (item 33 part 2, Graphics > Renders): every character and colour drawn once without a stage into the GPU capture
 void psp_cap_request(uint32_t tag, float rw, const float* tweak, const float* head, const float* waist, const float* mouth);
 void psp_cap_diag(bool on);
@@ -479,12 +477,31 @@ static bool s3d_inst(Ctx& c) {
     return false;
 }
 
+static void s3d_panel() {
+    s3d_full = psp_sel_layout3d();
+    S3D_X0 = 0; S3D_X1 = 274; S3D_Y0 = s3d_full ? 52 : 50; S3D_Y1 = s3d_full ? 248 : 176;   // full: below the player bar (y 32..51), above the navbar (y 249)
+}
+bool psp_sel3d_apply();
+// settings that change while playing but not in the middle of a select or a battle
+static void lv_tick(bool net) {
+    static int n = 0;
+    if ((n++ & 15) || net) return;
+    bool f3 = s3d_env() != s3d_enabled(), f60 = fps60_env() != fps60_v && fps60_v >= 0;
+    if (!f3 && !f60) return;
+    uint32_t mgr = psp_l32(0x08A7EA50u), sc = guest_ptr(mgr) && psp_l32(mgr) == psp_l32(mgr + 0x10) ? psp_l32(mgr + 0xC) : 0, pg = guest_ptr(sc) ? psp_l32(sc + 0xC) : 0;
+    uint32_t vt = guest_ptr(pg) ? psp_l32(pg + 4) : 0;
+    if (!guest_ptr(vt)) return;
+    bool batt = psp_l32(vt + 0x1C) == 0x089C48D8u;   // the battle page of every scene
+    int b = psp_bank_current(), ix = b >= 0 ? BANKS[b].indice : -1;
+    bool sel = !batt && (ix == 23 || ix == 31 || ix == 47 || ix == 55);
+    if (f60 && !batt) { fps60_v = fps60_env(); printf("ajustes: combates a %d fps desde ahora, sin reiniciar\n", fps60_v ? 60 : 30); }
+    if (f3 && !sel && psp_sel3d_apply()) { s3d_on = s3d_env(); if (s3d_files) s3d_panel(); printf("ajustes: modelo 3D en la seleccion %s, sin reiniciar\n", s3d_on ? "activado" : "desactivado"); }
+}
 static void s3d_cfg() {
     if (const char* e = getenv("TTT_SEL3D_FALL")) sscanf(e, "%f,%d", &s3d_fspeed, &s3d_fmode);
     if (const char* e = getenv("TTT_SEL3D_CAM")) sscanf(e, "%f,%f,%f,%f,%f,%f", &s3d_cam_t0, &s3d_cam_top, &s3d_cam_bot, &s3d_cam_min, &s3d_cam_up, &s3d_cam_side);
     s3d_fspeed = std::max(0.25f, s3d_fspeed);
-    s3d_full = psp_sel_layout3d();
-    if (s3d_full) { S3D_X0 = 0; S3D_X1 = 274; S3D_Y0 = 52; S3D_Y1 = 248; }   // below the player bar (y 32..51), above the navbar (y 249)
+    s3d_panel();
     if (const char* e = getenv("TTT_SEL3D_CAM_FULL")) s3d_head_env = sscanf(e, "%f,%f,%f,%f", &s3d_full_t0, &s3d_full_top, &s3d_full_bot, &s3d_full_head) >= 4;
     if (s3d_full) { printf("select3d: diseno para la vista 3D, panel (%d, %d)-(%d, %d), cuerpo completo %.3f, %.2f, %.2f\n", S3D_X0, S3D_Y0, S3D_X1, S3D_Y1, s3d_full_t0, s3d_full_top, s3d_full_bot); fflush(stdout); }
     printf("select3d: caida modo %d, velocidad %.2f; camara %.2f, %.2f, %.2f\n", s3d_fmode, s3d_fspeed, s3d_cam_t0, s3d_cam_top, s3d_cam_bot); fflush(stdout);

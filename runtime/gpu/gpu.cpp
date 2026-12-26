@@ -1128,6 +1128,7 @@ static uint8_t glow_now = 0;
 static float toon_lv[3] = {0, 0, 1};
 static uint32_t toon_tint = 0, toon_rg = 0, toon_epoch = 0, toon_grp = 0, toon_tp = 0, toon_kai = 0;   // toon_kai: Kaio-ken red of a fighter without cel (marker 0xFE), strength in the ext attribute's alpha
 static int toon_who = 0, toon_face = 0, toon_aura = 0;
+static int toon_sh = 0, toon_st = 0;   // the fighter's own shader (0 by its model, 1 none, 2 Cel shading, 3 Cel BT3); style of the draw (0 none, 1 Cel shading, 2 Cel BT3)
 volatile uint8_t psp_glow_add[8] = {0};   // glow added to every part of a marked model (BT3 alphaAdd), by marker
 static uint8_t glow_plus(uint8_t g) { return toon_who >= 1 && toon_who <= 8 && psp_glow_add[toon_who - 1] ? (uint8_t)std::min(0x7F, g + psp_glow_add[toon_who - 1]) : g; }
 static uint32_t hd_ent = 0;   // first person: fighter drawn without head and torso (marker 0xFE bit 8)
@@ -1251,8 +1252,24 @@ void psp_bt3_pak(uint32_t pak, uint32_t src) {
     std::lock_guard<std::mutex> g(tpal_mx);
     if (src) bt3_pak_src[pak] = src; else bt3_pak_src.erase(pak);
 }
+static std::map<uint32_t, uint8_t> shade_pak;   // guest address of a character pak -> the shader its colour asks for (color_shader.txt)
+static std::atomic<int> shade_n(0);
+void psp_shade_pak(uint32_t pak, int v) {
+    std::lock_guard<std::mutex> g(tpal_mx);
+    if (v) shade_pak[pak] = (uint8_t)v; else shade_pak.erase(pak);
+    shade_n = (int)shade_pak.size();
+}
+static int shade_of(uint32_t hdr) {
+    if (!shade_n || hdr < 0x08000000u || hdr >= 0x10000000u) return 0;
+    std::lock_guard<std::mutex> g(tpal_mx);
+    auto it = shade_pak.upper_bound(hdr);
+    if (it == shade_pak.begin()) return 0;
+    --it;
+    return (__builtin_bswap32(psp_l32(it->first + 12)) & ~3u) == hdr - it->first ? it->second : 0;
+}
 void psp_bt3_pak_clear(uint32_t lo, uint32_t hi) {   // any read over an old character pak forgets its BT3 source
     std::lock_guard<std::mutex> g(tpal_mx);
+    if (!shade_pak.empty()) { shade_pak.erase(shade_pak.lower_bound(lo), shade_pak.lower_bound(hi)); shade_n = (int)shade_pak.size(); }
     if (bt3_pak_src.empty()) return;
     auto it = bt3_pak_src.lower_bound(lo);
     while (it != bt3_pak_src.end() && it->first < hi) it = bt3_pak_src.erase(it);
@@ -1324,7 +1341,7 @@ static int metal_slot(uint32_t sig, uint32_t src, int key) {
     metal_slot_of[id] = slot;
     return slot;
 }
-static int toon_mode();
+static int toon_sty(bool nrm);
 uint32_t psp_tpal_sig(const uint8_t* m, size_t n) {   // pMdl: part count and per part material and geometry size (relocation does not touch them)
     auto u32 = [&](size_t o) { uint32_t v = 0; if (o + 4 <= n) memcpy(&v, m + o, 4); return v; };
     uint32_t c = u32(0x5C), pt = u32(0x60), h = 2166136261u ^ c;
@@ -1394,7 +1411,7 @@ static uint32_t toon_tpal(uint32_t hdr, int mat) {
             if (auto t = bt3_ramps(*set)) gl_fill(*t);
         }
         if (src) gl_fill(d);
-        if (d.empty() && toon_mode() == 2) {   // Cel BT3 without a TPAL of his: the BT3 file's own ramps
+        if (d.empty() && toon_sty(true) == 2) {   // Cel BT3 without a TPAL of his: the BT3 file's own ramps
             std::lock_guard<std::mutex> g(tpal_mx);
             if (auto t = bt3_ramps(*set)) { d = *t; src = 3; }
         }
@@ -1444,7 +1461,7 @@ static uint32_t toon_tpal(uint32_t hdr, int mat) {
     }
     uint32_t r = 0;
     for (auto& e : set->e) if (e.mat == mat && e.mode >= 1 && e.mode <= 3) { r = (uint32_t)e.row | (uint32_t)e.flags << 8 | (uint32_t)e.mode << 16 | (uint32_t)e.glow << 24; break; }
-    if (toon_mode() == 2) {   // diagnostic: per model signature, which table it got and which materials found no ramp
+    if (toon_sty(true) == 2) {   // diagnostic: per model signature, which table it got and which materials found no ramp
         struct D { int calls = 0, hits = 0; bool done = false; std::set<int> miss; };
         static std::map<uint32_t, D> dg; static int dn = 0;
         D& q = dg[set->sig];
@@ -1474,14 +1491,19 @@ static bool glow_opt() {   // Graphics "BT3 glow" (TTT_CEL_GLOW)
     if ((n++ & 63) == 0) { const char* e = getenv("TTT_CEL_GLOW"); on = !(e && *e && atof(e) <= 0.5); }
     return on;
 }
-// TTT_CEL: 0 off, 1 Cel shading, 2 Cel BT3, 3 Mixed (BT3 models only, Cel shading), 4 Mixed BT3 (BT3 models only, Cel BT3)
+// TTT_CEL: 0 off, 1 Cel shading on everybody, 2 Cel BT3 on everybody, 3 On: the shader of each character's colour (4, the old Mixed BT3, is the same)
 static int toon_raw() {
     static int v = 1, n = 0;
     if ((n++ & 255) == 0) { const char* e = getenv("TTT_CEL"); v = e && *e ? atoi(e) : 1; }
     return v;
 }
-static int toon_mode() { int v = toon_raw(); return v == 3 ? 1 : v == 4 ? 2 : v; }   // the style
-static bool toon_all() { int v = toon_raw(); return v == 1 || v == 2; }   // every fighter, TTT models too
+static int toon_sty(bool nrm) {   // On without a shader of its own: BT3 models (they carry normals) Cel BT3, TTT models none
+    int v = toon_raw();
+    if (v <= 0) return toon_force ? 1 : 0;
+    if (v <= 2) return v;
+    if (!toon_who) return 0;
+    return toon_sh ? toon_sh - 1 : nrm || toon_force ? 2 : 0;
+}
 
 static bool tmap_warned = false;
 static float tg_s = 0, tg_t = 0, tg_q = 0;
@@ -2773,7 +2795,7 @@ struct GvTime { uint64_t t0; int k; GvTime(int i) : t0(perf_clock()), k(i) {} ~G
 static void cel_light(float sx, float sy, float sz, float* o) {
     static int n = 0; static bool on = true;
     if ((n++ & 255) == 0) { const char* e = getenv("TTT_CEL_SUNCAM"); on = !(e && *e == '0'); }
-    if (toon_mode() != 2 || !on) { mat43(m_view, sx, sy, sz, o, false); return; }
+    if (toon_st != 2 || !on) { mat43(m_view, sx, sy, sz, o, false); return; }
     if (psp_map_lgtb[3] > 0.5f) { sy = -sy; sz = -sz; }   // the MAPD stores Y and Z the other way round
     float e[3];
     mat43(m_world, sx, sy, sz, e, false);
@@ -6152,18 +6174,20 @@ static void primitive_one(uint32_t arg) {
         pqk(1);
         toon_now = false;
         fig_now = toon_who != 0;
+        toon_st = toon_sty(fm.nrm);
         glow_now = 0;
         if (fig_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = glow_plus(toon_glow(toon_last_hdr, mt)); }
         cap_face_prim = false;
         if (pnl_on && !cap_zoom) { int mt = -1, fl = 0; cap_face_prim = tpart(&mt, &fl) >= 0 && fl == 6; }
         prim_mat = -1; prim_blink = false;
-        bool mixed = toon_only_nrm && toon_who && !fm.nrm, tp_only = false;   // no cel on this model: own material textures and ramps of a mod still apply
+        bool mixed = !toon_st && toon_who && !fm.nrm, tp_only = false;   // no cel on this model: own material textures and ramps of a mod still apply
         if (patch_char_textures.val && psp_tex_matid && toon_who) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { if (!mixed) { prim_mat = mt; prim_blink = fl == 6 && (toon_eyes || blink_now(toon_who - 1)); } else if (mat_own(mt)) prim_mat = mt; } }
         if (mixed && !toon_none) { int mt = -1, fl = 0; tp_only = tpart(&mt, &fl) >= 0 && mt >= 0 && (toon_tpal(toon_last_hdr, mt) >> 16 & 0xFF); }
         pqk(2);
         nf_atm += (uint64_t)n;
         pqk(3);
-        if ((!fm.nrm || toon_who) && !(R[0x17] & 1) && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm) || tp_only)) {
+        if ((!fm.nrm || toon_who) && !(R[0x17] & 1) && (toon_st || tp_only)) {
+            if (!toon_st) toon_st = 2;
             if (!nf_sun) {
                 float sx = -0.146f, sy = -0.862f, sz = 0.485f;
                 uint32_t b = psp_l32(0x08A7E278u);
@@ -6183,8 +6207,9 @@ static void primitive_one(uint32_t arg) {
             toon_grp = part >= 0 ? (toon_epoch << 8) | (uint32_t)(part + 1) : 0;
             toon_face = part >= 0 && flag == 6;
             toon_tp = part >= 0 ? toon_tpal(toon_last_hdr, mat) : 0;
-            if (part >= 0 && toon_mode() == 2 && toon_cam(toon_last_hdr)) { toon_lv[0] = toon_lv[1] = 0; toon_lv[2] = -1; toon_now = true; }
-            if (part >= 0 && mat >= 0 && toon_mode() == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }
+            if (part >= 0 && toon_st == 2 && toon_cam(toon_last_hdr)) { toon_lv[0] = toon_lv[1] = 0; toon_lv[2] = -1; toon_now = true; }
+            if (part >= 0 && mat >= 0 && toon_st == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }
+            if (toon_st == 2) toon_tp |= 0x800000u;
         }
         pqk(4);
         if (!nf_grp && patch_view_cull.val >= 2 && prim_outside(fm, n)) { split_culled[0]++; if (!fm.idx) v_addr += n * fm.stride; return; }
@@ -6233,18 +6258,20 @@ static void primitive_one(uint32_t arg) {
     pqk(1);
     toon_now = false;
     fig_now = toon_who && d3 && fm.wt;
+    toon_st = toon_sty(fm.nrm);
     glow_now = 0;
     if (fig_now && texture && !split_now && glow_opt()) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) glow_now = glow_plus(toon_glow(toon_last_hdr, mt)); }
     cap_face_prim = false;
     if ((cap_on || pnl_on) && fig_now) { int m = -1, f = 0; cap_face_prim = tpart(&m, &f) >= 0 && f == 6; }
     prim_mat = -1; prim_blink = false;
-    bool mixed = toon_only_nrm && toon_who && !fm.nrm && d3 && fm.wt && texture, tp_only = false;   // no cel on this model: own material textures and ramps of a mod still apply
-    if (patch_char_textures.val && psp_tex_matid && toon_who && (!toon_only_nrm || fm.nrm || mixed) && d3 && fm.wt && texture) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { if (!mixed) { prim_mat = mt; prim_blink = fl == 6 && !cap_on && (toon_eyes || blink_now(toon_who - 1)); } else if (mat_own(mt)) prim_mat = mt; } }
+    bool mixed = !toon_st && toon_who && !fm.nrm && d3 && fm.wt && texture, tp_only = false;   // no cel on this model: own material textures and ramps of a mod still apply
+    if (patch_char_textures.val && psp_tex_matid && toon_who && (toon_st || fm.nrm || mixed) && d3 && fm.wt && texture) { int mt = -1, fl = 0; if (tpart(&mt, &fl) >= 0 && mt >= 0) { if (!mixed) { prim_mat = mt; prim_blink = fl == 6 && !cap_on && (toon_eyes || blink_now(toon_who - 1)); } else if (mat_own(mt)) prim_mat = mt; } }
     if (mixed && !toon_none) { int mt = -1, fl = 0; tp_only = tpart(&mt, &fl) >= 0 && mt >= 0 && (toon_tpal(toon_last_hdr, mt) >> 16 & 0xFF); }
     pqk(2);
     if (d3 && !split_now && !cap_zoom && !rm_zoom && !pnl_on && fb().width >= 480) atm_note(n);
     pqk(3);
-    if (d3 && fm.wt && (!fm.nrm || toon_who) && texture && !(R[0x17] & 1) && glr_enabled() && fb().width >= 480 && (toon_all() || toon_force || (toon_only_nrm && !toon_none && toon_who && fm.nrm) || tp_only)) {   // BT3 models carry normals
+    if (d3 && fm.wt && (!fm.nrm || toon_who) && texture && !(R[0x17] & 1) && glr_enabled() && fb().width >= 480 && (toon_st || tp_only)) {   // BT3 models carry normals
+        if (!toon_st) toon_st = 2;
         float sx = -0.146f, sy = -0.862f, sz = 0.485f; int sun_src = 0;
         uint32_t b = psp_l32(0x08A7E278u);
         if (b && b < 0x10000000u) {
@@ -6261,12 +6288,13 @@ static void primitive_one(uint32_t arg) {
         toon_grp = part >= 0 ? (toon_epoch << 8) | (uint32_t)(part + 1) : 0;
         toon_face = part >= 0 && flag == 6;
         toon_tp = part >= 0 ? toon_tpal(toon_last_hdr, mat) : 0;
-        if (part >= 0 && toon_mode() == 2 && toon_cam(toon_last_hdr)) { toon_lv[0] = toon_lv[1] = 0; toon_lv[2] = -1; toon_now = true; }
-        if (part >= 0 && mat >= 0 && toon_mode() == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }   // flags bits 2..7: metal slot + 1
+        if (part >= 0 && toon_st == 2 && toon_cam(toon_last_hdr)) { toon_lv[0] = toon_lv[1] = 0; toon_lv[2] = -1; toon_now = true; }
+        if (part >= 0 && mat >= 0 && toon_st == 2) for (auto& t : tpal_sets) if (t.hdr == toon_last_hdr) { int s = metal_slot(t.sig, t.src, mat); if (s >= 0) toon_tp = (toon_tp & ~0xFC00u) | (uint32_t)(s + 1) << 10; break; }   // flags bits 2..7: metal slot + 1
+        if (toon_st == 2) toon_tp |= 0x800000u;   // mode bit 7: Cel BT3
         static int logs = 0;
         static int last_src = -1; static float last_s[3];
         if (sun_src != last_src || std::fabs(sx - last_s[0]) + std::fabs(sy - last_s[1]) + std::fabs(sz - last_s[2]) > 0.01f) { last_src = sun_src; last_s[0] = sx; last_s[1] = sy; last_s[2] = sz; static int tot = 0; if (logs >= 1 && tot < 10) { logs = 0; tot++; } }
-        if (logs < 1) { logs++; printf("cel: sol %s", sun_src == 2 ? "BT3 (luz B)" : sun_src ? "del escenario" : "por defecto"); printf("  (%.3f %.3f %.3f), luz en vista (%.3f %.3f %.3f), modo %d\n", sx, sy, sz, toon_lv[0], toon_lv[1], toon_lv[2], toon_mode()); }
+        if (logs < 1) { logs++; printf("cel: sol %s", sun_src == 2 ? "BT3 (luz B)" : sun_src ? "del escenario" : "por defecto"); printf("  (%.3f %.3f %.3f), luz en vista (%.3f %.3f %.3f), modo %d\n", sx, sy, sz, toon_lv[0], toon_lv[1], toon_lv[2], toon_st); }
     }
     pqk(4);
     if (cap_dg && ((cap_on && !cap_map) || (cap_dg_post >= 0 && cap_dg_post < 400 && d3 && (R[0x21] & 1))) && cap_dg_n < 900) {
@@ -7808,6 +7836,12 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
             toon_eyes = (arg >> 10) & 1;
             toon_only_nrm = (arg >> 11) & 1; toon_none = (arg >> 13) & 1;
             toon_force = (arg >> 12) & 1;
+            toon_sh = toon_raw() >= 3 && toon_who >= 1 && toon_who <= 48 ? shade_of(psp_fig_mdl[toon_who - 1][0]) : 0;
+            if (toon_sh) {
+                static int sl = 0; static uint32_t seen[48];
+                uint32_t sk = psp_fig_mdl[toon_who - 1][0] ^ (uint32_t)toon_sh;
+                if (sl < 40 && seen[toon_who - 1] != sk) { sl++; seen[toon_who - 1] = sk; printf("cel: luchador %d con shader propio %d (1 ninguno, 2 cel, 3 BT3), modelo 0x%08X\n", toon_who - 1, toon_sh, psp_fig_mdl[toon_who - 1][0]); }
+            }
             if (!((arg >> 8) & 1)) toon_tint &= 0xFEFFFFFFu; else toon_tint |= 0x01000000u;
             toon_epoch++;
             static int logs = 0;
@@ -7967,7 +8001,7 @@ static void psp_gpu_cmd_(int c, uint32_t arg) {
         }
         else if (tag == 0xEC) { if (cap_dg) { printf("render: diag fin de la captura (%d primitivas registradas)\n", cap_dg_n); fflush(stdout); cap_dg_post = 0; } if (cap_on) { psp_gpu_flush_by(PC_VDEST, __LINE__); float ke = (float)scale_int(); bool fok = cap_face[2] - cap_face[0] >= 8.0f && cap_face[3] - cap_face[1] >= 8.0f; if (!fok && pnl_face_age <= 3 && pnl_face_last[2] - pnl_face_last[0] >= 8.0f) { memcpy(cap_face, pnl_face_last, sizeof cap_face); fok = true; } for (int k = 0; k < 4; k++) cap_out_face[k] = fok ? ((k & 1 ? cap_face[k] - cap_ry : cap_face[k] - cap_rx) * cap_kz * ke) : -1.0f; glr_cap_read(); cap_zoom = false; } else { std::lock_guard<std::mutex> g(cap_mx); cap_out.clear(); cap_done_tag = cap_tag; cap_ready = true; } cap_on = false; cap_map = false; }
         else if (tag == 0xFE) { toon_kai = (arg & 0xFF) << 24; hd_ent = (arg & 0x100) && toon_who > 0 && toon_who <= 8 ? psp_l32(0x08B61178u + 4 * (toon_who - 1)) : 0; }
-        else if (tag == 0xE4) { hd_ent = 0; toon_tint = 0; toon_kai = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; }
+        else if (tag == 0xE4) { hd_ent = 0; toon_tint = 0; toon_kai = 0; toon_who = 0; toon_aura = 0; toon_dmg1 = false; toon_eyes = false; toon_only_nrm = false; toon_none = false; toon_force = false; toon_sh = 0; }
         else if (tag == 0xE5 || tag == 0xE6) { toon_aura = tag == 0xE5; static int al = 0; if (al < 2 && toon_aura) { al++; printf("cel: marca de aura en la lista\n"); } }   // a fighter's aura (wrapper on 0x088B5CD0): no effects light
         return;
     }
@@ -8212,8 +8246,50 @@ static float fade_step() {
     return v;
 }
 
+// Graphics settings applied while playing, between two frames; the ones that make every target or texture again wait until the value stays 400 ms
+struct GpuCfg { int scale, msaa, texf, lod; float outline; };
+static std::mutex gcf_mx;
+static GpuCfg gcf_want;
+static std::atomic<bool> gcf_new{false};
+static std::chrono::steady_clock::time_point gcf_t;
+void psp_window_scale(int n);
+void psp_gpu_config(int scale, int msaa, int texf, float outline, int lod) {
+    std::lock_guard<std::mutex> g(gcf_mx);
+    gcf_want = {scale, msaa, texf, lod, outline};
+    gcf_t = std::chrono::steady_clock::now();
+    gcf_new = true;
+}
+static void gcf_tick() {
+    bool gl = glr_enabled();
+    if (gl) glr_old_tick();
+    if (!gcf_new) return;
+    GpuCfg w;
+    { std::lock_guard<std::mutex> g(gcf_mx); w = gcf_want; if (std::chrono::steady_clock::now() - gcf_t >= std::chrono::milliseconds(400)) gcf_new = false; }
+    outline_var = w.outline; lod_var = w.lod;
+    if (gcf_new) return;
+    int s0 = psp_scale(), m0 = gl ? glr_msaa() : 0, t0 = gl ? glr_texfilter() : 0;
+    if (w.scale > 0) { scale_var = std::min(w.scale, 10); scale_auto = false; }
+    else if (!scale_auto) {
+        scale_var = -1;
+        psp_scale();
+#ifdef _WIN32
+        if (gl) psp_scale_refine((const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER));
+#endif
+    }
+    int s1 = psp_scale();
+    if (s1 != s0) { psp_window_scale(s1); disp_dir[0] = disp_dir[1] = 0; twin_n = 0; }
+    if (gl) {
+        glr_msaa_v = w.msaa;
+        if (s1 != s0 || w.msaa != m0) glr_dest_reset();
+        if (w.texf != t0) { glr_tf_v = w.texf; for (int i = 0; i < N_CACHE; i++) if (cache[i].nn) cache_drop(i, false); }
+    }
+    if (s1 != s0 || (gl && (w.msaa != m0 || w.texf != t0)))
+        printf("gpu: ajustes aplicados sin reiniciar: resolucion interna x%d -> x%d, MSAA %d -> %d, filtro de texturas %d -> %d\n", s0, s1, m0, gl ? w.msaa : 0, t0, gl ? w.texf : 0);
+}
+
 bool psp_gpu_to_window(uint32_t dir, int width, int fmt) {
     psp_gpu_flush();
+    struct CfgEnd { ~CfgEnd() { gcf_tick(); } } cfg_end_;
     float fade = fade_step();
     if (fade > 0 && fade < 1 && prims_frame) {   // only over a newly drawn frame: the same one shown twice is already dark
         uint32_t hd = high_map(dir);

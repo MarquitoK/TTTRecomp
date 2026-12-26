@@ -253,6 +253,7 @@ TTT_GL_FUNCS
 bool gl_init(HWND h);
 bool gl_here();
 void gl_swap();
+void gl_vsync_set(int v);
 bool gl_ready();
 GLuint gl_program(const char* vs, const char* fs);
 void gl_prewarm(const char* vs, const char* fs);
@@ -300,7 +301,28 @@ static void* gl_find(const char* n) {
 bool gl_ready() { return gl_ok; }
 void* gl_proc(const char* n) { return gl_ok ? gl_find(n) : nullptr; }
 
-void gl_swap() { if (gl_ok) SwapBuffers(gl_dc); }
+static T_swap_interval gl_interval = nullptr;
+static std::atomic<int> gl_vs_want{-1};
+static int gl_vs_now = 0;
+static void gl_vsync_apply(int v) {
+    if (!gl_interval) return;
+    typedef const char*(__stdcall* T_wgl_ext)(void);
+    T_wgl_ext ext = (T_wgl_ext)gl_getproc("wglGetExtensionsStringEXT");
+    const char* tv = getenv("TTT_VSYNC_TEAR");
+    const char* es = ext ? ext() : nullptr;
+    bool tear = v > 0 && (!tv || !*tv || atoi(tv) != 0) && es && strstr(es, "WGL_EXT_swap_control_tear");
+    BOOL ok = gl_interval(tear ? -v : v);
+    if (!ok && tear) { tear = false; gl_interval(v); }
+    gl_vs_now = v;
+    printf("gl: sincronia vertical %d%s\n", v, tear ? ", adaptativa (un cuadro tarde se muestra sin esperar)" : v > 0 ? ", fija" : "");
+}
+void gl_vsync_set(int v) { gl_vs_want = v; }   // applied by the thread that swaps
+void gl_swap() {
+    if (!gl_ok) return;
+    int v = gl_vs_want.exchange(-1);
+    if (v >= 0 && v != gl_vs_now) gl_vsync_apply(v);
+    SwapBuffers(gl_dc);
+}
 
 bool gl_init(HWND h) {
     printf("gl: runtime compilado %s %s\n", __DATE__, __TIME__);
@@ -347,18 +369,9 @@ bool gl_init(HWND h) {
 #undef X
     if (missing) { printf("gl: falta %s, vuelvo a GDI\n", missing); return false; }
 
-    T_swap_interval interval = (T_swap_interval)gl_getproc("wglSwapIntervalEXT");
-    if (interval) {
-        const char* e = getenv("TTT_VSYNC"); int v = e ? atoi(e) : 0;
-        typedef const char*(__stdcall* T_wgl_ext)(void);
-        T_wgl_ext ext = (T_wgl_ext)gl_getproc("wglGetExtensionsStringEXT");
-        const char* tv = getenv("TTT_VSYNC_TEAR");
-        const char* es = ext ? ext() : nullptr;
-        bool tear = v > 0 && (!tv || !*tv || atoi(tv) != 0) && es && strstr(es, "WGL_EXT_swap_control_tear");
-        BOOL ok = interval(tear ? -v : v);
-        if (!ok && tear) { tear = false; interval(v); }
-        printf("gl: sincronia vertical %d%s\n", v, tear ? ", adaptativa (un cuadro tarde se muestra sin esperar)" : v > 0 ? ", fija" : "");
-    } else printf("gl: sincronia vertical sin control (wglSwapIntervalEXT no disponible)\n");
+    gl_interval = (T_swap_interval)gl_getproc("wglSwapIntervalEXT");
+    if (gl_interval) { const char* e = getenv("TTT_VSYNC"); gl_vsync_apply(e ? atoi(e) : 0); }
+    else printf("gl: sincronia vertical sin control (wglSwapIntervalEXT no disponible)\n");
 
     printf("gl: %s | %s | %s\n", (const char*)glGetString(GL_VENDOR),
            (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));

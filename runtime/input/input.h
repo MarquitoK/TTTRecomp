@@ -14,10 +14,11 @@ int psp_input_prompt(int* codes, int max, uint32_t* serial);
 int psp_input_prompt_of(int k, int* codes, int max, uint32_t* serial);
 float psp_input_grab_dist();
 int psp_input_revenge(bool edge);
-int psp_input_switch();
-int psp_input_pick(int dir);
-int psp_input_pd_panel(int held, int dev);
-int psp_input_pd_slot(int j);
+int psp_input_switch(int k);
+int psp_input_pick(int k, int dir);
+int psp_input_pd_panel(int k, int held, int dev);
+int psp_input_pd_slot(int k, int j);
+static int local_players();
 static int input_log = -1;
 static bool input_log_on() { if (input_log < 0) { const char* e = getenv("TTT_INPUT_LOG"); input_log = e ? atoi(e) : 0; } return input_log > 0; }
 
@@ -699,31 +700,33 @@ static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) 
 }
 
 // PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the left stick pick the bench slot left, up, right, down
-static int pd_pan_dev = -1, pd_pan_last = 0;
-uint32_t input_pd_code(int pos) {
+static int pd_pan_dev[4] = {-1, -1, -1, -1}, pd_pan_last[4] = {0, 0, 0, 0};
+uint32_t input_pd_code(int pos, int k) {
     static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
-    return pos < 0 || pos > 3 ? 0 : pd_pan_last ? K[pos] : P[pos];
+    return pos < 0 || pos > 3 ? 0 : pd_pan_last[k & 3] ? K[pos] : P[pos];
 }
 static bool pd_pan_skip(int a, int d, int dev) {
     if (dev == 1) return d == 1 && (a == A_B_HIT || a == A_B_GRAB || a == A_B_PLEFT || a == A_B_PRIGHT);
     return d == 0 && (a == A_B_UP || a == A_B_DOWN || a == A_B_LEFT || a == A_B_RIGHT || a == A_B_TARGET || a == A_B_RISE || a == A_B_RISEF || a == A_B_FALL || a == A_B_FALLF);
 }
-static void pd_pan_input(bool on, int dev, bool focused, bool mouse_ok) {
-    static bool kp[4];
-    static int dp = D_NONE;
+static void pd_pan_input(int pl, bool on, int dev, bool focused, bool mouse_ok) {
+    static bool kps[4][4];
+    static int dps[4] = {D_NONE, D_NONE, D_NONE, D_NONE};
+    bool* kp = kps[pl];
+    int& dp = dps[pl];
     const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
     bool k[4];
     for (int i = 0; i < 4; i++) k[i] = code_strength(KEYS[i], focused, mouse_ok) >= 0.5f;
     int dir = stick_dir(false);
-    if (on && pd_pan_dev < 0) { for (int i = 0; i < 4; i++) kp[i] = k[i]; dp = dir; }
-    pd_pan_dev = on ? dev : -1;
-    if (on) pd_pan_last = dev;
+    if (on && pd_pan_dev[pl] < 0) { for (int i = 0; i < 4; i++) kp[i] = k[i]; dp = dir; }
+    pd_pan_dev[pl] = on ? dev : -1;
+    if (on) pd_pan_last[pl] = dev;
     int pick = -1;
     if (on && dev) { for (int i = 0; i < 4; i++) if (k[i] && !kp[i]) pick = i; }
     else if (on && dir != dp && dir != D_NONE) pick = dir == D_LEFT ? 0 : dir == D_UP ? 1 : dir == D_RIGHT ? 2 : 3;
     for (int i = 0; i < 4; i++) kp[i] = k[i];
     dp = dir;
-    if (pick >= 0) psp_input_pd_slot(pick);
+    if (pick >= 0) psp_input_pd_slot(pl, pick);
 }
 
 static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx, float* sy) {
@@ -757,14 +760,16 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     if (rv_fired) tw_zk = tw_r3 = false;
     rv_prev = rv_held;
     // PD battle member switch (BT3): L3+R3 on the pad or X; that press sends neither Emote nor Transform
-    static bool pd_prev = false, pd_fired = false;
-    bool pd_held = ctx == CTX_BATTLE && eng == eng_st && ((padv_main[P_L3] >= 0.5f && padv_main[P_R3] >= 0.5f) || (focused && (GetAsyncKeyState('X') & 0x8000)));
-    bool pd_padh = padv_main[P_L3] >= 0.5f && padv_main[P_R3] >= 0.5f;
-    bool pd_pan = eng == eng_st && psp_input_pd_panel(pd_held ? 1 : 0, pd_padh ? 0 : 1) != 0;
-    if (eng == eng_st) pd_pan_input(pd_pan, pd_padh ? 0 : 1, focused, mouse_ok);
+    static bool pd_prevs[4], pd_fireds[4];
+    int pl = (int)(eng - eng_st);
+    bool &pd_prev = pd_prevs[pl], &pd_fired = pd_fireds[pl];
+    bool pd_held = ctx == CTX_BATTLE && ((padv[P_L3] >= 0.5f && padv[P_R3] >= 0.5f) || (focused && (GetAsyncKeyState('X') & 0x8000)));
+    bool pd_padh = padv[P_L3] >= 0.5f && padv[P_R3] >= 0.5f;
+    bool pd_pan = psp_input_pd_panel(pl, pd_held ? 1 : 0, pd_padh ? 0 : 1) != 0;
+    pd_pan_input(pl, pd_pan, pd_padh ? 0 : 1, focused, mouse_ok);
     if (!pd_held) pd_fired = false;
     else if (pd_pan) pd_fired = true;
-    else if (!pd_prev && psp_input_switch()) pd_fired = true;
+    else if (!pd_prev && psp_input_switch(pl)) pd_fired = true;
     if (pd_fired) tw_zk = tw_r3 = false;
     pd_prev = pd_held;
     if (eng == eng_st) tw_input(tw_zk, tw_r3, focused, mouse_ok, clash);
@@ -850,13 +855,14 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     if (ctx == CTX_BATTLE && x * x + y * y >= 0.25f && prompt_dirs()) r &= ~PB_SQU;
     int rd = pad_charge ? stick_dir(true) : D_NONE;
     {   // PD switch candidate (BT3): right stick up = previous, down = next, not while charging (special directions); keyboard: mouse wheel
-        static bool pk_u = false, pk_d = false;
-        bool on = ctx == CTX_BATTLE && eng == eng_st && tw_open_dev < 0;   // the open transformation wheel keeps its page keys
-        bool u = on && !pad_charge && padv_main[P_RSU] >= 0.5f, dn = on && !pad_charge && padv_main[P_RSD] >= 0.5f;
-        LONG wz = eng == eng_st ? InterlockedExchange(&wheel_pd, 0) : 0;
-        if (u && !pk_u) psp_input_pick(-1);
-        if (dn && !pk_d) psp_input_pick(1);
-        if (on && focused && wz) psp_input_pick(wz > 0 ? -1 : 1);
+        static bool pk_us[4], pk_ds[4];
+        bool &pk_u = pk_us[pl], &pk_d = pk_ds[pl];
+        bool on = ctx == CTX_BATTLE && (pl > 0 || tw_open_dev < 0);   // the open transformation wheel keeps its page keys
+        bool u = on && !pad_charge && padv[P_RSU] >= 0.5f, dn = on && !pad_charge && padv[P_RSD] >= 0.5f;
+        LONG wz = focused || local_players() < 2 ? InterlockedExchange(&wheel_pd, 0) : 0;
+        if (u && !pk_u) psp_input_pick(pl, -1);
+        if (dn && !pk_d) psp_input_pick(pl, 1);
+        if (on && focused && wz) psp_input_pick(pl, wz > 0 ? -1 : 1);
         pk_u = u; pk_d = dn;
     }
     if (eng->mac_on) {

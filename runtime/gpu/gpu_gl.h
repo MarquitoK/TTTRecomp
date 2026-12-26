@@ -159,10 +159,11 @@ static DestGL glr_dest[GLR_DEST];
 static int glr_dest_n = 0;
 static DestGL* glr_current = nullptr;
 
-// MSAA (Graphics "Antialiasing", TTT_MSAA samples, read at startup): wide 8888 targets draw into a multisampled twin,
+// MSAA (Graphics "Antialiasing", TTT_MSAA samples; psp_gpu_config changes it between frames): wide 8888 targets draw into a multisampled twin,
 // resolved into the texture only when something reads it (texture, copy, outline, readback, present)
+static int glr_msaa_v = -1, glr_tf_v = -1;
 static int glr_msaa() {
-    static int v = -1;
+    int& v = glr_msaa_v;
     if (v < 0) { const char* e = getenv("TTT_MSAA"); v = e && *e ? atoi(e) : 0; v = v >= 8 ? 8 : v >= 4 ? 4 : v >= 2 ? 2 : 0; }
     return v;
 }
@@ -447,10 +448,10 @@ static unsigned glr_target_tex(uint32_t dir, int width, int tw, int th, int tfmt
 }
 
 // textures: the decoded chain is already RGBA8, only level 0 is uploaded here
-// texture filter (Graphics "Texture filter", TTT_TEXFILTER 0 off, 1 = 2x, 2 = 4x, read at startup): xBR-Z style scale of the
+// texture filter (Graphics "Texture filter", TTT_TEXFILTER 0 off, 1 = 2x, 2 = 4x): xBR-Z style scale of the
 // decoded texture as extra mip levels above the original; stair steps of low-res art become smooth edges
 static int glr_texfilter() {
-    static int v = -1;
+    int& v = glr_tf_v;
     if (v < 0) { const char* e = getenv("TTT_TEXFILTER"); v = e && *e ? atoi(e) : 0; v = v < 0 ? 0 : v > 2 ? 2 : v; }
     return v;
 }
@@ -954,9 +955,9 @@ static const char* GLR_FS =
     "    vec3 hl = mix(b*0.3*(1.0 - 0.4*sat), tn*0.3, ph) * toon_k2.w;\n"
     "    float tpr = floor(vtp.x*255.0 + 0.5), tpf = floor(vtp.y*255.0 + 0.5);\n"
     "    float rimk = 1.0, glowk = 1.0;\n"
-    "    if(toon_mode == 2){\n"
+    "    float tpm = mod(floor(vtp.z*255.0 + 0.5), 128.0);\n"
+    "    if(vtp.z > 0.4){\n"
     "      float u = clamp(0.5 + 0.5*nb, 0.0, 1.0);\n"
-    "      float tpm = floor(vtp.z*255.0 + 0.5);\n"
     "      if(tpr > 0.5){ vec3 rp = texture(ramp0, vec2(u, (tpr + 0.5)/256.0)).rgb; col.rgb = tpm > 2.5 ? b - rp : tpm > 1.5 ? b*rp*2.0 : b + rp; }\n"
     "      else col.rgb = mix(b, b*(0.55 + 0.4*b)*(1.0 - 0.15*step(u, 0.125)), step(u, 0.3125));\n"
     "      col.rgb += vext.rgb*(0.35 + 0.65*b);\n"
@@ -968,7 +969,7 @@ static const char* GLR_FS =
     "      rimk = 0.0; glowk = 0.0;\n"
     "    } else if(tpr > 0.5){\n"
     "      vec3 rp = texture(ramp0, vec2(clamp(0.5 + 0.5*nl, 0.0, 1.0), (tpr + 0.5)/256.0)).rgb;\n"
-    "      vec3 tb = floor(vtp.z*255.0 + 0.5) > 1.5 ? b*rp*2.0 : b + rp;\n"
+    "      vec3 tb = tpm > 1.5 ? b*rp*2.0 : b + rp;\n"
     "      if((toon_tpx & 1) == 0) tb = mix(tb, tb*tw*1.12, ph*0.55*(1.0 - 0.8*sat));\n"
     "      bool nolight = mod(floor(tpf/2.0), 2.0) > 0.5;\n"
     "      vec3 ml = (toon_tpx & 4) != 0 ? vec3(1.0) : mix(toon_k4.rgb, toon_k3.yzw, lit);\n"
@@ -3821,6 +3822,7 @@ static void toon_frame() {
     static int logs = 0;
     if (logs < 8 && vfx_prev.w > 0.0005) { logs++; printf("cel: luz de efectos (%.2f %.2f %.2f) peso %.4f\n", vfx_prev.c[0] / vfx_prev.w, vfx_prev.c[1] / vfx_prev.w, vfx_prev.c[2] / vfx_prev.w, vfx_prev.w); }
 }
+static inline bool job_b3(const Job& t) { return (t.tp >> 23) & 1; }   // the job's fighter wears Cel BT3
 static void toon_scene() {
     auto tri = [](const Job& t, const TexState& e, const uint32_t* col, const float* xs, const float* ys, const float* const* vp) {
         float vc[4] = {0, 0, 0, 0};
@@ -3867,7 +3869,7 @@ static void toon_scene() {
     };
     float ke = (float)scale_int();
     bool ground = false;
-    if (TOON_BOUNCE > 0.0f && toon_mode() != 2) for (const Job& t : queue) if (t.toon) { ground = true; break; }
+    if (TOON_BOUNCE > 0.0f) for (const Job& t : queue) if (t.toon && !job_b3(t)) { ground = true; break; }
     bool need_map = !scn_held || ground || toon_env("TTT_CEL_SCENE_ALL", 0) > 0.5f;
     for (const Job& t : queue) {
         if (t.toon || !t.d3 || t.gr >= 0) continue;
@@ -3910,7 +3912,7 @@ static void toon_normals() {
     static int fnv = -1, fnn = 0;
     static float b3fx = 0.6f;
     if ((fnn++ & 63) == 0) { const char* e = getenv("TTT_CEL_BT3NRM"); fnv = !(e && *e == '0'); b3fx = toon_env("TTT_CEL_BT3FX", 1) > 0.5f ? toon_env("TTT_CEL_BT3FXK", 0.6f) : 0.0f; }
-    bool b3 = toon_mode() == 2, bt3n = fnv && b3;
+    bool any3 = false;
     toon_v.assign(queue.size() * 6, -9.0f);
     toon_e.assign(queue.size() * 3, 0u);
     toon_n.assign(queue.size() * 3, 0u);
@@ -3933,7 +3935,7 @@ static void toon_normals() {
     for (size_t ti = 0; ti < queue.size(); ti++) {
         const Job& t = queue[ti];
         if (!t.toon || t.cls) continue;
-        any = true;
+        any = true; any3 = any3 || job_b3(t);
         if (t.up[0] != 0 || t.up[1] != 0 || t.up[2] != 0) for (int j = 0; j < 3; j++) toon_up[j] = t.up[j];
         const float *a = t.v[0].vp, *b = t.v[1].vp, *c = t.v[2].vp;
         float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
@@ -4067,7 +4069,7 @@ static void toon_normals() {
         for (int j = 0; j < 3; j++) { vL[j] = (float)(vfx_prev.p[j] / vw); vC[j] = (float)(vfx_prev.c[j] / vw); }
         vR = 0.6f * std::fabs(vL[2]) + 1e-3f; vE = (float)std::min(1.0, vw * 8.0) * TOON_VFX;
     }
-    if (b3 && b3fx > 0 && vE > 0.05f) { static int n = 0; static uint32_t lf = 0; if (n < 8 && toon_fno - lf > 120) { n++; lf = toon_fno; printf("cel: luz de VFX en Cel BT3, color (%.2f %.2f %.2f), energia %.2f, fuerza %.2f\n", vC[0], vC[1], vC[2], vE, b3fx); } }
+    if (any3 && b3fx > 0 && vE > 0.05f) { static int n = 0; static uint32_t lf = 0; if (n < 8 && toon_fno - lf > 120) { n++; lf = toon_fno; printf("cel: luz de VFX en Cel BT3, color (%.2f %.2f %.2f), energia %.2f, fuerza %.2f\n", vC[0], vC[1], vC[2], vE, b3fx); } }
     {   // GE depth vs view depth of the fighters (z = A + B / vz): linear depth for the absolute outline
         double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
         for (const Job& t : queue) {
@@ -4080,6 +4082,7 @@ static void toon_normals() {
     for (size_t i = 0; i < queue.size(); i++) {
         const Job& t = queue[i];
         if (!t.toon || t.cls) continue;
+        const bool b3 = job_b3(t), bt3n = fnv && b3;
         const ToonGrp* g = nullptr;
         if (t.grp && (TOON_SPHERE > 0.0f || t.face)) { auto it = grp.find(t.grp); if (it != grp.end()) g = &it->second; }
         for (int k = 0; k < 3; k++) {
@@ -4157,7 +4160,7 @@ static void toon_normals_gv() {
     static int fnv = -1, fnn = 0;
     static float b3fx = 0.6f;
     if ((fnn++ & 63) == 0) { const char* e = getenv("TTT_CEL_BT3NRM"); fnv = !(e && *e == '0'); b3fx = toon_env("TTT_CEL_BT3FX", 1) > 0.5f ? toon_env("TTT_CEL_BT3FXK", 0.6f) : 0.0f; }
-    bool b3 = toon_mode() == 2, bt3n = fnv && b3, angw = TOON_SMOOTH > 0.0f;
+    bool angw = TOON_SMOOTH > 0.0f;
     struct K { float x, y, z; bool operator==(const K& o) const { return x == o.x && y == o.y && z == o.z; } };
     struct H { size_t operator()(const K& k) const { uint32_t a, b, c; memcpy(&a, &k.x, 4); memcpy(&b, &k.y, 4); memcpy(&c, &k.z, 4); return (size_t)(a * 73856093u ^ b * 19349663u ^ c * 83492791u); } };
     static TnMap<K, H> mp;
@@ -4335,12 +4338,13 @@ static void toon_normals_gv() {
         double dn = n * sxx - sx * sx;
         if (n > 30 && std::fabs(dn) > 1e-12 * n * n) { ol_B = (float)((n * sxy - sx * sy) / dn); ol_A = (float)((sy - ol_B * sx) / n); ol_fit = true; }
     }
-    gr_tu[0] = b3 ? 1.0f : 0.0f; gr_tu[1] = bt3n ? 1.0f : 0.0f; gr_tu[2] = TOON_FILL; gr_tu[3] = TOON_WRAP;
+    gr_tu[0] = 0.0f; gr_tu[1] = fnv ? 1.0f : 0.0f; gr_tu[2] = TOON_FILL; gr_tu[3] = TOON_WRAP;
     gr_tu[4] = TOON_BOUNCE; gr_tu[5] = bolt_k > 0 ? bolt_k : 0.0f; gr_tu[6] = vE; gr_tu[7] = vR;
     for (int j = 0; j < 3; j++) { gr_tu[8 + j] = bolt_dir[j]; gr_tu[12 + j] = bolt_rgb[j]; gr_tu[16 + j] = vL[j]; gr_tu[20 + j] = vC[j]; }
     gr_tu[11] = b3fx; gr_tu[15] = (float)gflip; gr_tu[19] = gr_tu[23] = 0.0f;
     for (const Job& t : queue) {
         if (t.cls != 2 || !t.toon) continue;
+        const bool b3 = job_b3(t), bt3n = fnv && b3;
         if (t.gr >= 0) {
             float* P = gr_pt.data() + (size_t)t.gr * GR_PT * 4;
             auto ft = feet.find(t.grp >> 8); bool fo = !b3 && ft != feet.end() && ft->second.ok;
@@ -4735,10 +4739,10 @@ static const char* GR_VS =
     "  vec4 k47 = P(pb + 47);\n"
     "  if (k47.x > 0.5) {\n"
     "    vec4 k48 = P(pb + 48), k49 = P(pb + 49), k50 = P(pb + 50), k51 = P(pb + 51);\n"
-    "    o_lgt = uint(k47.w) | (uint(k48.w) << 16); o_tint = uint(k51.x) | (uint(k51.y) << 16); o_tp = uint(k51.z) | (uint(k51.w) << 16); o_tf = -9.0; o_p.w = 0.0;\n"
+    "    o_lgt = uint(k47.w) | (uint(k48.w) << 16); o_tint = uint(k51.x) | (uint(k51.y) << 16); o_tp = uint(k51.z) | (uint(k51.w) << 16); o_tf = -9.0; o_p.w = 0.0; bool b3 = (uint(k51.w) & 128u) != 0u;\n"
     "    float pl = length(vi); bool ok = pl >= 1e-12; vec3 N = vec3(0.0); vec3 vv = ok ? -vi / pl : vec3(0.0);\n"
     "    bool own = false;\n"
-    "    if (tu[0].y > 0.5 && k47.z > 0.5 && hn) {\n"
+    "    if (b3 && tu[0].y > 0.5 && k47.z > 0.5 && hn) {\n"
     "      vec3 q = m43(P(pb + 27), P(pb + 28), P(pb + 29), wn, 0.0); float ql = length(q);\n"
     "      if (ql > 1e-9) { q /= ql; N = vec3(rh(clamp(q.x, -1.0, 1.0) * 127.0), rh(clamp(q.y, -1.0, 1.0) * 127.0), rh(clamp(q.z, -1.0, 1.0) * 127.0)) / 127.0; own = true; }\n"
     "    }\n"
@@ -4755,9 +4759,9 @@ static const char* GR_VS =
     "      vec3 l = k48.xyz + tu[0].z * vv; float ll = length(l);\n"
     "      o_tl = ll > 1e-6 ? dot(N, l) / ll : 0.0; o_tf = dot(N, vv) + (k47.y > 0.5 ? 4.0 : 0.0); o_nrm = pn(N);\n"
     "      vec3 ex = vec3(0.0); float bs = 0.0, vs = 0.0;\n"
-    "      if (tu[0].x < 0.5 && k49.w > 0.5) { float b = (tu[0].w - dot(N, k49.xyz)) / (1.0 + tu[0].w); if (b > 0.0) { vec3 q = k50.rgb * b * tu[1].x; ex += q; bs += q.r + q.g + q.b; } }\n"
-    "      if (tu[1].y > 0.0 && tu[0].x < 0.5) { float d = dot(N, tu[2].xyz); if (d > 0.0) { vec3 q = tu[3].rgb * tu[1].y * d; ex += q; vs += q.r + q.g + q.b; } }\n"
-    "      if (tu[1].z > 0.0) { vec3 dd = tu[4].xyz - vi; float d = length(dd); float wr = d > 1e-6 ? dot(N, dd) / d * 0.5 + 0.5 : 1.0; float at = tu[1].z * wr / (1.0 + d * d / (tu[1].w * tu[1].w)) * (tu[0].x > 0.5 ? tu[2].w : 1.0); vec3 q = tu[5].rgb * at; ex += q; vs += q.r + q.g + q.b; }\n"
+    "      if (!b3 && k49.w > 0.5) { float b = (tu[0].w - dot(N, k49.xyz)) / (1.0 + tu[0].w); if (b > 0.0) { vec3 q = k50.rgb * b * tu[1].x; ex += q; bs += q.r + q.g + q.b; } }\n"
+    "      if (tu[1].y > 0.0 && !b3) { float d = dot(N, tu[2].xyz); if (d > 0.0) { vec3 q = tu[3].rgb * tu[1].y * d; ex += q; vs += q.r + q.g + q.b; } }\n"
+    "      if (tu[1].z > 0.0) { vec3 dd = tu[4].xyz - vi; float d = length(dd); float wr = d > 1e-6 ? dot(N, dd) / d * 0.5 + 0.5 : 1.0; float at = tu[1].z * wr / (1.0 + d * d / (tu[1].w * tu[1].w)) * (b3 ? tu[2].w : 1.0); vec3 q = tu[5].rgb * at; ex += q; vs += q.r + q.g + q.b; }\n"
     "      uvec3 e = uvec3(clamp(ivec3(ex * 255.0 + 0.5), 0, 255)); uint pk2 = e.x | (e.y << 8) | (e.z << 16);\n"
     "      if (bs > 0.0) pk2 |= uint(int(bs / (bs + vs) * 255.0 + 0.5)) << 24;\n"
     "      o_ext = pk2;\n"
@@ -5045,7 +5049,7 @@ static void glr_flush_queue() {
     glUniform4f(glu_chg, chg_k * std::max(0.0f, toon_env("TTT_CHARGE2_DARK", 1.0f)), 0.0f, 0.0f, 0.0f);
     glr_chg_x = chg_k * std::max(0.0f, toon_env("TTT_CHARGE2_DARK", 1.0f));
     glUniform4f(glu_wetk, wt_enh ? 1.0f : 0.0f, (float)fmod(toon_fno / 60.0, 600.0), rn_wet, 0.0f);
-    glUniform1i(glu_toon, toon_mode() > 0 ? toon_mode() : 1);   // with cel off only BT3 fighters reach the shader marked as toon
+    glUniform1i(glu_toon, 1);   // the style travels in each fighter's vertices
     glUniform1f(glu_tedge, TOON_EDGE);
     glUniform4f(glu_tk, TOON_SHADE, TOON_TINT, TOON_AURA, TOON_SKIN);
     glUniform4f(glu_tk2, TOON_FACE, TOON_SOFT, TOON_HI, TOON_HL);
@@ -5190,7 +5194,7 @@ static void glr_flush_queue() {
     uint64_t gvu0 = perf_clock();
     const bool cpe = cp_on();
     auto wfig = [](const Job& q) { return q.toon || (patch_water_fig.val && q.fig); };   // a fighter for the water: with cel shading off the draws are fig, not toon
-    const bool mixw = wt_enh && patch_wet_mixed.val && (toon_raw() == 3 || toon_raw() == 4);
+    const bool mixw = wt_enh && patch_wet_mixed.val && toon_raw() >= 3;
     auto wmx = [mixw](const Job& q) { return mixw && !q.toon && q.fig; };   // Mixed modes: TTT fighters (no cel) also get the wet model
     { static int lm = -1; if ((int)mixw != lm) { lm = (int)mixw; printf("mojado: luchadores sin cel %s (modo cel %d)\n", mixw ? "con el modelo mojado" : "sin modelo mojado", toon_raw()); } }
     if (!gv_vtx.empty() || gr_nv) {   // GPU vertex path: per-draw flags as the Job loop sets them, then one upload per flush
@@ -6409,6 +6413,24 @@ static void gq_frame() {
         for (auto& x : gq_ms) x = 0; gq_max = 0; gq_frames = 0; gq_lost = 0; gq_cp0 = glr_copies; gq_px0 = glr_copy_px;
     }
 }
+// a new internal resolution or antialiasing: every render target is made again; the old ones are freed some frames later (the window may still show one)
+struct GlrOld { DestGL d; int left; };
+static std::vector<GlrOld> glr_old;
+static void glr_old_tick() {
+    for (size_t i = 0; i < glr_old.size();) {
+        if (--glr_old[i].left > 0) { i++; continue; }
+        DestGL& d = glr_old[i].d;
+        for (GLuint f : {d.fbo, d.mfbo, d.cfbo}) if (f) glDeleteFramebuffers(1, &f);
+        for (GLuint t : {d.tex, d.dtex, d.mfbo ? d.mcol : 0u}) if (t) glDeleteTextures(1, &t);
+        for (GLuint r : {d.depth, d.mfbo ? d.mdep : 0u}) if (r) glDeleteRenderbuffers(1, &r);
+        glr_old.erase(glr_old.begin() + i);
+    }
+}
+static void glr_dest_reset() {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    for (int i = 0; i < glr_dest_n; i++) glr_old.push_back({glr_dest[i], 8});
+    glr_dest_n = 0; glr_current = nullptr; m3_dst = nullptr; bk_d = nullptr; bk_ok = kk_ok = false; ak_saved = false; pf_n = pf_rr = 0;
+}
 static bool glr_present(uint32_t dir) {
     DestGL* d = nullptr;
     for (int i = 0; i < glr_dest_n; i++) if (glr_dest[i].dir == dir) d = &glr_dest[i];
@@ -6462,6 +6484,9 @@ static void glr_read(uint32_t, int, int) {}
 static void glr_blank(uint32_t) {}
 static void glr_dim(uint32_t, float) {}
 static bool glr_peek(uint32_t, int, std::vector<uint32_t>&, int*, int*) { return false; }
+static int glr_msaa_v = 0, glr_tf_v = 0;
+static void glr_old_tick() {}
+static void glr_dest_reset() {}
 static bool glr_present(uint32_t) { return false; }
 void psp_burst_load(const std::string&) {}
 static unsigned glr_twin_tex(uint32_t, int*, int*) { return 0; }

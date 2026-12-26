@@ -627,7 +627,7 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
 // PD team panel with SZ bars (WBP_Rep_TeamGauge + WBP_Rep_TeamSet): the switch timer beside the energy digit (BT3 switch gauge, one per
 // team, its fill time from the active fighter); holding the switch control opens the diamond of the bench (team order: left, up, right, down), greyed until the gauge is full
 int icons_glyph_of(uint32_t code);
-uint32_t input_pd_code(int pos);
+uint32_t input_pd_code(int pos, int k);
 bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h);
 static const int SZ_TFW = 144, SZ_TFH = 192;   // face texture = IMG_Face's 288x384 at half size, masked by the slot diamond
 struct SzTFace { int key = -1; bool have = false; uint32_t buf = 0; BhTex t{0, 0, 0}; };
@@ -688,9 +688,9 @@ static const BhTex* sz_tface_tex(int side, int j, int menu) {
     }
     return F.t.a ? &F.t : nullptr;
 }
-struct SzTeamP { int st = 0, pick = -1, on_n = 0; double t0 = 0, on = -1, full = -1, clk = 0; uint32_t vb = 0, pm = 0; bool done = false, wasfull = false; };
+struct SzTeamP { int st = 0, pick = -1, on_n = 0, pl = 0; double t0 = 0, on = -1, full = -1, clk = 0; uint32_t vb = 0, pm = 0; bool done = false, wasfull = false; };
 static SzTeamP sz_tp[2];
-static void sz_team_keys(const Ctx& c, int side, float a) {   // controls around the hub (GuideButton_00..03), drawn with the game font as the wheel's
+static void sz_team_keys(const Ctx& c, int side, float a, int pl) {   // controls around the hub (GuideButton_00..03), drawn with the game font as the wheel's
     static uint32_t str = 0;
     if (!str) str = psp_reserve(16);
     if (!str || a <= 0.05f) return;
@@ -704,7 +704,7 @@ static void sz_team_keys(const Ctx& c, int side, float a) {   // controls around
     hud_guest(c, 0x088321ECu, font, cl_str(12));
     float ksx = cl_sx, ksy = cl_sy, kax = cl_ax, kay = cl_ay;
     for (int i = 0; i < 4; i++) {
-        int gl = icons_glyph_of(input_pd_code(i));
+        int gl = icons_glyph_of(input_pd_code(i, pl));
         if (!gl) continue;
         int q = side && i != 1 && i != 3 ? 2 - i : i;
         float gx = (598 + GX[q]) / 8.0f, gy = (960 + GY[q]) / 8.0f;
@@ -739,7 +739,9 @@ static void sz_team(const Ctx& c, uint32_t f, int side) {
     bool full = T.gauge >= 100000 && T.sw_to < 0 && T.pend < 0, can = full && alive >= 2;
     if (full && !P.wasfull) P.full = now;
     P.wasfull = full;
-    bool held = (pd_open.load() & 15) == t + 1;
+    int op = pd_open[t].load();
+    bool held = op != 0;
+    if (held) P.pl = op >> 8;
     if (!held) P.done = false;
     if (pd_szon_n[t] != P.on_n) { P.on_n = pd_szon_n[t]; P.pick = pd_szon[t]; P.on = now; P.done = true; }
     bool chosen = P.on >= 0 && now - P.on < LON;
@@ -786,7 +788,7 @@ static void sz_team(const Ctx& c, uint32_t f, int side) {
     float ka = P.st == 2 ? 1.0f : P.st == 1 ? std::max(0.0f, std::min(1.0f, (e - 0.0667f) / 0.1333f)) : P.st == 4 ? std::max(0.0f, 1 - e / 0.0667f) : 0.0f;
     if (chosen) ka = 0;
     else if (!can) ka *= 0.4f;
-    sz_team_keys(c, side, ka);
+    sz_team_keys(c, side, ka, P.pl);
 }
 
 // radial discs of the shader-only materials M_UI_Start_RadioGrad_Base / _Add, profiles measured on SZ footage:

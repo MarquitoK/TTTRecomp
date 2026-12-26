@@ -1,9 +1,13 @@
 // TTT_BATTLE_FPS=60 uses the functions with the patch_60fps.py layers; 30 (default) the originals
 // in WLAN battles (mode 11..13) the original 30 Hz logic runs on every machine: the 60 fps half steps are not
 // deterministic against the lockstep (one instance lost a ki blast and its clash); TTT_NET_FPS60=1 keeps 60
+static int fps60_v = -1;
+static int fps60_env() { const char* e = getenv("TTT_BATTLE_FPS"); return e && atoi(e) == 60; }
 int psp_fps60() {
-    static int v = -1, net = -1;
-    if (v < 0) { const char* e = getenv("TTT_BATTLE_FPS"); v = e && atoi(e) == 60; e = getenv("TTT_NET_FPS60"); net = e && atoi(e) == 1; }
+    static int net = -1;
+    int& v = fps60_v;
+    if (net < 0) { const char* e = getenv("TTT_NET_FPS60"); net = e && atoi(e) == 1; }
+    if (v < 0) v = fps60_env();
     if (!v) return 0;
     uint32_t m = psp_l32(0x08B48A28u);
     if (m >= 11 && m <= 13 && !net) {

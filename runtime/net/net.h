@@ -118,6 +118,7 @@ static void net_mods_init() {
         if (!k.compare(0, 9, "packfile/")) k = k.substr(9);
         bool map = !k.compare(0, 5, "maps/");
         if (!map && (k.compare(0, 11, "characters/") || k.find("/color_") == std::string::npos)) continue;   // characters: only the colour folders (voices, sfx allowed)
+        if (k.find("/color_shader.txt") != std::string::npos) continue;   // only the look
         size_t d = k.find_last_of('.');
         std::string ext = d == std::string::npos ? "" : k.substr(d + 1);
         bool tex = ext == "png" || ext == "atex" || ext == "ctex" || ext == "dbt" || ext == "rhg" || ext == "dds" || ext == "tga" || ext == "bmp";

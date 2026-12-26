@@ -1261,7 +1261,7 @@ static void tr_go(const Ctx& c) {
     tr = TrState();
     tr.st = TR_GO; tr.pvp = tb_join == 2 && tr_two(); tr.vb = psp_l32(0x08A78E14u);
     pd_choice = 0;
-    if (tr.pvp) { lmp_cfg_slot[0] = 0; lmp_cfg_slot[1] = 2; lmp_cfg_cnt[0] = lmp_cfg_cnt[1] = 1; lmp_cfg_n = 2; lmp_cfg_on = 1; }
+    if (tr.pvp) { lmp_cfg_slot[0] = 0; lmp_cfg_slot[1] = 2; lmp_cfg_cnt[0] = lmp_cfg_cnt[1] = 1; lmp_cfg_n = 2; lmp_cfg_mode = LM_TAG; lmp_cfg_on = 1; }
     printf("torneo: sale al combate %d (ronda %d), id %d contra id %d, %s\n", tb.match, tb.round + 1, tb_e(tr_side()).f.sys, tb_e(tr_side() ^ 1).f.sys, tr.pvp ? "dos jugadores" : "contra la CPU");
 }
 static void tr_pick(Ctx& c) {

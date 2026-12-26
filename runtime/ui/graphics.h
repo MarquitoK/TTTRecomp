@@ -4,6 +4,7 @@
 void net_discord_enable(bool on);
 static const char* GW_SIZE_C[] = {"480x272", "960x544", "1280x720", "1440x816", "1600x900", "1920x1080", "1920x1200", "2560x1440"};
 static const float GW_SHARP[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+static const int GW_CEL[] = {0, 3, 1, 2};   // TTT_CEL of each row (Off, On, Cel shading, BT3 shader)
 static const float GW_SMOOTH[] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
 static const float GW_VFXMAP[] = {0.3f, 0.45f, 0.6f, 0.8f, 1.0f};
 static const int GW_MSAA[] = {0, 0, 2, 4, 8, 4}, GW_FXAA[] = {0, 1, 0, 0, 0, 1};
@@ -44,7 +45,7 @@ static void gw_read() {
     gw_v.discord = gw_env("TTT_DISCORD", 1) != 0;
     gw_v.names = gw_env("TTT_BAR_NAMES", 1) != 0;
     gw_v.soft = gw_env("TTT_SOFT_SHADOWS", 0) != 0;
-    gw_v.cel = std::max(0, std::min(4, gw_env("TTT_CEL", 0)));
+    { int cv = gw_env("TTT_CEL", 0); gw_v.cel = cv <= 0 ? 0 : cv == 1 ? 2 : cv == 2 ? 3 : 1; }   // rows: Off, On, Cel shading, Cel BT3
     gw_v.bolts = gw_env("TTT_BOLTS", 0) != 0;
     gw_v.water = std::max(0, std::min(3, gw_env("TTT_WATER", 2)));
     gw_v.bloom = std::max(0, std::min(2, gw_env("TTT_FX_BLOOM", 0)));
@@ -106,15 +107,32 @@ static void gw_read() {
     { int im = gw_env("TTT_FX_IMPACT", 1), sk = gw_env("TTT_FX_SHAKE", 1); gw_v.impact = im >= 2 ? 3 : im == 1 ? 2 : sk ? 1 : 0; }
 }
 
+void psp_gpu_config(int scale, int msaa, int texf, float outline, int lod);
+void gl_vsync_set(int v);
+static void window_resize(int vw, int vh);
+static void gw_live() {   // values that used to be read only at startup
+    static int size = -2;
+    if (size == -2) size = gw_loaded ? gw_start.size : gw_v.size;
+    if (gw_v.size != size) {
+        size = gw_v.size;
+        int a = 0, b = 0;
+        if (sscanf(size == 8 ? gw_size_other.c_str() : GW_SIZE_C[size], "%dx%d", &a, &b) == 2) window_resize(a, b);
+    }
+    gl_vsync_set(gw_v.vsync);
+    psp_gpu_config(gw_v.scale, GW_MSAA[gw_v.msaa], gw_v.texf, (float)gw_v.outline, gw_v.lod ? 4 : 0);
+}
+
 static void gw_save() {
     FILE* f = fopen("graphics.cfg", "w");
     if (!f) return;
     const char* size = gw_v.size == 8 ? gw_size_other.c_str() : GW_SIZE_C[gw_v.size];
     if (gw_v.scale) fprintf(f, "TTT_SCALE=%d\n", gw_v.scale); else fprintf(f, "TTT_SCALE=auto\n");
     fprintf(f, "TTT_WINDOW=%s\nTTT_FILTER=%d\nTTT_SHARPNESS=%.2f\nTTT_OUTLINE=%d\nTTT_LOD=%d\nTTT_GLRAST=%d\nTTT_VSYNC=%d\nTTT_BATTLE_FPS=%d\nTTT_FLOAT=%d\nTTT_HUD_BT3=%d\nTTT_CHARGE_LIST=%d\nTTT_DISCORD=%d\nTTT_BAR_NAMES=%d\nTTT_SOFT_SHADOWS=%d\nTTT_CEL=%d\nTTT_BOLTS=%d\nTTT_WATER=%d\nTTT_CEL_SMOOTH=%.2f\nTTT_FX_BLOOM=%d\nTTT_FX_VFXMAP=%.2f\nTTT_OUTLINE_MODE=%d\nTTT_MSAA=%d\nTTT_FXAA=%d\nTTT_TEXFILTER=%d\nTTT_FX_MBLUR=%d\nTTT_LIPSYNC=%d\nTTT_BLINK=%d\nTTT_DYN_COLORS=%d\nTTT_SELECT_3D=%d\n",
-            size, gw_v.filter, GW_SHARP[gw_v.sharpness], gw_v.outline, gw_v.lod ? 4 : 0, gw_v.gpu, gw_v.vsync, gw_v.fps ? 60 : 30, gw_v.floating, gw_v.bars, gw_v.charge, gw_v.discord, gw_v.names, gw_v.soft, gw_v.cel, gw_v.bolts, gw_v.water,
+            size, gw_v.filter, GW_SHARP[gw_v.sharpness], gw_v.outline, gw_v.lod ? 4 : 0, gw_v.gpu, gw_v.vsync, gw_v.fps ? 60 : 30, gw_v.floating, gw_v.bars, gw_v.charge, gw_v.discord, gw_v.names, gw_v.soft, GW_CEL[gw_v.cel], gw_v.bolts, gw_v.water,
             GW_SMOOTH[gw_v.smooth], gw_v.bloom, GW_VFXMAP[gw_v.vfxmap], gw_v.olmode, GW_MSAA[gw_v.msaa], GW_FXAA[gw_v.msaa], gw_v.texf, gw_v.mblur, gw_v.lip, gw_v.blink, gw_v.dyncol, gw_v.sel3d);
     _putenv_s("TTT_FXAA", GW_FXAA[gw_v.msaa] ? "1" : "0");
+    _putenv_s("TTT_SCALE", gw_v.scale ? std::to_string(gw_v.scale).c_str() : "auto");
+    _putenv_s("TTT_BATTLE_FPS", gw_v.fps ? "60" : "30");
     char nb[16];
     snprintf(nb, sizeof(nb), "%.2f", GW_SMOOTH[gw_v.smooth]); _putenv_s("TTT_CEL_SMOOTH", nb);
     snprintf(nb, sizeof(nb), "%.2f", GW_VFXMAP[gw_v.vfxmap]); _putenv_s("TTT_FX_VFXMAP", nb);
@@ -126,7 +144,7 @@ static void gw_save() {
     _putenv_s("TTT_DISCORD", gw_v.discord ? "1" : "0");
     _putenv_s("TTT_BAR_NAMES", gw_v.names ? "1" : "0");
     _putenv_s("TTT_SOFT_SHADOWS", gw_v.soft ? "1" : "0");
-    { char cb[8]; snprintf(cb, sizeof(cb), "%d", gw_v.cel); _putenv_s("TTT_CEL", cb); }
+    { char cb[8]; snprintf(cb, sizeof(cb), "%d", GW_CEL[gw_v.cel]); _putenv_s("TTT_CEL", cb); }
     _putenv_s("TTT_BOLTS", gw_v.bolts ? "1" : "0");
     { char wb[4]; snprintf(wb, sizeof(wb), "%d", gw_v.water); _putenv_s("TTT_WATER", wb); }
     snprintf(nb, sizeof(nb), "%d", gw_v.mblur); _putenv_s("TTT_FX_MBLUR", nb);
@@ -208,6 +226,7 @@ static void gw_save() {
         _putenv_s("TTT_FX_IMPACT", im); _putenv_s("TTT_FX_SHAKE", gw_v.impact > 0 ? "1" : "0");
     }
     net_discord_enable(gw_v.discord != 0);
+    gw_live();
     fclose(f);
 }
 
@@ -228,5 +247,5 @@ static int gw_bars_sel() { for (int i = 0; i < gw_bars_n; i++) if (gw_bars_v[i] 
 // settings read only at startup: if they differ from the startup values a restart is needed
 static bool gw_needs_restart() {
     const GwValues& a = gw_v; const GwValues& b = gw_start;
-    return a.size != b.size || a.scale != b.scale || a.outline != b.outline || a.lod != b.lod || a.gpu != b.gpu || a.vsync != b.vsync || a.fps != b.fps || GW_MSAA[a.msaa] != GW_MSAA[b.msaa] || a.texf != b.texf || a.dyncol != b.dyncol || a.sel3d != b.sel3d;
+    return a.gpu != b.gpu || a.dyncol != b.dyncol;
 }

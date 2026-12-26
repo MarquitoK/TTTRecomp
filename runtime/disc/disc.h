@@ -108,7 +108,7 @@ static bool ignore_file(const std::string& name) {
     std::string n = name;
     for (auto& c : n) c = (char)tolower((unsigned char)c);
     return n.empty() || n[0] == '.' || n == "thumbs.db" || n == "desktop.ini" || n == "_pak.txt" || n == "_cola.bin" || n == "_txt1.bin" || n == "texto.txt" || n == "_vagp.txt" || n == "_tex.txt" || n == "config.set" || n == "preview_txts.txt" ||
-           n == "043_move_list_en.txt" || n == "color_name.txt" || n == "1_p_dmg" || n == "pre_cman" || n == "transform" || n.compare(0, 17, "011_textures_dmg.") == 0 || n == "043_move_list_es.txt" || (n.size() > 4 && n.compare(n.size() - 4, 4, ".vfx") == 0);
+           n == "043_move_list_en.txt" || n == "color_name.txt" || n == "color_shader.txt" || n == "1_p_dmg" || n == "pre_cman" || n == "transform" || n.compare(0, 17, "011_textures_dmg.") == 0 || n == "043_move_list_es.txt" || (n.size() > 4 && n.compare(n.size() - 4, 4, ".vfx") == 0);
 }
 
 static bool ends_with(const std::string& s, const char* suffix) {
@@ -1310,8 +1310,22 @@ static bool sel_wanted() {
     const char* o = getenv("TTT_SEL3D_LAYOUT");
     return e && atoi(e) > 0 && !(o && !atoi(o));
 }
+// both versions of every file the layout changes, so the 3D view is turned on and off while playing (reload.h psp_sel3d_apply)
+struct SelVar { std::string rel, src[2]; };   // PACKFILE path; file without / with the layout
+static std::vector<SelVar> sel_vars;
+static void sel_var(const std::string& srel, const std::string& sh, const std::string& lay) {
+    std::vector<std::string> vs;
+    mod_shared_targets(srel, 0, vs);
+    for (auto& v : vs) {
+        SelVar x; x.rel = v; x.src[1] = lay;
+        auto it = mod_files.find(lower(v));
+        if (it != mod_files.end()) x.src[0] = it->second; else if (is_file(sh + srel)) x.src[0] = sh + srel;
+        sel_vars.push_back(x);
+    }
+}
 static void sel_layout() {
-    if (!sel_wanted()) return;
+    bool want = sel_wanted();
+    sel_vars.clear();
     std::string src = "../../games/ttt/select3d/layout/", sh = disc_dir + "/Shared/";
     int files = 0, n = 0;
     for (const char* pk : {"char_select_en.pak", "char_select_es.pak"}) {
@@ -1325,21 +1339,22 @@ static void sel_layout() {
                 char v[16]; snprintf(v, sizeof v, "%03d.rhg", atoi(nm.c_str()));
                 std::vector<DirEntry> tx;
                 list_dir(src + v, tx);
-                for (auto& t : tx) if (!t.dir && ends_with(lower(t.name), ".png")) { ro_force(prel + "/" + nm + "/" + t.name, src + v + "/" + t.name, files); have++; }
+                for (auto& t : tx) if (!t.dir && ends_with(lower(t.name), ".png")) { sel_var(prel + "/" + nm + "/" + t.name, sh, src + v + "/" + t.name); if (want) ro_force(prel + "/" + nm + "/" + t.name, src + v + "/" + t.name, files); have++; }
                 continue;
             }
             if (it.dir || nm.size() < 4 || !isdigit((unsigned char)nm[0]) || !ends_with(lower(nm), ".ags")) continue;
             seen++;
             char v[16]; snprintf(v, sizeof v, "%03d.ags", atoi(nm.c_str()));
             if (!is_file(src + v)) continue;
-            ro_force(prel + "/" + nm, src + v, files);
+            sel_var(prel + "/" + nm, sh, src + v);
+            if (want) ro_force(prel + "/" + nm, src + v, files);
             have++;
         }
-        printf("seleccion 3D: %s: %d entradas en la carpeta, %d AGS de la interfaz, %d del diseno puestos\n", prel.c_str(), (int)in.size(), seen, have);
+        printf("seleccion 3D: %s: %d entradas en la carpeta, %d AGS de la interfaz, %d del diseno %s\n", prel.c_str(), (int)in.size(), seen, have, want ? "puestos" : "disponibles");
         n += have;
     }
-    sel3d_layout = n > 0;
-    printf("seleccion 3D: diseno de la vista 3D, %d archivos sobre los paks en/es%s\n", n, is_dir(src) ? "" : " (no se encuentra games/ttt/select3d/layout)"); fflush(stdout);
+    sel3d_layout = want && n > 0;
+    if (want) printf("seleccion 3D: diseno de la vista 3D, %d archivos sobre los paks en/es%s\n", n, is_dir(src) ? "" : " (no se encuentra games/ttt/select3d/layout)"); fflush(stdout);
 }
 
 // a Shared group by its stem: unify_assets adds a language suffix when only one language menu holds it (char_renders_small_dr.rhg)
@@ -1447,10 +1462,24 @@ static void roster_assets(const std::string& root_d) {
             if (k >= 2) { { DScope dl_(37); ro_labels(root_d, prel, pk[1], k - 2, in, count, srcm, tex, files); } DScope da_(38); ro_atlas_flush(); }
             bool rm_; { DScope dr_(39); rm_ = ags::remap(in, count, srcm, tex, out); }
             if (!rm_) { printf("roster: no se pudo ampliar %s\n", arel.c_str()); continue; }
-            std::string dst = cache + "/" + pk[1] + "_" + K[k].ags;
-            std::vector<uint8_t> old;
-            if (!read_file(dst, old, true) || old != out) { FILE* f = fopen(dst.c_str(), "wb"); if (f) { fwrite(out.data(), 1, out.size(), f); fclose(f); } }
+            int lay = 0;
+            std::vector<SelVar*> sv;
+            if (k < 2) for (auto& x : sel_vars) for (auto& v : vs) if (lower(x.rel) == lower(v)) sv.push_back(&x);
+            if (!sv.empty()) lay = sel3d_layout;
+            auto dst_of = [&](int l) { return cache + "/" + pk[1] + (l ? "_3d_" : "_") + K[k].ags; };
+            auto put = [&](const std::string& dst, const std::vector<uint8_t>& o) {
+                std::vector<uint8_t> old;
+                if (!read_file(dst, old, true) || old != o) { FILE* f = fopen(dst.c_str(), "wb"); if (f) { fwrite(o.data(), 1, o.size(), f); fclose(f); } }
+            };
+            std::string dst = dst_of(lay);
+            put(dst, out);
             ro_force(arel, dst, files);
+            if (!sv.empty()) {   // the same states over the other version of the file
+                std::vector<uint8_t> in2, out2;
+                bool ok2 = !sv[0]->src[!lay].empty() && read_file(sv[0]->src[!lay], in2, true) && ags::remap(in2, count, srcm, tex, out2);
+                if (ok2) put(dst_of(!lay), out2);
+                for (auto* x : sv) { x->src[lay] = dst; x->src[!lay] = ok2 ? dst_of(!lay) : std::string(); }
+            }
             std::vector<ags::State> st;
             ags::parse(in, st);
             printf("roster: %s: %s de %d a %d estados, %d imagenes nuevas, %d estados copiados de otro\n", pk[0], K[k].ags, (int)st.size(), std::max(count, (int)st.size()), (int)tex.size(), (int)std::count_if(srcm.begin(), srcm.end(), [&](const std::pair<const int, int>& e) { return !tex.count(e.first); }));
@@ -1781,7 +1810,6 @@ static void mods_init() {
     if (e && !strcmp(e, "0")) return;
     std::vector<ModInfo> list;
     { DScope ds_(28); list = mods_list(root_d); }
-    if (list.empty() && !sel_wanted()) return;   // the 3D view's select layout rides on the same overlay, with or without mods
     mod_pk = lower(disc_dir + "/Packfile/");
     for (auto& x : disc_pk) {
         std::string r = lower(x.fpath);
@@ -3036,6 +3064,7 @@ uint32_t psp_tpal_sig(const uint8_t* m, size_t n);
 int psp_tpal_bt3(uint32_t sig, uint32_t src, const uint8_t* d, int n);
 void psp_bt3_pak(uint32_t pak, uint32_t src);
 void psp_bt3_pak_clear(uint32_t lo, uint32_t hi);
+void psp_shade_pak(uint32_t pak, int v);
 static uint32_t bt3_src_id(const std::string& real) { uint32_t h = 2166136261u; for (unsigned char c : real) h = (h ^ c) * 16777619u; return h ? h : 1; }
 // a character pak read at guest address: its BT3 source, so ramps and metal follow the colour (and damaged) and not the model signature
 static void bt3_pak_read(uint32_t guest, int idx) {
@@ -3046,6 +3075,20 @@ static void bt3_pak_read(uint32_t guest, int idx) {
     else { std::lock_guard<std::mutex> g(bt3_of_mx); auto it = bt3_of.find(key); if (it != bt3_of.end()) real = it->second.real; }
     uint32_t src = real.empty() ? 0 : bt3_src_id(real);
     psp_bt3_pak(guest, src);
+    {   // the colour's own shader (mod creator): <colour folder>/color_shader.txt with none, cel or bt3
+        std::string k = dmg_strip(key.empty() ? disc_pk[idx].fpath : key);
+        if (ends_with(k, ".pak")) k.resize(k.size() - 4);
+        std::vector<uint8_t> t;
+        int v = 0;
+        if (read_file(disc_dir + "/Packfile/" + k + "/color_shader.txt", t)) {
+            std::string s;
+            for (uint8_t ch : t) if (isalnum(ch)) s += (char)tolower(ch);
+            v = s == "none" ? 1 : s == "cel" ? 2 : s == "bt3" ? 3 : 0;
+            static int sl = 0;
+            if (sl++ < 40) printf("cel: shader del color %s: %s\n", k.c_str(), v ? s.c_str() : "valor no valido");
+        }
+        psp_shade_pak(guest, v);
+    }
     static int logs = 0;
     if (src && logs++ < 40) printf("cel: pak BT3 leido en 0x%08X, origen 0x%08X, %s\n", guest, src, key.c_str());
 }

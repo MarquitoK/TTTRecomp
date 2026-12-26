@@ -21,11 +21,11 @@ bool psp_original_exists(int k, int kind);
 enum { IDR_NEW = 3200, IDR_COPY, IDR_FORM, IDR_DEL, IDR_MOD_L, IDR_MOD, IDR_RESET, IDR_TITLE, IDR_SUB, IDR_ID_L, IDR_ID, IDR_SYS_L, IDR_SYS,
        IDR_BASE_L, IDR_BASE, IDR_N_L0, IDR_N_L1, IDR_N_L2, IDR_N0, IDR_N1, IDR_N2, IDR_IMG_L, IDR_IMG0, IDR_IMG1, IDR_IMG2, IDR_IMG3,
        IDR_F_L, IDR_F0, IDR_F1, IDR_F2, IDR_F3, IDR_F4, IDR_F5, IDR_F6, IDR_F7, IDR_D_L, IDR_D0, IDR_D1, IDR_D2, IDR_D3, IDR_T0, IDR_T1, IDR_T2, IDR_T3, IDR_CPREV, IDR_CNAME, IDR_CNEXT, IDR_LANG0, IDR_LANG1, IDR_LANG2, IDR_LANG3, IDR_TKH, IDR_TK0, IDR_TK_END = IDR_TK0 + 16, IDR_INFO, IDR_GRID, IDR_FORMS_L, IDR_FORMS, IDR_SUM,
-       IDR_PG0, IDR_PG1, IDR_LT0, IDR_LT1, IDR_LT2, IDR_LN0, IDR_LB0 = IDR_LN0 + 9, IDR_LHELP = IDR_LB0 + 9, IDR_FTL, IDR_FTC, IDR_FTN0, IDR_FTN1, IDR_FT0, IDR_FT1, IDR_PCM, IDR_PG2, IDR_PINFO, IDR_PCPREV, IDR_PCNAME, IDR_PCNEXT, IDR_PUNDO, IDR_PVIEW, IDR_PS0, IDR_PS_END = IDR_PS0 + 16, IDR_CN0, IDR_CN1, IDR_ULK, IDR_LAST };   // label boxes: kind * 3 + lang (name, form right, form left; en, es)
+       IDR_PG0, IDR_PG1, IDR_LT0, IDR_LT1, IDR_LT2, IDR_LN0, IDR_LB0 = IDR_LN0 + 9, IDR_LHELP = IDR_LB0 + 9, IDR_FTL, IDR_FTC, IDR_FTN0, IDR_FTN1, IDR_FT0, IDR_FT1, IDR_PCM, IDR_PG2, IDR_PINFO, IDR_PCPREV, IDR_PCNAME, IDR_PCNEXT, IDR_PUNDO, IDR_PVIEW, IDR_PS0, IDR_PS_END = IDR_PS0 + 16, IDR_CN0, IDR_CN1, IDR_ULK, IDR_SHD, IDR_LAST };   // label boxes: kind * 3 + lang (name, form right, form left; en, es)
 
 struct ReRefs { std::string tfk[4], fuk[3][2]; std::vector<roster::VsLine> vs;   // characters named by key or id (roster.txt transform, fusion_N, intro, victory)
     bool any() const { for (auto& k : tfk) if (!k.empty()) return true; for (auto& f : fuk) if (!f[0].empty() || !f[1].empty()) return true; return !vs.empty(); } };
-struct ReChar { bool pcm = false, keyed = false, unlocked = true; std::string raw, dir; int sysid = -1, donor = 3; std::string id, name[3], img[4], file[14], bt3[10], dmg[10], tex1[10], cname[10][2], tk[10][4][4]; std::map<std::string, std::string> lang; };   // cname: optional colour names (EN, ES)   // tex1: level 1 damage textures per colour ("on" = made on export, "mod:" = on disk)   // dmg: damaged costume per colour ("ttt:", "bt3:" or "dir:")   // file: "ttt:" pak or "dir:" folder; bt3: BT3 paks over a folder (\n)
+struct ReChar { bool pcm = false, keyed = false, unlocked = true; std::string raw, dir; int sysid = -1, donor = 3; std::string id, name[3], img[4], file[14], bt3[10], dmg[10], tex1[10], cname[10][2], shd[10], tk[10][4][4]; std::map<std::string, std::string> lang; };   // shd: shader of each colour (none, cel, bt3; empty = by its model)   // cname: optional colour names (EN, ES)   // tex1: level 1 damage textures per colour ("on" = made on export, "mod:" = on disk)   // dmg: damaged costume per colour ("ttt:", "bt3:" or "dir:")   // file: "ttt:" pak or "dir:" folder; bt3: BT3 paks over a folder (\n)
 struct ReOrig { std::string name[3]; int newid = -1; };   // an original character: own names, own BT3 id
 struct ReItem { int sys, kind; };
 struct ReGrid { HWND h = nullptr; int mode = 0, cols = 4, scroll = 0, sel = -1, marker = -1; std::vector<ReItem> items; int locked = -1; int cw = 118, ch = 98, iw = 110, ih = 62; };   // mode 2 picker, 3 label picker
@@ -366,7 +366,7 @@ static bool re_has_content() {
     for (auto& o : re_ochar) {   // files of originals (colours, SFX, voices, damaged, level 1 textures)
         own = own || o.second.pcm || re_tk_any(o.second);
         for (auto& v : o.second.file) own = own || !v.empty();
-        for (int j = 0; j < RE_COLS; j++) own = own || !o.second.dmg[j].empty() || !o.second.tex1[j].empty() || !o.second.cname[j][0].empty() || !o.second.cname[j][1].empty();
+        for (int j = 0; j < RE_COLS; j++) own = own || !o.second.dmg[j].empty() || !o.second.tex1[j].empty() || !o.second.cname[j][0].empty() || !o.second.cname[j][1].empty() || !o.second.shd[j].empty();
         for (auto& l : o.second.lang) own = own || !l.second.empty();
     }
     return !re_chars.empty() || !re_orig.empty() || re_layout_set || lab || own || pe_any();
@@ -778,7 +778,7 @@ static void re_action(int id) {
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
-static int re_page_of(int id) { return (id >= IDR_SUB && id <= IDR_INFO) || id == IDR_CN0 || id == IDR_CN1 ? 0 : id >= IDR_LT0 && id <= IDR_FT1 ? 1 : id >= IDR_PINFO && id < IDR_PS_END ? 2 : id == IDR_PCM || id == IDR_ULK ? 0 : -1; }
+static int re_page_of(int id) { return (id >= IDR_SUB && id <= IDR_INFO) || id == IDR_CN0 || id == IDR_CN1 || id == IDR_SHD ? 0 : id >= IDR_LT0 && id <= IDR_FT1 ? 1 : id >= IDR_PINFO && id < IDR_PS_END ? 2 : id == IDR_PCM || id == IDR_ULK ? 0 : -1; }
 static void re_show(int id, bool on) { HWND c = GetDlgItem(cm, id); int pg = re_page_of(id); if (c) ShowWindow(c, on && cm_tab == 1 && (pg < 0 || (pg == re_page && (pg == 2) == (re_view == 0))) ? SW_SHOW : SW_HIDE); }
 static void re_set_text(int id, const std::string& t) {
     HWND c = GetDlgItem(cm, id);
@@ -846,6 +846,32 @@ static ReChar* re_fchar(int s) {   // the files of a new character, or of an ori
     return &o;
 }
 static std::string* re_dmg_of(int s, int j) { ReChar* c = j >= 0 && j < RE_COLS ? re_fchar(s) : nullptr; return c ? &c->dmg[j] : nullptr; }
+static void re_txt_gone(const std::string& packfile_dir, const ReChar& c, int j);
+static uint32_t re_head_be(const std::string& f);
+static const char* const RE_SHD[3] = {"none", "cel", "bt3"};
+static int re_shd_def(const ReChar* c, int j) {   // by the colour's model: BT3 files Cel BT3, TTT ones none
+    std::string v = c->file[j].size() <= 4 && re_find(c->sysid) ? c->file[0] : c->file[j];
+    if (v.size() <= 4) return 0;
+    if (!v.compare(0, 4, "bt3:")) return 2;
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::u8path(v.substr(4));
+    if (!std::filesystem::exists(p, ec)) p = std::filesystem::u8path(v.substr(4) + ".pak");
+    if (!std::filesystem::is_directory(p, ec)) return re_head_be(p.u8string()) == 0xFC000000u ? 2 : 0;
+    for (auto& d : {p, p / "1_p"})
+        for (auto& e : std::filesystem::directory_iterator(d, ec)) {
+            std::error_code e2;
+            if (!e.is_regular_file(e2)) continue;
+            std::string n = e.path().filename().u8string(), l = n;
+            for (auto& ch : l) ch = (char)tolower((unsigned char)ch);
+            bool model = l.compare(0, 3, "002") == 0;
+            if (!model && !re_ends(l, ".pak") && !re_ends(l, ".pck1") && !re_ends(l, ".pck2")) continue;
+            uint32_t m = re_head_be(e.path().u8string());
+            if (m == 0xFC000000u) return 2;
+            if (model) return m && m != 0x704D646Cu ? 2 : 0;
+        }
+    return 0;
+}
+static int re_shd_of(const ReChar* c, int j) { for (int k = 0; k < 3; k++) if (c->shd[j] == RE_SHD[k]) return k; return re_shd_def(c, j); }
 static void re_panel() {
     if (!re_ready) return;
     re_filling = true;
@@ -867,6 +893,15 @@ static void re_panel() {
         ReChar* fc = nw || orig ? re_fchar(s) : nullptr;
         re_set_text(IDR_CN0 + l, fc ? fc->cname[re_col][l] : std::string());
         SendMessageW(GetDlgItem(cm, IDR_CN0 + l), EM_SETCUEBANNER, TRUE, (LPARAM)(L"Color " + std::to_wstring(re_col + 1)).c_str());
+    }
+    {
+        HWND b = GetDlgItem(cm, IDR_SHD);
+        re_show(IDR_SHD, nw || orig);
+        if (SendMessageW(b, CB_GETCOUNT, 0, 0) == 0) for (const wchar_t* t : {L"No shader", L"Cel shading", L"BT3 shader"}) SendMessageW(b, CB_ADDSTRING, 0, (LPARAM)t);
+        ReChar* fc = nw || orig ? re_fchar(s) : nullptr;
+        bool has = fc && (!fc->file[re_col].empty() || (orig && re_orig_exists(roster::group_vanilla(s), re_col)));
+        SendMessageW(b, CB_SETCURSEL, has ? re_shd_of(fc, re_col) : -1, 0);
+        EnableWindow(b, has);
     }
     { std::string* v = re_dmg_of(s, re_col); re_mark(IDR_D0, v && !v->empty(), false, v && re_is_mod(*v)); }
     re_lang_panel(s, nw || orig);
@@ -1224,6 +1259,7 @@ static void re_general_layout(int s, bool nw, bool orig, bool base, bool chg) {
     place(IDR_CPREV, 884, y + 3, 26, 26); place(IDR_CNAME, 912, y + 3, 72, 26); place(IDR_CNEXT, 986, y + 3, 26, 26);
     file(IDR_F0, L"");
     edit(IDR_CN0, L"Color name EN"); edit(IDR_CN1, L"Color name ES");
+    combo(IDR_SHD, L"Shader");
     file(IDR_T0, L"Damaged textures");
     file(IDR_D0, L"Damaged char");
     file(IDR_F4, L"SFX");
@@ -1882,6 +1918,15 @@ static void re_command(int id, int code) {
         re_rebuild();
         return;
     }
+    if (code == CBN_SELCHANGE && id == IDR_SHD && s >= 0) {
+        int k = (int)SendMessageW(GetDlgItem(cm, IDR_SHD), CB_GETCURSEL, 0, 0);
+        ReChar* fc = re_fchar(s);
+        if (fc && k >= 0 && k < 3) {
+            fc->shd[re_col] = k == re_shd_def(fc, re_col) ? "" : RE_SHD[k];
+            if (!c) re_txt_gone("Packfile/" + psp_colour_folder(roster::group_vanilla(s), re_col), *fc, re_col);
+        }
+        return;
+    }
     if (code == CBN_SELCHANGE && id == IDR_BASE && c) {
         HWND b = GetDlgItem(cm, IDR_BASE);
         int k = (int)SendMessageW(b, CB_GETCURSEL, 0, 0);
@@ -1922,6 +1967,15 @@ static bool re_cname_read(const std::string& path, std::string nm[2]) {
     }
     fclose(f);
     return any;
+}
+static std::string re_shd_read(const std::string& path) {   // <colour folder>/color_shader.txt: none, cel or bt3
+    std::string s;
+    if (FILE* f = _wfopen(mw_w(path).c_str(), L"rb")) {
+        char b[64]; size_t n = fread(b, 1, sizeof b, f); fclose(f);
+        for (size_t i = 0; i < n; i++) if (isalnum((unsigned char)b[i])) s += (char)tolower((unsigned char)b[i]);
+    }
+    for (auto* k : RE_SHD) if (s == k) return s;
+    return "";
 }
 static std::vector<std::string> re_load_mod(const std::string& root, const std::string& mod) {
     re_reset_all();
@@ -1979,6 +2033,7 @@ static std::vector<std::string> re_load_mod(const std::string& root, const std::
             for (auto& pk : re_pk_ids) { std::string lv = root + "/" + mod + "/Lang/" + pk + "/Packfile/" + folder + "/Voices"; if (isd(lv)) c.lang[pk] = "dir:" + lv; }
             for (int j = 0; j < RE_COLS; j++) { std::string dd = b + "color_" + std::to_string(j + 1) + "/1_p_dmg"; if (isd(dd)) c.dmg[j] = "dir:" + dd; }
             for (int j = 0; j < RE_COLS; j++) re_cname_read(b + "color_" + std::to_string(j + 1) + "/color_name.txt", c.cname[j]);
+            for (int j = 0; j < RE_COLS; j++) c.shd[j] = re_shd_read(b + "color_" + std::to_string(j + 1) + "/color_shader.txt");
             for (int j = 0; j < RE_COLS; j++) re_tk_read(b + "color_" + std::to_string(j + 1), c.tk[j]);
         }
         re_chars.push_back(c);
@@ -2006,6 +2061,8 @@ static std::vector<std::string> re_load_mod(const std::string& root, const std::
             if (!f.empty() && re_tk_read(root + "/" + mod + "/Packfile/" + f, tk)) { ReChar& o = re_ochar[roster::VANILLA[k]]; o.sysid = roster::VANILLA[k]; for (int t = 0; t < 4; t++) for (int e = 0; e < 4; e++) o.tk[j][t][e] = tk[t][e]; }
             std::string nm[2];
             if (!f.empty() && re_cname_read(root + "/" + mod + "/Packfile/" + f + "/color_name.txt", nm)) { ReChar& o = re_ochar[roster::VANILLA[k]]; o.sysid = roster::VANILLA[k]; o.cname[j][0] = nm[0]; o.cname[j][1] = nm[1]; }
+            std::string sh = f.empty() ? "" : re_shd_read(root + "/" + mod + "/Packfile/" + f + "/color_shader.txt");
+            if (!sh.empty()) { ReChar& o = re_ochar[roster::VANILLA[k]]; o.sysid = roster::VANILLA[k]; o.shd[j] = sh; }
         }
     re_ftab = d.ftext;
     for (auto& x : d.chars) {
@@ -2069,6 +2126,18 @@ static bool re_cname_export(const ReAdd& add, const std::string& folder, const s
     if (!nm[1].empty()) t += "es = " + nm[1] + "\n";
     files++;
     return add(folder + "/color_name.txt", std::vector<uint8_t>(t.begin(), t.end()));
+}
+static bool re_shd_export(const ReAdd& add, const std::string& folder, const std::string& v, int& files) {
+    if (v.empty()) return true;
+    std::string t = v + "\n";
+    files++;
+    return add(folder + "/color_shader.txt", std::vector<uint8_t>(t.begin(), t.end()));
+}
+static void re_txt_gone(const std::string& packfile_dir, const ReChar& c, int j) {   // a name or shader cleared in the editor leaves the mod
+    if (re_mod_src.empty()) return;
+    std::string d = re_norm(re_mod_root + "/" + re_mod_src + "/" + packfile_dir);
+    if (c.shd[j].empty()) re_gone.insert(d + "/color_shader.txt"); else re_gone.erase(d + "/color_shader.txt");
+    if (c.cname[j][0].empty() && c.cname[j][1].empty()) re_gone.insert(d + "/color_name.txt"); else re_gone.erase(d + "/color_name.txt");
 }
 static bool mt_dropped(const std::string& src);
 static bool re_add_file(const ReAdd& add, const std::string& name, const std::string& src, int& files) {
@@ -2357,6 +2426,11 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
     for (auto& c : re_chars) {
         std::string cf = c.raw.find("folder = ") == std::string::npos ? re_folder(c) : "Characters/" + c.id, pf = "Packfile/" + cf;
         for (int j = 0; j < 4; j++) if (!c.img[j].empty() && !re_add_file(add, "Roster/" + c.id + "/" + RE_IMG[j] + ".png", c.img[j], files)) { err = L"Cannot read " + mw_w(c.img[j]); return false; }
+        for (int j = 0; j < RE_COLS; j++) {   // before the colour folders: the edited texts win over the ones inside them
+            std::string cd = pf + "/color_" + std::to_string(j + 1);
+            re_txt_gone("Packfile/" + (c.dir.empty() ? cf : c.dir) + "/color_" + std::to_string(j + 1), c, j);
+            if (!re_cname_export(add, cd, c.cname[j], files) || (!c.file[j].empty() && !re_shd_export(add, cd, c.shd[j], files))) { err = L"Cannot write the color texts of " + mw_w(c.id); return false; }
+        }
         for (int j = 0; j < RF_N; j++) {
             if (c.file[j].empty()) continue;
             std::string kind = c.file[j].substr(0, 4), p = c.file[j].substr(4);
@@ -2394,8 +2468,6 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
             if (!re_dmg_export(add, pf + "/color_" + std::to_string(j + 1) + "/1_p_dmg", c.dmg[j], files)) { err = L"Cannot read the files of " + mw_w(c.id) + L" " + RE_DMG_N(j); return false; }
         for (int j = 0; j < RE_COLS; j++)
             if (!re_tex1_export(add, pf + "/color_" + std::to_string(j + 1) + "/1_p", c.sysid, j, files)) { err = L"Cannot copy the textures of " + mw_w(c.id) + L" " + RE_TEX1_N(j); return false; }
-        for (int j = 0; j < RE_COLS; j++)
-            if (!re_cname_export(add, pf + "/color_" + std::to_string(j + 1), c.cname[j], files)) { err = L"Cannot write the color names of " + mw_w(c.id); return false; }
         for (int j = 0; j < RE_COLS; j++) {   // kits: the ones inside a colour folder copied above already travel with it
             std::string d = !c.file[j].compare(0, 4, "dir:") ? re_norm(c.file[j].substr(4)) + "/" : std::string();
             for (int k = 0; k < 4; k++) for (int e = 0; e < 4; e++) {
@@ -2408,6 +2480,12 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
     for (auto& o : re_ochar) {   // originals: what is already in the mod ("mod:") travels with the mod's own Packfile content
         int k = roster::group_vanilla(o.first);
         if (k < 0) continue;
+        for (int j = 0; j < RE_COLS; j++) {
+            std::string f = psp_colour_folder(k, j);
+            if (f.empty()) continue;
+            re_txt_gone("Packfile/" + f, o.second, j);
+            if (!re_cname_export(add, "Packfile/" + f, o.second.cname[j], files) || !re_shd_export(add, "Packfile/" + f, o.second.shd[j], files)) { err = L"Cannot write the color texts of " + mw_w(re_label(o.first)); return false; }
+        }
         for (int j = 0; j < RF_N; j++) {
             const std::string& v = o.second.file[j];
             if (v.empty() || !v.compare(0, 4, "mod:")) continue;
@@ -2438,10 +2516,6 @@ static bool re_export(const ReAdd& add, int& files, std::wstring& err) {
         for (int j = 0; j < RE_COLS; j++) {
             std::string f = psp_colour_folder(k, j);
             if (!o.second.tex1[j].empty() && (f.empty() || !re_tex1_export(add, "Packfile/" + f + "/1_p", o.first, j, files))) { err = L"Cannot copy the textures of " + mw_w(re_label(o.first)) + L" " + RE_TEX1_N(j); return false; }
-        }
-        for (int j = 0; j < RE_COLS; j++) {
-            std::string f = psp_colour_folder(k, j);
-            if (!f.empty() && !re_cname_export(add, "Packfile/" + f, o.second.cname[j], files)) { err = L"Cannot write the color names of " + mw_w(re_label(o.first)); return false; }
         }
         for (int j = 0; j < RE_COLS; j++) {   // kits added now (the ones from the mod travel with its Packfile content)
             std::string f = psp_colour_folder(k, j);

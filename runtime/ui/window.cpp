@@ -613,6 +613,26 @@ static void alternar_completa() {
     }
 }
 
+// Window size of the settings menu; in fullscreen it is the size the window comes back with
+static void window_resize(int vw, int vh) {
+    if (!ventana || vw < 64 || vh < 64) return;
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfo(MonitorFromWindow(ventana, MONITOR_DEFAULTTONEAREST), &mi);
+    int mw = mi.rcWork.right - mi.rcWork.left, mh = mi.rcWork.bottom - mi.rcWork.top - 40;
+    if (vw > mw) { vh = (int)((int64_t)vh * mw / vw); vw = mw; }
+    if (vh > mh) { vw = (int)((int64_t)vw * mh / vh); vh = mh; }
+    RECT r = {0, 0, vw, vh};
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    if (!completa && IsZoomed(ventana)) ShowWindow(ventana, SW_RESTORE);
+    RECT o = antes_completa;
+    if (!completa) GetWindowRect(ventana, &o);
+    int x = std::max((int)mi.rcWork.left, std::min((int)o.left, (int)mi.rcWork.right - w)), y = std::max((int)mi.rcWork.top, std::min((int)o.top, (int)mi.rcWork.bottom - h));
+    if (completa) antes_completa = {x, y, x + w, y + h};
+    else SetWindowPos(ventana, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    printf("ventana: tamano %dx%d%s\n", vw, vh, completa ? " (al salir de pantalla completa)" : "");
+}
+
 // teclado en pantalla dibujado dentro del juego: panel azul al estilo de los dialogos
 // del juego, texto por GDI subido como textura y compuesto sobre el cuadro presentado
 static volatile int osk_activo = 0;
@@ -1273,6 +1293,7 @@ void psp_window_mid_stats(int* n, double* avg, double* mx) {
     mid_n = 0; mid_lat = mid_lmax = 0;
 }
 
+void psp_window_scale(int n) { escala = n; }
 void psp_window_texture_mid(unsigned t, int mode) { tex_mid = (GLuint)t; mid_mode = t ? mode : 0; }
 
 void psp_window_paint() {
@@ -1422,6 +1443,7 @@ double psp_window_clock() {
 #else
 
 bool psp_window_init(int esc) { escala = esc; return false; }
+void psp_window_scale(int n) { escala = n; }
 void psp_link_queue(const char*) {}
 void psp_window_wait(volatile bool*) {}
 void psp_window_paint() {}

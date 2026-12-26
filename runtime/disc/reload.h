@@ -354,6 +354,28 @@ static bool rl_settled() {
     return true;
 }
 
+// 3D model in select turned on or off: the layout files change place in the overlay and the select paks are listed again (game thread, select closed)
+bool psp_sel3d_apply() {
+    bool on = sel_wanted();
+    if (on == sel3d_layout || sel_vars.empty() || !disc_ready) return true;
+    if (disc_reading > 0 || hold_busy >= 0) return false;
+    int n = 0;
+    {
+        std::lock_guard<std::mutex> g(mod_mutex);
+        for (auto& x : sel_vars) if (!x.src[on].empty()) ro_force_at({x.rel}, x.src[on], n);
+        mod_enabled = true;
+    }
+    sel3d_layout = on;
+    std::set<std::string> kept;   // files edited by the user wait for his own Ctrl+R
+    bool over = rl_over.exchange(false);
+    { std::lock_guard<std::mutex> g(rl_mx); kept.swap(rl_paths); for (auto& x : sel_vars) if (!x.src[on].empty()) rl_paths.insert(disc_dir + "/Packfile/" + x.rel); }
+    printf("seleccion 3D: diseno %s sin reiniciar, %d archivos\n", on ? "de la vista 3D" : "original", (int)sel_vars.size());
+    rl_apply();
+    { std::lock_guard<std::mutex> g(rl_mx); rl_paths.insert(kept.begin(), kept.end()); }
+    if (over) rl_over = true;
+    return true;
+}
+
 void psp_disc_reload_poll(bool blocked) {
     if (!rl_req || !disc_ready) return;
     if (blocked) { rl_req = false; printf("recarga: no disponible en combates en red\n"); return; }

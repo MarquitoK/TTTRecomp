@@ -185,7 +185,7 @@ static void sm_probe_inst(const Ctx& c) {
 static bool bm_style_on();
 static void bm_pick(Ctx& c);
 static bool bm_map(Ctx& c);
-static int sm_style() { if (bm_style_on()) return 1; const char* e = getenv("TTT_SEL_STYLE"); int s = e && *e ? atoi(e) : 0; return s == 0 && pd_choice == 1 && pd_menu_on() && !lmp_cfg_on ? 1 : s; }   // PD: the Original style uses BT3
+static int sm_style() { if (bm_style_on()) return 1; const char* e = getenv("TTT_SEL_STYLE"); int s = e && *e ? atoi(e) : 0; return s == 0 && (lmp_cfg_on ? lmp_cfg_mode != LM_TAG : pd_choice == 1 && pd_menu_on()) ? 1 : s; }   // PD and the local modes other than Tag Team: the Original style uses BT3
 static bool sm_new() { int s = sm_style(); return s == 1 || s == 2; }   // 1 BT3, 2 modern (its map select first, then the characters)
 struct MzRow { int kind, idx; };   // rules tab: 0 time, 1 senzu (team), 2 team header, 3 CPU level (index)
 struct MzState { bool on = false, done = false, train = false; int tab = 1, cur[3] = {}, top[3] = {}, song = 0, tsel = 0, sz[2] = {}, ncpu = 0, crow[4] = {}, cteam[4] = {}, cnum[4] = {}, lv[4] = {}, lock = 0, pm = -1, tdir = 0, adir = 0; float t0 = 0, mt = -99, tt = -99, at = -99, nt = -99, xt = -1, ftop[3] = {}; std::vector<int> cells; std::vector<std::vector<int>> vars; std::vector<int> vsel; std::vector<MzRow> rules; };
@@ -566,7 +566,7 @@ static bool sm_pd_mc(Ctx& c, int k, bool ok, bool bk, bool L, bool R, bool st) {
     else if (bk && P.n) { sm_pd_remove(c, k); P.fin = P.n > 0; P.cur = std::min(P.cur, std::min(P.n, 4)); mpm_sfx(c, 1, 0); }
     return true;
 }
-static bool sm_pd_on(uint32_t w, const int* cnt) { return pd_choice == 1 && pd_menu_on() && cnt[0] == 1 && cnt[1] == 1 && !sm_surv(w) && (!(sn.on && sn.w == w) || pd_nroom) && !lmp_cfg_on; }
+static bool sm_pd_on(uint32_t w, const int* cnt) { return pd_choice == 1 && pd_menu_on() && cnt[0] == 1 && cnt[1] == 1 && !sm_surv(w) && (!(sn.on && sn.w == w) || pd_nroom) && (!lmp_cfg_on || lmp_mode_pd()); }
 static void sm_pd_begin(bool ret) {   // Back from the map or a new select after a PD battle keeps both teams (BT3 reopens the last strip); Sparking starts with one member
     if (!sm_pdm) { sm_pd_kept = false; return; }
     bool sz = sm_style() == 2, keep = !(sn.on && sn.w == sm.w) && (ret || (sm_pd_kept && sm_pt[0].n && sm_pt[1].n));
@@ -624,6 +624,7 @@ static void sm_input(Ctx& c, int k) {
 }
 static bool sm_rows(uint32_t w, int rows[2][2], int* cnt) {   // active rows per team; 1 or 2 each (1 vs 1 .. 2 vs 2)
     cnt[0] = cnt[1] = 0;
+    if (sm_surv(w) && lmp_cfg_on && lmp_mode_coop()) mpm_coop_row(w);
     if (sm_surv(w)) {   // J1 and his COM partner (team A; BT3 draws the partner in the bottom half); Battle 100's team B = the mission's opponents, never chosen
         for (int r = 0; r < 2; r++) if (psp_l32(sm_row(w, r) + 0x44) && !psp_l32(sm_row(w, r) + 0x40)) { int t = sm_style() == 1 && cnt[0] ? 1 : 0; rows[t][cnt[t]++] = r; }
         return cnt[0] >= 1 && cnt[0] + cnt[1] <= 2;
@@ -681,7 +682,7 @@ static bool sm_begin(uint32_t w, uint32_t o) {
     for (int t = 0; t < 2; t++) for (int i = 0; i < cnt[t]; i++) {
         SmSide& d = sm.s[n];
         bool net = sn.on && sn.w == w;
-        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : sm_surv(w) ? (r == 0 ? 0 : -1) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
+        int r = rows[t][i], pl = net ? (psp_l32(sm_row(w, r) + 0x4C) ? -1 : r) : sm_surv(w) && !lmp_cfg_on ? (r == 0 ? 0 : -1) : lmp_cfg_on ? mpm_row_player(r) : (n == 0 ? 0 : -1);   // net: row r reads pad r
         if (d.row != r || !sm.ret) d = SmSide();
         d.row = r; d.team = t; d.human = pl >= 0; d.pad = pl >= 0 ? pl : 0;
         if (net) {   // a COM row: the human of its team chooses for it, else the host (as J1 in local)

@@ -2221,7 +2221,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088404D8u && c.r[31] == 0x089F8D08u && s3d_pair(c, orig)) return;
     if (dir == 0x08839268u && ac_boot_wrap(c, orig)) return;
     if (dir == 0x0881A140u) {
-        ld_tick(); psp_disc_reload_poll(ld_on || net_online_on()); sn_tick();
+        ld_tick(); psp_disc_reload_poll(ld_on || net_online_on()); lv_tick(ld_on || net_online_on()); sn_tick();
         if (psp_l32(0x08A78E14u) - s3d_a1a0_vb > 2) { cv_tick(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); }   // net session (scene 8, mode 8 in its select): the main loop skips 0x0881A1A0, the 3D views tick from the local pad read
     }
     if (dir == 0x089B8210u) { db_break(c, orig); return; }

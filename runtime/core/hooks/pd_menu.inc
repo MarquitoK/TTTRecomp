@@ -59,7 +59,7 @@ static void pdm_pick(uint32_t o, int mode) {
 // W page callback 0x08A8D6CC (a0 W, a1 1 = back, a2 cursor): in PD the character select's back leaves like the team screen's
 static bool pdm_page(Ctx& c) {
     uint32_t W = c.r[4], cur = c.r[6];
-    if (pd_choice != 1 || !pdm_obj || W != psp_l32(pdm_obj + 0xA0) || c.r[5] != 1) return false;
+    if ((pd_choice != 1 && !lmp_cfg_on) || !pdm_obj || W != psp_l32(pdm_obj + 0xA0) || c.r[5] != 1) return false;
     if (cl_call(c, 0x08A064F0u, cur, 0, 0, 0, 0, 0) != 1 || cl_call(c, 0x08A065BCu, cur, 5, 0, 0, 0, 0)) return false;
     for (int k = 0; k < 3; k++) cl_call(c, 0x089D161Cu, psp_l32(W + 0x84 + 4 * k), 0, 0, 0, 0, 0);
     cl_call(c, 0x08A064B0u, cur, 0xFFFFFFFFu, 0, 0, 0, 0);
@@ -145,6 +145,8 @@ static bool pdm_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A8F368u) { pdm_input(c, o); return true; }
     bool live = !psp_l8(o + 0x9C) && pdm_row3;
     if (live) { uint32_t r2 = psp_l32(o + 0x84); psp_s8(pdm_row3 + 0x15, r2 ? psp_l8(r2 + 0x15) : 0); }
+    if (lmp_cfg_on && dir == 0x08A8FA08u && (psp_l32(o + 0x8C) == 2 || psp_l32(o + 0x8C) == 8 || psp_l32(o + 0x88) == 3)) { psp_s32(o + 0x8C, 0xA); printf("menu: local, atras en la seleccion de entrenamiento: vuelve a la seleccion local\n"); }
+    if (lmp_cfg_on && dir == 0x08A8FD0Cu) return true;
     if (dir == 0x08A8FA08u) { orig(c); if (live) mpm_advance(c0, pdm_row3); return true; }
     if (dir == 0x08A8FD0Cu) { psp_s32(o + 0x94, 2); orig(c); if (live) { mpm_draw_holder(c0, pdm_row3); pdm_text(c0, o); } return true; }
     return false;

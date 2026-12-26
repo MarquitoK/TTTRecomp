@@ -21,13 +21,19 @@ static int lmp_player(uint32_t team, uint32_t member) {
 // leader of team A, then opponent 1, partner, opponent 2, skipping slots without a fighter (1 vs 2: J3 is opponent 2)
 // local select screen (mp_menu.inc): fighter slot of each human player and the team sizes it chose
 static int lmp_cfg_on = 0, lmp_cfg_n = 0, lmp_cfg_slot[4], lmp_cfg_cnt[2];
+enum { LM_TAG, LM_PD, LM_B100, LM_SURV, LM_TTAG, LM_TPD };
+static int lmp_cfg_mode = LM_TAG;   // game mode chosen before the assign screen, valid while lmp_cfg_on
+static bool lmp_mode_pd() { return lmp_cfg_mode == LM_PD || lmp_cfg_mode == LM_TPD; }
+static bool lmp_mode_coop() { return lmp_cfg_mode == LM_B100 || lmp_cfg_mode == LM_SURV; }
+static int lmp_fighter_of(int k) { return k > 0 && k < 4 ? LMP_SLOT[k] : local_slot_cache; }
 
 static void lmp_map_update(int n) {
     int cnt[2] = {(int)psp_l32(0x08B48A20u + 0xC0), (int)psp_l32(0x08B48A20u + 0x1D0 + 0xC0)};
-    if (cnt[0] < 1 || cnt[0] > 2 || cnt[1] < 1 || cnt[1] > 2) return;
+    bool coop = lmp_cfg_on && lmp_mode_coop();   // the opponents' number is the mission's
+    if (!coop && (cnt[0] < 1 || cnt[0] > 2 || cnt[1] < 1 || cnt[1] > 2)) return;
     static const int pref[4] = {0, 2, 1, 3};
     int m[4], nm = 0;
-    bool cfg = lmp_cfg_on && cnt[0] == lmp_cfg_cnt[0] && cnt[1] == lmp_cfg_cnt[1] && n == lmp_cfg_n;
+    bool cfg = lmp_cfg_on && n == lmp_cfg_n && (coop || (cnt[0] == lmp_cfg_cnt[0] && cnt[1] == lmp_cfg_cnt[1]));
     if (lmp_cfg_on && !cfg) {
         static int warn = 0;
         if (warn++ < 4) printf("local: la seleccion local pedia %d contra %d con %d jugadores, el combate tiene %d contra %d con %d: reparto por defecto\n",
