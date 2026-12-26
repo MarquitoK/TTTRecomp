@@ -177,6 +177,8 @@
 0x08A04170 0x08A05164 0x08A053F4 0x08A05930 0x08A0753C 0x08A07118 0x08A05098 0x08A041BC  # cells, states per map, PACKFILE entries
 0x08A043DC 0x08A05054 0x08A0505C 0x08A042CC 0x08A044E8 0x08A05160 0x089C6E68 0x089C6E7C
 0x08A07124 0x08A0714C 0x08A81B88 0x08A81BAC 0x08A81934 0x08A81954 0x08AB9FA0 0x08AB9FA8 0x08AB9FB8  # battle build Random (overlays)
+0x08971454 0x08971464  # camera start and end of a hit sequence (_22), in 30 Hz ticks (vfx_gate.inc ev_view_after, item 100)
+0x0890215C  # effect draw walk, view mask: event camera sequences (vfx_gate.inc ev_view_after, item 100)
 0x089AB3E8  # demo camera (CMAN): TTT pulls it 10 units back along its view, BT3 does not (bt3_cam.inc cm_after)
 0x08983634 0x08983A00 0x089AAC48  # transformation type 2 (camera 2, cman): availability and setup refusals, Metamoru characters open with 039 (core/hooks/tr_wheel.inc)
 

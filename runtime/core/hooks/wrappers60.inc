@@ -2333,6 +2333,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         auto run = [&]() {
             uint32_t a = ent + 0xA60, v = ent && ent < 0x10000000u ? psp_l32(a) : 0;
             c.r[4] = ent;
+            ObjBox box(ent);
             if (on || !(v & 0x02000000u)) { orig(c); return; }
             psp_s32(a, v & ~0x02000000u);
             orig(c);

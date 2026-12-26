@@ -419,7 +419,7 @@ static const RoSite RO_SITES[] = {
 
 static bool cm_after(uint32_t pc, Ctx& c);
 void psp_after(uint32_t pc, Ctx& c) {
-    if (st_after(pc, c) || tf_after(pc, c) || cm_after(pc, c)) return;
+    if (ev_view_after(pc, c) || st_after(pc, c) || tf_after(pc, c) || cm_after(pc, c)) return;
     static std::map<uint32_t, const RoSite*> by_pc;
     if (by_pc.empty()) for (auto& s : RO_SITES) by_pc[s.pc] = &s;
     auto it = by_pc.find(pc);

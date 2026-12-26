@@ -328,6 +328,50 @@ static void walk_post(Ctx& c, uint32_t root) {
     }
 }
 
+// item 100: an event camera (0x089ACCC4: the one fighter with the highest +0x9A8) draws view 0, but the effects of its sequence are born in
+// that fighter's view (+0x30, 1 or 2) and the draw walk 0x08902134 skipped them all; BT3 has no views. s2 = the walk's mask
+static bool ev_view_after(uint32_t pc, Ctx& c) {
+    if (pc == 0x08971454u || pc == 0x08971464u) {   // compared with the action's tick (+0x9A0): at 60 the cut to the attacker came at half its time
+        uint32_t& t = c.r[pc == 0x08971454u ? 16 : 17];
+        if (battle60() && (int32_t)t > 0) t *= 2;
+        return true;
+    }
+    if (pc != 0x0890215Cu) return false;
+    if (psp_l32(0x08B4E5F4u)) return true;
+    uint32_t cams = psp_l32(0x08A7E260u);
+    if (!guest_ptr(cams)) return true;
+    int best = -9999, who = -1, same = 0;
+    for (int i = 0; i < 4; i++) {
+        int p = (int)psp_l32(cams + 0x290u * i + 0x9A8);
+        if (p > best) { best = p; who = i; same = 1; } else if (p == best) same++;
+    }
+    if (who < 0 || (same > 1 && best <= 0)) return true;
+    uint32_t cb = tk_fighter((uint32_t)who), v = guest_ptr(cb) ? psp_l32(cb + 0x30) : 0;
+    if (v == 1 || v == 2) {
+        c.r[18] |= 0x200000u << v;
+        static uint32_t last = 0; static int lg = 0;
+        uint32_t now = psp_l32(0x08A78E14u);
+        if (now - last > 30u && lg < 20) { lg++; printf("vfx: camara de evento del luchador %d, sus efectos en la vista %u\n", who, v); }
+        last = now;
+    }
+    return true;
+}
+// item 100: the model of a technique (object type, no bones) has an empty view box: it was cut as soon as its centre left the screen
+struct ObjBox {
+    uint32_t a = 0, k[6];
+    explicit ObjBox(uint32_t ent) {
+        if (!guest_ptr(ent) || !psp_l32(ent)) return;
+        float b[6], s[3];
+        for (int i = 0; i < 6; i++) { k[i] = psp_l32(ent + 0xB14 + 4 * i); memcpy(&b[i], &k[i], 4); }
+        for (int i = 0; i < 3; i++) if (!(std::fabs(b[i + 3] - b[i]) < 0.01f)) return;
+        for (int i = 0; i < 3; i++) { uint32_t u = psp_l32(ent + 0x9C0 + 4 * i); memcpy(&s[i], &u, 4); }
+        float r = 150.0f * std::max(1.0f, std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]));
+        a = ent + 0xB14;
+        for (int i = 0; i < 6; i++) { float v = b[i] + (i < 3 ? -r : r); uint32_t u; memcpy(&u, &v, 4); psp_s32(a + 4 * i, u); }
+    }
+    ~ObjBox() { if (a) for (int i = 0; i < 6; i++) psp_s32(a + 4 * i, k[i]); }
+};
+
 static void dc_battle_frame(const Ctx& c);
 static void tasks(Ctx& c, uint32_t dir) {
     uint32_t sp = c.r[29], ra = c.r[31], root = c.r[4];
