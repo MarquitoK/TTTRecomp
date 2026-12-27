@@ -376,10 +376,13 @@ bool psp_sel3d_apply() {
     return true;
 }
 
+void psp_mod_code_reload();
+void psp_net_mods_changed();
 void psp_disc_reload_poll(bool blocked) {
     if (!rl_req || !disc_ready) return;
     if (blocked) { rl_req = false; printf("recarga: no disponible en combates en red\n"); return; }
     if (disc_reading > 0 || hold_busy >= 0 || !rl_settled()) return;
     rl_req = false;
+    if (mod_code_all() != code_last) { psp_mod_code_reload(); psp_net_mods_changed(); }
     rl_apply();
 }

@@ -3,14 +3,14 @@
 #include <unordered_map>
 
 static const wchar_t* const ES_TR[][2] = {
-    {L"Only Packfile, Shared or Roster folders or files, and one PNG image", L"Solo carpetas o archivos de Packfile, Shared o Roster, y una imagen PNG"},
-    {L"The folder must be Packfile, Shared or Roster, contain them, or be inside one", L"La carpeta debe ser Packfile, Shared o Roster, contenerlas o estar dentro de una"},
+    {L"Only Packfile, Shared, Roster or Code folders, their files, and one PNG image", L"Solo carpetas Packfile, Shared, Roster o Code, sus archivos, y una imagen PNG"},
+    {L"The folder must be Packfile, Shared, Roster or Code, contain them, or be inside one", L"La carpeta debe ser Packfile, Shared, Roster o Code, contenerlas o estar dentro de una"},
     {L"Choose folders inside assets\\Packfile or assets\\Shared (or a mod's Packfile/Shared)", L"Elige carpetas dentro de assets\\Packfile o assets\\Shared (o de un mod)"},
     {L"PNG image (*.png)\0*.png\0", L"Imagen PNG (*.png)\0*.png\0"},
     {L"Mod image", L"Imagen del mod"},
     {L"The file is not a PNG", L"El archivo no es un PNG"},
     {L"Type the mod name", L"Escribe el nombre del mod"},
-    {L"Add at least one Packfile, Shared or Roster folder or file, edit the roster, add a map, a support, a song or a material", L"Añade al menos un archivo o carpeta, edita el roster o añade un mapa, un apoyo, una canción o un material"},
+    {L"Add at least one Packfile, Shared, Roster or Code folder or file, edit the roster, add a map, a support, a song or a material", L"Añade al menos un archivo o carpeta, edita el roster o añade un mapa, un apoyo, una canción o un material"},
     {L"Type a valid mod name", L"Escribe un nombre de mod válido"},
     {L"A mod with the id ", L"Ya hay un mod instalado con el id "},
     {L" is already installed. Replace it?", L". ¿Deseas reemplazarlo?"},

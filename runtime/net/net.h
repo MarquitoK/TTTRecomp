@@ -96,10 +96,13 @@ static std::string net_game_txt;
 // rooms and LAN: the same character and map mods as the host (cosmetic ones are free); ranked: nobody with character or map mods
 static uint64_t net_sig() { return net_online_ranked() ? net_rank_sig : net_game_sig; }
 static bool net_sig_ok(uint64_t peer) { return net_online_ranked() ? peer == 0 && net_rank_sig == 0 : peer == net_game_sig; }
+static bool net_mods_done = false;
+void psp_net_mods_changed() { net_mods_done = false; }   // code mods reloaded: the signature is worked out again before the next session
 static void net_mods_init() {
-    static bool done = false;
-    if (done) return;
-    done = true;
+    if (net_mods_done) return;
+    net_mods_done = true;
+    net_mods_txt.clear(); net_game_txt.clear();
+    net_rank_sig = net_game_sig = 0;
     if (mod_active.empty()) return;
     auto t0 = std::chrono::steady_clock::now();
     uint64_t h = 1469598103934665603ull;

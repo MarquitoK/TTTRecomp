@@ -1,0 +1,5 @@
+id=heal_on_transform
+nombre=Heal on transform
+version=1.0
+etiquetas=Logic
+descripcion=Example code mod (Lua): player 1 recovers all his life when he transforms.

@@ -1,0 +1,5 @@
+id=infinite_ki
+nombre=Infinite ki
+version=1.0
+etiquetas=Logic
+descripcion=Example code mod (C): player 1 always has full ki.

@@ -49,8 +49,9 @@ struct McMod {
 struct McPoint { std::vector<McHook> k[3]; uint32_t dir = 0; int bank = 0; Fn self = nullptr; bool code = false; };   // code: patched, its body runs in the interpreter
 struct McCtx { Ctx* c; uint32_t dir; Fn self; McPoint* p; int next; bool ran; };   // next: index of the replacement below the running one
 
-static std::vector<McMod*> mc_mods;
+static std::vector<McMod*> mc_mods, mc_old;   // mc_old: before a reload, kept because a game thread may still be inside them
 static std::unordered_map<uint64_t, McPoint*> mc_points;
+static std::vector<std::pair<uint32_t, uint32_t>> mc_undo;   // data words of the EBOOT as they were
 static uint32_t mc_bits[MC_WORDS / 32 + 1];
 static uint32_t mc_skip = 0;
 static void mc_original(McPoint* p, Ctx& c, uint32_t dir, Fn self);
@@ -693,7 +694,7 @@ if (!fps && on6 != on3) half.push_back({b, p, o[q], on6 ? w3 : w6, on6 ? 30 : 60
                 const Entry* e = std::upper_bound(k.tab, k.tab + k.n, p.a, [](uint32_t d, const Entry& z) { return d < z.dir; });
                 if (e != k.tab) fn.insert((e - 1)->dir);
             }
-            if (!mark[x] && !b) { data += first; psp_s32(p.a, p.now); }
+            if (!mark[x] && !b) { data += first; mc_undo.push_back({p.a, psp_l32(p.a)}); psp_s32(p.a, p.now); }
             else { code += first; if (b && first) mc_data.push_back({b, p.a, p.was, p.now}); }
         }
         for (uint32_t d : fn) mc_point(d, b)->code = true;
@@ -710,7 +711,7 @@ static const char* MC_FN[] = {"code_log", "code_logf", "code_alloc", "code_fight
 struct McOrig { McPoint* p; int i; };
 static std::vector<McOrig> mc_origs;
 static McMod* mc_owner(uint32_t a) {
-    for (McMod* m : mc_mods) if (a >= m->code.lo && a < m->code.hi) return m;
+    for (auto* v : {&mc_mods, &mc_old}) for (McMod* m : *v) if (a >= m->code.lo && a < m->code.hi) return m;
     return nullptr;
 }
 static std::string mc_text(uint32_t a, size_t cap = 512) {
@@ -938,12 +939,18 @@ static bool mc_object(McMod* m, std::string& err) {
 }
 
 // before the game's first instruction; lowest priority first, so the top mod of the list has the last word
+static void mc_load_all();
 void psp_mod_code_boot(const char* eboot) {
     const char* e = getenv("TTT_MOD_CODE");
     if (e && *e == '0') return;
     std::string g = eboot;
     size_t cut = g.find_last_of("/\\");
     mc_game = cut == std::string::npos ? "." : g.substr(0, cut);
+    mc_load_all();
+}
+static std::atomic<bool> mc_again{false};
+void psp_mod_code_reload() { mc_again = true; }
+static void mc_load_all() {
     std::vector<std::pair<std::string, std::string>> list;
     psp_mod_code_list(&list);
     for (size_t k = list.size(); k-- > 0;) {
@@ -981,9 +988,26 @@ void psp_mod_code_boot(const char* eboot) {
     }
     if (mc_mods.empty()) return;
     psp_fn_on |= 2;
-    std::thread(mc_watch).detach();
+    static bool watch = false;
+    if (!watch) { watch = true; std::thread(mc_watch).detach(); }
+}
+static void mc_reload() {   // between two frames: everything is read again and the scripts start from zero
+    const char* e = getenv("TTT_MOD_CODE");
+    if (e && *e == '0') return;
+    psp_fn_on &= ~2;
+    for (size_t i = mc_undo.size(); i-- > 0;) psp_s32(mc_undo[i].first, mc_undo[i].second);
+    int b = psp_bank_current();
+    for (McData& d : mc_data) if (d.bank == b && psp_l32(d.a) == d.now) psp_s32(d.a, d.was);
+    mc_undo.clear(); mc_data.clear(); mc_points.clear();
+    memset(mc_bits, 0, sizeof mc_bits);
+    for (McImg& g : mc_img) if (g.ok) for (int k = 0; k < 2; k++) std::copy(g.orig[k].begin(), g.orig[k].end(), g.w[k].begin());
+    mc_old.insert(mc_old.end(), mc_mods.begin(), mc_mods.end());
+    mc_mods.clear();
+    mc_load_all();
+    printf("code: reloaded, %d mods with code\n", (int)mc_mods.size()); fflush(stdout);
 }
 void psp_mod_code_frame(const Ctx& c0) {
+    if (mc_again.exchange(false)) mc_reload();
     if (!(psp_fn_on & 2)) return;
     int b = psp_bank_current();
     for (McData& d : mc_data) if (d.bank == b && psp_l32(d.a) == d.was) psp_s32(d.a, d.now);

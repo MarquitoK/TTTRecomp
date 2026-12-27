@@ -1,0 +1,5 @@
+id=short_fusion
+nombre=Short fusion
+version=1.0
+etiquetas=Logic
+descripcion=Example code mod (patch): the Metamoru fusion lasts 10 seconds.

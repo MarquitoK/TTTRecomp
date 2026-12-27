@@ -15,6 +15,7 @@ TTTRecomp is not an emulator. The game's MIPS code is translated ahead of time i
 - **Online and LAN play:** casual and ranked rooms, with fair fixed rules in ranked.
 - **Local multiplayer:** split screen, with an option to send player 2's view to a second monitor.
 - **Mod system:** `.mkpak` mod packages, an in-game mod manager, and a built-in **mod library**. Modders sign in with GitHub, publish straight from the game, and players browse and install mods from the same menu.
+- **Code mods:** Lua scripts, instruction patches, and C compiled for the PSP can hook or replace any function of the game. See the [code mods guide](docs/code_mods/README.md).
 - **Modding tools inside the game:** a mod creator, character and stage editors, a material editor, and a render editor, all in the *Developer* tab of the settings menu.
 - **Expanded roster and stages:** room for characters and maps well beyond the original limits.
 - **Optional HUD styles:** Original, Original (Full), and HUD mods such as Budokai Tenkaichi 3 and Sparking Zero style bars.

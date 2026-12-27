@@ -1823,7 +1823,11 @@ static bool mod_has_code(const std::string& id) {
     for (const char* f : {"main.lua", "patches.txt", "main.o"}) if (is_file(mods_root_global + "/" + id + "/Code/" + f)) return true;
     return false;
 }
+static uint64_t mod_code_sig(const std::string& id);
+static uint64_t code_last = 0;   // files of the code mods as they were loaded
+static uint64_t mod_code_all() { uint64_t h = 7; for (auto& m : mod_active) h = h * 1099511628211ull ^ mod_code_sig(m.first); return h; }
 void psp_mod_code_list(std::vector<std::pair<std::string, std::string>>* out) {
+    code_last = mod_code_all();
     for (auto& m : mod_active) if (mod_has_code(m.first)) out->push_back({m.first, mods_root_global + "/" + m.first + "/Code"});
 }
 FILE* psp_fopen_u8(const std::string& path, const char* mode) { return mods_fopen(path, mode); }

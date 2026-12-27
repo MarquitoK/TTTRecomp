@@ -13,9 +13,9 @@ static const char* LB_CLIENT = "Ov23licPiX4TuhtKr9xK";
 static const char* LB_URL = "https://ttt-online.kkmarquito.workers.dev";
 static const wchar_t* LB_CRED_LIB = L"TTTRecomp/library";
 static const wchar_t* LB_CRED_GH = L"TTTRecomp/github";
-static const int LB_NTAGS = 12;
-static const char* LB_TAG_KEY[LB_NTAGS] = {"textures", "audio", "chars", "roster", "maps", "menus", "attacks", "models", "story", "logic", "other", "devs"};
-static const wchar_t* lb_tag_name(int i) { return i >= 0 && i < MOD_NTAGS ? MOD_TAGS[i] : L"Devs"; }
+static const int LB_NTAGS = 13, LB_CODE = 12;   // LB_CODE: set by the port when the mod has a Code folder
+static const char* LB_TAG_KEY[LB_NTAGS] = {"textures", "audio", "chars", "roster", "maps", "menus", "attacks", "models", "story", "logic", "other", "devs", "code"};
+static const wchar_t* lb_tag_name(int i) { return i >= 0 && i < MOD_NTAGS ? MOD_TAGS[i] : i == LB_CODE ? L"Contains code" : L"Devs"; }
 
 enum { LA_NONE = 0, LA_SIGNIN, LA_SIGNOUT, LA_TAG, LA_COL, LA_SORT, LA_RANKED, LA_CARD, LA_BACK, LA_SHOT, LA_INSTALL, LA_LIKE, LA_REPORT, LA_WHY,
        LA_CANCEL, LA_COPYOPEN, LA_LINK, LA_AUTHOR, LA_RETRY, LA_HIDE, LA_REMOVE, LA_BAN, LA_MINE_DEL, LA_THUMB,
@@ -251,6 +251,7 @@ static void lb_notice(const std::wstring& t) { if (lb_notice_fn) lb_notice_fn(t)
 static void lb_load(bool more);
 static std::string mw_install(const std::string& fpath);
 struct LbPub {
+    bool code = false;
     int mode = 0, ranked = -1, st = 0;
     std::string mod, src, lib, cover, old_ver, login, txt, upd_id, upd_name, upd_cover;
     std::vector<std::string> shots, upd_shots;
@@ -743,7 +744,7 @@ static void lb_act(int act, int arg) {
         case LA_COVER_DEL: lb_pub.cover.clear(); break;
         case LA_SHOT_ADD: if (lb_pub.shots.size() < 4) { std::string p = lb_pick_image(); if (!p.empty()) lb_pub.shots.push_back("file:" + p); } break;
         case LA_SHOT_DEL: if (arg >= 0 && arg < (int)lb_pub.shots.size()) lb_pub.shots.erase(lb_pub.shots.begin() + arg); break;
-        case LA_PTAG: if (lb_has_tag(arg)) lb_pub.tags.erase(std::find(lb_pub.tags.begin(), lb_pub.tags.end(), arg)); else lb_pub.tags.push_back(arg); std::sort(lb_pub.tags.begin(), lb_pub.tags.end()); break;
+        case LA_PTAG: if (arg == LB_CODE) break; if (lb_has_tag(arg)) lb_pub.tags.erase(std::find(lb_pub.tags.begin(), lb_pub.tags.end(), arg)); else lb_pub.tags.push_back(arg); std::sort(lb_pub.tags.begin(), lb_pub.tags.end()); break;
         case LA_PRANKED: lb_pub.ranked = lb_pub.ranked ? 0 : 1; break;
         case LA_EDIT: lb_edit_open(); lb_gh_verify(); break;
         case LA_COPYOPEN:
@@ -780,6 +781,7 @@ static std::string lb_fget(int i) {
 static bool lb_rank_blocks(std::string k) {
     for (auto& c : k) c = (char)tolower((unsigned char)c);
     if (!k.compare(0, 6, "music/") && k != "music/songs.txt") return true;   // new songs
+    if (!k.compare(0, 5, "code/")) return true;
     if (!k.compare(0, 9, "packfile/")) k = k.substr(9);
     bool map = !k.compare(0, 5, "maps/");
     if (!map && (k.compare(0, 11, "characters/") || k.find("/color_") == std::string::npos)) return false;
@@ -789,14 +791,23 @@ static bool lb_rank_blocks(std::string k) {
     return map || !tex || k.find("_dmg") != std::string::npos;
 }
 
-static int lb_folder_ranked(const std::string& dir, size_t* n, uint64_t* bytes) {
+static void lb_code_tag(bool on) {
+    lb_pub.code = on;
+    auto it = std::find(lb_pub.tags.begin(), lb_pub.tags.end(), LB_CODE);
+    if (on && it == lb_pub.tags.end()) lb_pub.tags.push_back(LB_CODE);
+    if (!on && it != lb_pub.tags.end()) lb_pub.tags.erase(it);
+}
+static int lb_folder_ranked(const std::string& dir, size_t* n, uint64_t* bytes, bool* code) {
     std::error_code ec;
     std::filesystem::path root = std::filesystem::u8path(dir);
     int ok = 1;
     for (auto it = std::filesystem::recursive_directory_iterator(root, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
         (*n)++; *bytes += (uint64_t)it->file_size(ec);
-        if (lb_rank_blocks(std::filesystem::relative(it->path(), root, ec).generic_u8string())) ok = 0;
+        std::string rel = std::filesystem::relative(it->path(), root, ec).generic_u8string(), low = rel.substr(0, 5);
+        for (auto& c : low) c = (char)tolower((unsigned char)c);
+        if (low == "code/") *code = true;
+        if (lb_rank_blocks(rel)) ok = 0;
     }
     return ok;
 }
@@ -854,7 +865,7 @@ static void lb_mod_txt(const std::string& folder, const LbKv& kv) {
 
 // a .mkpak is accepted if the port's installer reads it, every file decompresses with its CRC and none is a program;
 // whatever its origin (the port, bt3_hud.py, char_ref.py...), it is written again by the port before uploading
-struct LbSrc { bool ok = false; std::wstring err; std::string txt, id; std::vector<uint8_t> img; int ranked = 1; size_t files = 0; uint64_t bytes = 0; };
+struct LbSrc { bool ok = false; std::wstring err; std::string txt, id; std::vector<uint8_t> img; int ranked = 1; bool code = false; size_t files = 0; uint64_t bytes = 0; };
 static LbSrc lb_mkpak_check(const std::string& path) {
     LbSrc r;
     std::string low = path;
@@ -889,6 +900,7 @@ static LbSrc lb_mkpak_check(const std::string& path) {
         if (r.bytes >= 0x7FF00000ull) return bad(L"The mod is too big (2 GB at most).", "demasiado grande");
         if (lname == "mod.txt") { r.txt.assign(d.begin(), d.end()); txt = true; }
         else if (lname == "imagen.png") r.img = d;
+        if (!lname.compare(0, 5, "code/")) r.code = true;
         if (lb_rank_blocks(name)) r.ranked = 0;
     }
     if (!txt) return bad(L"This .mkpak has no mod.txt.", "sin mod.txt");
@@ -935,9 +947,9 @@ static void lb_pub_open(const std::string& folder) {
     if (std::filesystem::exists(std::filesystem::u8path(dir + "/imagen.png"), ec)) lb_pub.cover = "file:" + dir + "/imagen.png";
     lb_overlay = 4;
     lb_run([folder, dir]() {
-        size_t n = 0; uint64_t b = 0;
-        int ok = lb_folder_ranked(dir, &n, &b);
-        lb_post([=]() { if (lb_pub.mod != folder) return; lb_pub.ranked = ok; lb_pub.files = n; lb_pub.bytes = b; });
+        size_t n = 0; uint64_t b = 0; bool code = false;
+        int ok = lb_folder_ranked(dir, &n, &b, &code);
+        lb_post([=]() { if (lb_pub.mod != folder) return; lb_pub.ranked = ok; lb_pub.files = n; lb_pub.bytes = b; lb_code_tag(code); });
     });
     lb_pub_check_lib(folder);
 }
@@ -968,6 +980,7 @@ static void lb_pub_open_file(const std::string& path) {
             lb_pub.txt = r.txt; lb_pub.mod = r.id; lb_pub.ranked = r.ranked; lb_pub.files = r.files; lb_pub.bytes = r.bytes;
             lb_pub.checking = false;
             lb_pub_fill(lb_txt_map(r.txt), r.id);
+            lb_code_tag(r.code);
             if (!lb_pub_force.empty()) lb_pub.lib = lb_pub_force;
             if (!cover.empty()) lb_pub.cover = "file:" + cover;
             lb_pub_check_lib(path);
@@ -1202,7 +1215,8 @@ static void lb_pub_go() {
     std::string name = lb_fget(0), descr = lb_fget(3), link = lb_fget(2);
     if (name.empty()) { lb_notice(L"Type the mod name."); return; }
     std::vector<int> tags;
-    for (int t : lb_pub.tags) if (t != 11 || lb_me.admin) tags.push_back(t);
+    for (int t : lb_pub.tags) if ((t != 11 || lb_me.admin) && (t != LB_CODE || lb_pub.mode == 2)) tags.push_back(t);
+    if (lb_pub.mode != 2 && lb_pub.code) tags.push_back(LB_CODE);
     if (!link.empty() && link.rfind("http://", 0) && link.rfind("https://", 0)) { lb_notice(L"The link must start with http:// or https://"); return; }
     if (lb_pub.mode == 2) { lb_edit_go(name, descr, link, tags); return; }
     if (lb_pub.mode == 1 && !lb_pub.can_upd) lb_pub.mode = 0;

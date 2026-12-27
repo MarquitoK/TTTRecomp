@@ -30,9 +30,10 @@ static std::vector<std::pair<std::string, std::function<void()>>> ol_pitems;
 static bool ov_lib_page() { return ov_tab == OV_TAB_MODS && ov_sub == 1; }
 
 struct OlName { const char* en; const char* es; };
-static const OlName OL_CAT[14] = {{"All", "Todas"}, {"Ranked OK", "Clasificatorios"}, {"Textures", "Texturas"}, {"Audio", "Audio"}, {"Characters", "Personajes"}, {"Roster", "Roster"},
+static const int OL_NCAT = 15;
+static const OlName OL_CAT[OL_NCAT] = {{"All", "Todas"}, {"Ranked OK", "Clasificatorios"}, {"Textures", "Texturas"}, {"Audio", "Audio"}, {"Characters", "Personajes"}, {"Roster", "Roster"},
                                   {"Maps", "Mapas"}, {"Menus", "Menús"}, {"Attacks", "Ataques"}, {"Models", "Modelos"}, {"Story mode", "Modo historia"}, {"Logic", "Lógica"},
-                                  {"Other", "Otros"}, {"Devs", "Devs"}};
+                                  {"Other", "Otros"}, {"Devs", "Devs"}, {"Contains code", "Contiene código"}};
 static const OlName OL_SORT[3] = {{"Newest", "Más recientes"}, {"Most downloaded", "Más descargados"}, {"Most liked", "Más gustados"}};
 static const OlName OL_TR[] = {
     {"This mod is no longer in the library.", "Este mod ya no está en la biblioteca."},
@@ -117,7 +118,7 @@ static std::string ol_size(long long b) { return mw_u8(lb_size(b).c_str()); }
 static int ol_cat() { return lb_ranked ? 1 : lb_tag + 2 < 2 ? 0 : lb_tag + 2; }
 static void ol_reload() { ol_scroll = 0; if (ol_f >= 10) ol_f = 10; lb_view = 0; lb_load(false); }
 static void ol_cat_set(int c) {
-    c = (c % 14 + 14) % 14;
+    c = (c % OL_NCAT + OL_NCAT) % OL_NCAT;
     lb_ranked = c == 1; lb_tag = c >= 2 ? c - 2 : -1;
     printf("ajustes: biblioteca: categoria %s\n", OL_CAT[c].en);
     ol_reload();
@@ -334,7 +335,7 @@ static int ol_pop_at(float mx, float my) {
 }
 static void ol_cat_popup() {
     std::vector<std::pair<std::string, std::function<void()>>> it;
-    for (int i = 0; i < 14; i++) it.push_back({ov_s(OL_CAT[i].en, OL_CAT[i].es), [i] { ol_cat_set(i); }});
+    for (int i = 0; i < OL_NCAT; i++) it.push_back({ov_s(OL_CAT[i].en, OL_CAT[i].es), [i] { ol_cat_set(i); }});
     ol_popup(1, ov_s("Category", "Categoría"), it, 2, ol_cat());
 }
 static void ol_sort_popup() {
@@ -605,8 +606,8 @@ static std::vector<OlBtn> ol_form_btns() {
         add(r[0], r[1], r[2], r[3], OL_KFIELD, f, [f] { ol_tgt = f; if (ov_pad()) ol_osk = 0; else ol_typing = true; });
     }
     float x = OL_FX, y = OL_FTY;
-    for (int t = 0; t < 12; t++) {
-        if (t == 11 && !lb_me.admin) continue;
+    for (int t = 0; t < LB_NTAGS; t++) {
+        if ((t == 11 && !lb_me.admin) || (t == LB_CODE && !lb_has_tag(t))) continue;
         float w = ceilf(psp_ui_text_w(0, 0.36f, ol_tagname(t))) + 7;
         if (x + w > OL_FX + OL_FW) { x = OL_FX; y += 11; }
         add(x, y, w, 9, OL_KTAG, t, [t] { lb_act(LA_PTAG, t); });
@@ -704,7 +705,7 @@ static void ol_step(const OvIn& in) {
 }
 
 // ---- drawing
-static const uint32_t OL_TAGC[12] = {0x2F7FD0, 0x8A4FD0, 0xD06A2F, 0xB08A1E, 0x2E9E5A, 0x2BA3A8, 0xCE4248, 0x5C6FD0, 0xB8508F, 0x5A8F3A, 0x6A7280, 0x9A6A2A};
+static const uint32_t OL_TAGC[13] = {0x2F7FD0, 0x8A4FD0, 0xD06A2F, 0xB08A1E, 0x2E9E5A, 0x2BA3A8, 0xCE4248, 0x5C6FD0, 0xB8508F, 0x5A8F3A, 0x6A7280, 0x9A6A2A, 0xC2571A};
 static float ol_pill(float x, float y, const std::string& t, uint32_t col, float size, float h, float maxx) {
     float w = ceilf(psp_ui_text_w(0, size, t)) + 5;
     if (x + w > maxx) return 0;
@@ -716,7 +717,7 @@ static std::string ol_tagname(int t) { return ov_s(OL_CAT[t + 2].en, OL_CAT[t + 
 static void ol_tags(const LbMod& m, float x, float y, float maxx, float size, float h, bool ranked) {
     std::vector<std::pair<std::string, uint32_t>> p;
     if (ranked && m.ranked) p.push_back({ov_s("Ranked OK", "Clasificatorio"), 0x2E9E5A});
-    for (int t : m.tags) if (t >= 0 && t < 12) p.push_back({ol_tagname(t), OL_TAGC[t]});
+    for (int t : m.tags) if (t >= 0 && t < LB_NTAGS) p.push_back({ol_tagname(t), OL_TAGC[t]});
     for (size_t k = 0; k < p.size(); k++) {
         std::string more = "+" + std::to_string(p.size() - k);
         float rest = k + 1 < p.size() ? ceilf(psp_ui_text_w(0, size, more)) + 7 : 0;

@@ -64,6 +64,12 @@ static void cm_image_set() {
     EnableWindow(GetDlgItem(cm, IDC_REMOVE_IMG), !cm_img.empty());
 }
 
+static bool cm_is_code(const std::string& dir) {   // a Code folder: scripts, patches or C of a code mod
+    std::error_code ec;
+    for (const char* f : {"/main.lua", "/patches.txt", "/main.o"}) if (std::filesystem::is_regular_file(std::filesystem::u8path(dir + f), ec)) return true;
+    return false;
+}
+
 // path inside Packfile or Shared: what follows "/Packfile/" or "/Shared/" in the real path (the later one wins);
 // the folder itself is a root; a folder holding Packfile and/or Shared (assets, a mod) gives both roots
 static bool cm_relative(const std::string& real, std::string& rel, std::string& base, std::string& top) {
@@ -79,6 +85,7 @@ static bool cm_relative(const std::string& real, std::string& rel, std::string& 
     size_t s = r.find_last_of('/');
     std::string last = lower.substr(s == std::string::npos ? 0 : s + 1);
     if (last == "packfile" || last == "shared" || last == "roster") { rel = ""; base = r; top = last == "packfile" ? "Packfile" : last == "shared" ? "Shared" : "Roster"; return true; }
+    if (last == "code" && cm_is_code(r)) { rel = ""; base = r; top = "Code"; return true; }
     return false;
 }
 
@@ -109,7 +116,7 @@ static void cm_add(const std::string& fpath) {
     bool inside = cm_relative(fpath, rel, base, top);
     if (!dir && !inside) {
         if (cm_is_png(fpath)) { cm_img = fpath; cm_image_set(); cm_notify(L""); }
-        else cm_notify(TR(L"Only Packfile, Shared or Roster folders or files, and one PNG image"));
+        else cm_notify(TR(L"Only Packfile, Shared, Roster or Code folders, their files, and one PNG image"));
         return;
     }
     if (inside) cm_push(base, rel, top, dir);
@@ -119,7 +126,8 @@ static void cm_add(const std::string& fpath) {
         bool any = false;
         for (const char* t : {"Packfile", "Shared", "Roster"})
             if (std::filesystem::is_directory(std::filesystem::u8path(r + "/" + t), ec)) { cm_push(r + "/" + t, "", t, true); any = true; }
-        if (!any) { cm_notify(TR(L"The folder must be Packfile, Shared or Roster, contain them, or be inside one")); return; }
+        if (cm_is_code(r + "/Code")) { cm_push(r + "/Code", "", "Code", true); any = true; }
+        if (!any) { cm_notify(TR(L"The folder must be Packfile, Shared, Roster or Code, contain them, or be inside one")); return; }
     }
     cm_fill();
     cm_notify(L"");
@@ -276,7 +284,7 @@ static void cm_create(bool restart = true, bool install = false) {
     std::string nombre = cm_text(IDC_NAME);
     bool roster = re_has_content(), maps = se_has_content(), sups = sp_has_content(), mus = mu_has_content(), mats = mt_has_content();
     if (nombre.empty()) { cm_notify(TR(L"Type the mod name")); if (cm_tab) cm_select_tab(0); SetFocus(GetDlgItem(cm, IDC_NAME)); return; }
-    if (cm_content.empty() && !roster && !maps && !sups && !mus && !mats) { cm_notify(TR(L"Add at least one Packfile, Shared or Roster folder or file, edit the roster, add a map, a support, a song or a material")); return; }
+    if (cm_content.empty() && !roster && !maps && !sups && !mus && !mats) { cm_notify(TR(L"Add at least one Packfile, Shared, Roster or Code folder or file, edit the roster, add a map, a support, a song or a material")); return; }
     std::wstring err;
     if (roster && !re_validate(err)) { cm_notify(err); cm_select_tab(1); re_rebuild(); return; }
     if (maps && !se_validate(err)) { cm_notify(err); cm_select_tab(2); se_rebuild(); return; }

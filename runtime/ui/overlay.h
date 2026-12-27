@@ -471,9 +471,17 @@ static void ov_mod_swap(int i, int j) {
     ov_mods_changed = true;
     printf("ajustes: mod %s pasa a la posicion %d\n", ov_mods[j].id.c_str(), j + 1);
 }
+static bool ov_has_code(const ModInfo& m) {
+    static std::map<std::string, bool> known;
+    auto it = known.find(m.id);
+    if (it != known.end()) return it->second;
+    std::error_code ec;
+    return known[m.id] = std::filesystem::is_directory(std::filesystem::u8path(ov_mroot + "/" + m.id + "/Code"), ec);
+}
 static std::string ov_tags(const ModInfo& m) {
     std::string t = mod_tags_en(mw_field(m, "etiquetas"));
-    if (!ov_es()) return t;
+    std::string code = !ov_has_code(m) ? "" : std::string(t.empty() ? "" : ", ") + ov_s("Contains code", "Contiene código");
+    if (!ov_es()) return t + code;
     static const char* ES[MOD_NTAGS] = {"Texturas", "Audio", "Personajes", "Roster", "Mapas", "Menús", "Ataques", "Modelos", "Modo historia", "Lógica", "Otros"};
     std::string o, w;
     auto flush = [&]() {
@@ -485,7 +493,7 @@ static std::string ov_tags(const ModInfo& m) {
     };
     for (char c : t) { if (c == ',') flush(); else w += c; }
     flush();
-    return o;
+    return o + code;
 }
 static const OvTex* ov_mod_tex(const ModInfo& m) {
     std::string p = ov_mroot + "/" + m.id + "/imagen.png";
