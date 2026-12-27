@@ -5026,6 +5026,66 @@ static inline int gq_cls(const Job& t, const TexState& e, int mainw, bool res) {
     if (t.fig || t.toon) return res ? (t.toon ? GQ_FIGRC : GQ_FIGR) : (t.toon ? GQ_FIG : GQ_FIGP);
     return e.zwrite ? GQ_MAP : GQ_FX3;
 }
+// BT3's ordering table (gfx_ot) for the battle effects (texture function bit 17): 4096 depth slots of 1/distance, far to near, two layers per
+// slot (normal and subtractive, then additive and blend 3), drawing order inside each. They never write depth, so a run is free to move
+static inline bool fxs_job(const Job& t) { return t.cls != 1 && t.gr < 0 && !t.toon && !t.fig && (states[t.st_tex].tf & 0x20000u); }
+static void fxs_sort() {
+    static std::vector<std::pair<uint32_t, uint32_t>> k;
+    static std::vector<Job> jb; static std::vector<uint32_t> ix; static std::vector<VtxGL> vx; static std::vector<GvX> gx;
+    static uint64_t runs = 0, moved = 0, jobs = 0, cyc = 0; static int logs = 0;
+    size_t n = queue.size();
+    bool xs = gv_x.size() == gv_vtx.size();
+    uint64_t t0 = perf_clock();
+    for (size_t i = 0; i < n;) {
+        if (!fxs_job(queue[i])) { i++; continue; }
+        const Job& a = queue[i];
+        size_t j = i;
+        k.clear();
+        for (; j < n && fxs_job(queue[j]) && queue[j].sv == a.sv && states[queue[j].st_tex].f.dir == states[a.st_tex].f.dir; j++) {
+            const Job& t = queue[j]; const TexState& e = states[t.st_tex];
+            double inv = 0; int m = 0;
+            if (t.cls == 2) { for (int v = 0; v < t.x1; v++) { float w = gv_vtx[(size_t)(t.x0 + v)].w; if (w > 0.3f) { inv += 1.0 / w; m++; } } }
+            else if (t.d3) { for (int v = 0; v < 3; v++) if (t.v[v].iw > 0) { inv += t.v[v].iw; m++; } }
+            else { for (int v = 0; v < 3; v++) inv += t.v[v].z / (65535.0 * 10.3); m = 3; }
+            if (m) inv /= m;
+            uint32_t s = (uint32_t)std::min(4095.0, std::max(0.0, 12746.0 * inv * (e.tf & 0x80000u ? 2.0 : 1.0)));
+            bool add = ((e.bmode >> 4) & 15) == 10 && ((e.bmode >> 8) & 7) == 0;
+            k.push_back({s << 1 | (add ? 1u : 0u), (uint32_t)j});
+        }
+        bool ord = true;
+        for (size_t q = 1; q < k.size() && ord; q++) ord = k[q - 1].first <= k[q].first;
+        runs++; jobs += k.size();
+        if (!ord) {
+            std::sort(k.begin(), k.end());   // the queue position breaks ties
+            jb.clear(); ix.clear(); vx.clear(); gx.clear();
+            int ib = INT_MAX, vb = INT_MAX;
+            for (size_t q = i; q < j; q++) if (queue[q].cls == 2) { ib = std::min(ib, queue[q].y0); vb = std::min(vb, queue[q].x0); }
+            for (size_t q = 0; q < k.size(); q++) {
+                if (k[q].second != (uint32_t)(i + q)) moved++;
+                Job t = queue[k[q].second];
+                if (t.cls == 2) {
+                    int nx = vb + (int)vx.size(), ny = ib + (int)ix.size();
+                    for (int v = 0; v < t.y1; v++) ix.push_back(gv_idx[(size_t)(t.y0 + v)] - (uint32_t)t.x0 + (uint32_t)nx);
+                    vx.insert(vx.end(), gv_vtx.begin() + t.x0, gv_vtx.begin() + t.x0 + t.x1);
+                    if (xs) gx.insert(gx.end(), gv_x.begin() + t.x0, gv_x.begin() + t.x0 + t.x1);
+                    t.x0 = nx; t.y0 = ny;
+                }
+                jb.push_back(t);
+            }
+            std::copy(jb.begin(), jb.end(), queue.begin() + (long long)i);
+            std::copy(ix.begin(), ix.end(), gv_idx.begin() + (ix.empty() ? 0 : ib));
+            std::copy(vx.begin(), vx.end(), gv_vtx.begin() + (vx.empty() ? 0 : vb));
+            if (!gx.empty()) std::copy(gx.begin(), gx.end(), gv_x.begin() + vb);
+        }
+        i = j;
+    }
+    cyc += perf_clock() - t0;
+    if (runs >= 1200 && logs < 12) {
+        logs++;
+        printf("vfx: orden BT3: %.1f piezas por tanda, %.0f%% cambian de sitio, %.3f M ciclos por tanda\n", (double)jobs / runs, 100.0 * moved / std::max<uint64_t>(jobs, 1), cyc / 1e6 / runs);
+        runs = moved = jobs = cyc = 0;
+    }
+}
 static void glr_flush_queue() {
     GlsFlush glsf_;
     if (glsf_.on) uc_reset();
@@ -5036,6 +5096,7 @@ static void glr_flush_queue() {
     PERF_SUB("vaciado GL");
     if (!glr_init()) { glr_var = 0; gv_vtx.clear(); gv_idx.clear(); gv_x.clear(); gv_agv.clear(); gr_end(); printf("gl: no pude preparar el programa, sigo por software\n"); return; }
     glr_tex_apply();
+    fxs_sort();
     gq_seg(1);
     static bool first_one = true;
     if (first_one) { first_one = false; printf("gl: primer vaciado por GPU, %d primitivas\n", (int)queue.size()); }
@@ -5179,7 +5240,7 @@ static void glr_flush_queue() {
         }
         if (memcmp(nf_sent, nf, sizeof nf)) { GLint cur = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &cur); glUseProgram(glr_prog); glUniform4fv(glu_metalnf, 16, nf); glUseProgram((GLuint)cur); memcpy(nf_sent, nf, sizeof nf); }
     }
-    size_t last3d = 0; for (size_t i = 0; i < queue.size(); i++) if (queue[i].d3 && (!queue[i].cls || queue[i].cls == 2)) last3d = i + 1;   // the screen effects wait for the last 3D job of this batch
+    size_t last3d = 0; for (size_t i = 0; i < queue.size(); i++) if ((queue[i].d3 && (!queue[i].cls || queue[i].cls == 2)) || fxs_job(queue[i])) last3d = i + 1;   // the screen effects wait for the last 3D job of this batch
     size_t cdk_at = (size_t)-1;   // charge darkness: the first scene job of a batch without depth-writing scene jobs after this frame's scenery batch (the effects)
     if (battle && (chg_k > 0.0f || afx_black || afx_fig_any()) && cdk_done_f != toon_fno) {
         bool hz = false; size_t f3 = (size_t)-1; int n3 = 0, nzw = 0, nbl = 0;

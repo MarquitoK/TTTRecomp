@@ -126,7 +126,9 @@ static bool fxb_on() {
 }
 static void fxb_state(Ctx& c, void (*orig)(Ctx&)) {
     int mode = (int)c.r[4];
-    uint32_t p0 = lmp_gu_ptr();
+    uint32_t p0 = lmp_gu_ptr(), ra = c.r[31] - 8, sh = c.r[16];
+    // bit 19: BT3 files the piece at twice its depth slot (particles along their axis, 3D quads, ring and link particles)
+    bool twice = (ra == 0x088DA1D0u && guest_ptr(sh) && psp_l8(sh + 5) == 0 && (psp_l32(sh) & 2)) || (ra >= 0x088E4E00u && ra < 0x088E7000u) || ra == 0x088E37A8u || ra == 0x088DF860u;
     orig(c);
     if (mode < 0 || mode > 3 || !p0 || !fxb_on()) return;
     uint32_t p1 = lmp_gu_ptr(), tf = 0;
@@ -138,7 +140,7 @@ static void fxb_state(Ctx& c, void (*orig)(Ctx&)) {
     if (++calls == 400 || calls % 40000 == 0) printf("vfx: mezclas BT3: normal %u, aditiva %u, sustractiva %u, aclarado %u | sin textura %u\n", cnt[0], cnt[1], cnt[2], cnt[3], none);
     if (!tf) return;
     if (mode == 3) for (uint32_t p = p0; p < p1; p += 4) if (psp_l32(p) >> 24 == 0xDFu) psp_s32(p, 0xDF0000A0u);
-    psp_s32(p1, tf | 0x20000u | (mode == 3 ? 0x40000u : 0u));
+    psp_s32(p1, tf | 0x20000u | (mode == 3 ? 0x40000u : 0u) | (twice ? 0x80000u : 0u));
     psp_s32(psp_l32(0x08B478D0u) + 8, p1 + 4);
 }
 static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
