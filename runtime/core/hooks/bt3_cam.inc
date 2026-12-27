@@ -966,10 +966,10 @@ static void bc_wrap(Ctx& c, void (*orig)(Ctx&)) {
     if (!use && z <= 1.0f) {
         if (s.cam) bc_mats(s, 1.0f);
         s.cam = 0;
-        pw_cam(c, pe, pa);
+        if (!lv_cam(pe, pa)) pw_cam(c, pe, pa);
         return;
     }
     if (s.cam != cam) { s.cam = cam; for (int i = 0; i < 4; i++) s.pw[i] = ~psp_l32(cam + (i < 2 ? 0x80 + 0x14 * i : 0xC0 + 0x14 * (i - 2))); }
     bc_mats(s, (use && bc_m5 > 0.5f ? s.m5 / bc_m5 : 1.0f) / z);
-    pw_cam(c, pe, pa);
+    if (!lv_cam(pe, pa)) pw_cam(c, pe, pa);
 }

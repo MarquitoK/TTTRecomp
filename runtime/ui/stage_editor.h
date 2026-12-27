@@ -4,9 +4,9 @@
 #include "disc/stages_def.h"
 
 enum { IDS_NEW = 3500, IDS_DEL, IDS_TITLE, IDS_SUB, IDS_ID_L, IDS_ID, IDS_IMG_L, IDS_BIG, IDS_SMALL, IDS_NL0, IDS_NB0 = IDS_NL0 + 3,
-       IDS_F_L = IDS_NB0 + 3, IDS_MAP, IDS_SFX, IDS_SFX_L, IDS_SFXOF, IDS_TOUR, IDS_INFO, IDS_GRID, IDS_SUM, IDS_FX0, IDS_FX1, IDS_FX2, IDS_LAST };
+       IDS_F_L = IDS_NB0 + 3, IDS_MAP, IDS_SFX, IDS_SFX_L, IDS_SFXOF, IDS_TOUR, IDS_INFO, IDS_GRID, IDS_SUM, IDS_FX0, IDS_FX1, IDS_FX2, IDS_ROLE, IDS_PT0, IDS_PT1, IDS_PA0, IDS_PA1, IDS_LAST };
 struct SeFx { int on[3] = {-1, -1, -1}; std::string src[2], bin; };   // map effects (Packfile/Maps/<map>.fx.txt): haze, bubbles, storm; src = BT3 pak or .fx.bin giving entry 17 / 13
-struct SeMap { SeFx fx; std::string id, img[2], name[3], tname[2], map, sfx; bool tour = false; int sfxof = 0; };   // name: old name PNGs (kept), tname: name text en/es   // map/sfx: "ttt:" pak or "dir:" folder
+struct SeMap { SeFx fx; std::string id, img[2], name[3], tname[2], map, sfx; bool tour = false, unlocked = true; int sfxof = 0, type = 0; bool breaks = true; stages::Plan plan; };   // name: old name PNGs (kept), tname: name text en/es   // map/sfx: "ttt:" pak or "dir:" folder
 
 static std::vector<SeMap> se_maps;
 static SeFx se_ofx[stages::OLD];
@@ -16,6 +16,13 @@ static struct SeFx* se_fx_cur();
 static bool se_bt3_stage(const std::string& f);
 static std::string se_oname[stages::OLD + 1][2];   // names given to the originals and Random (empty = the game's)
 static bool se_otour[stages::OLD];   // tournament rules on an original map
+static stages::Plan se_oplan[stages::OLD];
+static int se_otype[stages::OLD];
+static const wchar_t* SE_TYPE_N[8] = {L"Other", L"Earth", L"Namek", L"Ruined Earth", L"Destroyed Namek", L"Space: Earth", L"Space: Namek", L"Space: destroyed Namek"};
+static const wchar_t* SE_ANIM_N[8] = {L"Earth explosion", L"Namek explosion", L"Leave Earth", L"Leave Namek", L"Leave destroyed Namek", L"Fall to Earth", L"Fall to Namek", L"Fall to destroyed Namek"};
+static const char* SE_RND_K[3] = {"random_earth", "random_namek", "random_namek_destroyed"};
+static const wchar_t* SE_RND_N[3] = {L"Random: Earth", L"Random: Namek", L"Random: destroyed Namek"};
+static std::vector<std::string> se_dest;   // values of the destination lists, in their order
 static int se_cur = 0, se_scroll = 0;
 static bool se_filling = false;
 static HWND se_grid = nullptr;
@@ -245,6 +252,64 @@ static void se_panel_fill() {
 }
 // right column rows (x 884..1264), painted by the creator like the Select screen's General page
 static std::vector<ReRow> se_grows;
+static stages::Plan* se_plan() { SeMap* m = se_sel(); return m ? &m->plan : se_cur < stages::OLD ? &se_oplan[se_cur] : nullptr; }
+static stages::Pool se_pool() {
+    stages::Pool p;
+    for (auto& m : se_maps) p.push_back({m.id, m.type});
+    for (auto& m : stages::defs().maps) { bool own = false; for (auto& o : se_maps) own = own || o.id == m.id; if (!own) p.push_back({m.id, m.type}); }
+    return p;
+}
+// every field with its real value: what the plan leaves out is what the map does by its type; other: the plan starts again from the type
+static void se_plan_real(stages::Plan& P, int type, bool orig, bool breaks, bool reset, bool tour) {   // tour: ring rules, the map never changes
+    if (reset || tour) P = stages::Plan();
+    if (tour) { P.to[0] = P.to[1] = "none"; return; }
+    auto pool = se_pool();
+    for (int w = 0; w < 2; w++) {
+        if (P.to[w].empty()) P.to[w] = stages::def_to(type, orig, breaks, w, pool);
+        if (P.to[w] == "none") P.anim[w].clear();
+        else if (stages::anim_id(P.anim[w]) < 0) P.anim[w] = stages::ANIMS[stages::def_anim(type, w)];
+    }
+}
+static void se_plan_real(int i, bool reset) {
+    if (i < stages::OLD) se_plan_real(se_oplan[i], se_otype[i], true, true, reset, se_otour[i]);
+    else if (se_is_new(i)) { SeMap& m = se_maps[i - stages::OLD]; se_plan_real(m.plan, m.type, false, m.breaks, reset, m.tour); }
+}
+static void se_detect(SeMap& m) {   // type of the map from its file; not recognized: the user picks it
+    std::string f = m.map.size() > 4 ? m.map.substr(4) : "";
+    if (m.map.compare(0, 4, "ttt:")) return;
+    FILE* fp = mods_fopen(f, "rb");
+    bool br = false; int t = stages::detect(fp, m.id + "_" + std::filesystem::u8path(f).stem().u8string(), &br);
+    if (fp) fclose(fp);
+    if (t < 0) return;
+    m.breaks = br;
+    if (m.type <= 0) m.type = t;
+}
+static void se_plan_fill() {
+    stages::Plan* P = se_plan();
+    for (int id = IDS_ROLE; id <= IDS_PA1; id++) se_show(id, P != nullptr);
+    if (!P) return;
+    se_plan_real(se_cur, false);
+    se_dest = {"none"};
+    std::vector<std::wstring> nm = {L"None"};
+    for (int i = 0; i < 3; i++) { se_dest.push_back(SE_RND_K[i]); nm.push_back(SE_RND_N[i]); }
+    const bool tour = se_sel() ? se_sel()->tour : se_otour[se_cur];
+    auto ring = [&](const std::string& id) { for (auto& m : se_maps) if (m.id == id) return m.tour; for (auto& m : stages::defs().maps) if (m.id == id) return m.tour; return false; };
+    for (int i = 0; i < stages::OLD; i++) if (!se_otour[i]) { se_dest.push_back(std::to_string(i + 1)); nm.push_back(mw_w(stages::NAMES[i])); }
+    auto add = [&](const std::string& id) { if (!id.empty() && std::find(se_dest.begin(), se_dest.end(), id) == se_dest.end()) { se_dest.push_back(id); nm.push_back(mw_w(id)); } };
+    for (auto& x : se_pool()) if (!ring(x.first)) add(x.first);
+    for (auto& t : P->to) add(t);
+    se_filling = true;
+    for (int k = 0; k < 2; k++) {
+        HWND h = GetDlgItem(cm, IDS_PT0 + k), a = GetDlgItem(cm, IDS_PA0 + k);
+        SendMessageW(h, CB_RESETCONTENT, 0, 0);
+        for (auto& n : nm) SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)n.c_str());
+        SendMessageW(h, CB_SETCURSEL, std::find(se_dest.begin(), se_dest.end(), P->to[k]) - se_dest.begin(), 0);
+        SendMessageW(a, CB_SETCURSEL, (WPARAM)stages::anim_id(P->anim[k]), 0);
+        EnableWindow(h, !tour); EnableWindow(a, P->to[k] != "none");
+    }
+    SendMessageW(GetDlgItem(cm, IDS_ROLE), CB_SETCURSEL, se_sel() ? se_sel()->type : se_otype[se_cur], 0);
+    se_filling = false;
+}
 static void se_layout() {
     se_grows.clear();
     for (int id : {(int)IDS_TITLE, (int)IDS_SUB, (int)IDS_ID_L, (int)IDS_IMG_L, (int)IDS_NL0, IDS_NL0 + 1, (int)IDS_F_L, (int)IDS_SFX_L, (int)IDS_INFO}) ShowWindow(GetDlgItem(cm, id), SW_HIDE);
@@ -253,25 +318,33 @@ static void se_layout() {
     int y = 112;
     auto place = [&](int id, int x, int yy, int w, int h) { SetWindowPos(GetDlgItem(cm, id), nullptr, E(x), E(yy), E(w), E(h), SWP_NOZORDER | SWP_NOACTIVATE); };
     auto row = [&](const std::wstring& l, int h, int btn, int frame) { ReRow r; r.y = y; r.h = h; r.label = l; r.btn = btn; r.frame = frame; se_grows.push_back(r); y += h; };
-    auto cap = [&](const wchar_t* l) { ReRow r; r.y = y; r.h = 28; r.label = l; r.cap = true; se_grows.push_back(r); y += 28; };
-    auto edit = [&](int id, const wchar_t* l) { place(id, 1068, y + 4, 192, 24); row(l, 32, -1, id); };
-    auto sw = [&](int id, const wchar_t* l) { place(id, 1224, y + 3, 40, 26); row(l, 32, -1, -1); };
+    const int R = nw ? 28 : 32, o = nw ? 1 : 3;   // a new map has more rows
+    auto cap = [&](const wchar_t* l) { ReRow r; r.y = y; r.h = nw ? 25 : 28; r.label = l; r.cap = true; se_grows.push_back(r); y += r.h; };
+    auto edit = [&](int id, const wchar_t* l) { place(id, 1068, y + (R - 24) / 2, 192, 24); row(l, R, -1, id); };
+    auto sw = [&](int id, const wchar_t* l) { place(id, 1224, y + o, 40, 26); row(l, R, -1, -1); };
+    auto planet = [&]() {
+        cap(L"Planet");
+        place(IDS_ROLE, 1064, y + o, 200, 320); row(L"Type", R, -1, -1);
+        const wchar_t* N[2] = {L"Destroyed", (m ? m->type : se_otype[se_cur]) >= stages::T_SP_EARTH ? L"Falls to" : L"Left"};
+        for (int k = 0; k < 2; k++) { place(IDS_PT0 + k, 960, y + o, 150, 400); place(IDS_PA0 + k, 1114, y + o, 150, 320); row(N[k], R, -1, -1); }
+    };
     if (nw) edit(IDS_ID, L"ID");
     if (nw) { place(IDS_SMALL, 1084, y + 4, 72, 52); place(IDS_BIG, 1160, y + 4, 104, 52); row(L"Images", 60, -1, -1); }
     edit(IDS_NB0, L"Name EN"); edit(IDS_NB0 + 1, L"Name ES");
     if (se_fx_cur()) { cap(L"Effects"); sw(IDS_FX0, L"Heat haze"); sw(IDS_FX1, L"Bubbles"); sw(IDS_FX2, L"Storm"); }
     if (!nw) {
-        if (se_cur < stages::OLD) { cap(L"Rules"); sw(IDS_TOUR, L"Tournament ring"); se_show(IDS_TOUR, true); }
+        if (se_cur < stages::OLD) { cap(L"Rules"); sw(IDS_TOUR, L"Tournament ring"); se_show(IDS_TOUR, true); planet(); }
         return;
     }
     cap(L"Files");
-    place(IDS_MAP, 1188, y + 3, 76, 26); row(L"Map", 32, IDS_MAP, -1);
-    place(IDS_SFX, 1188, y + 3, 76, 26); row(L"SFX", 32, IDS_SFX, -1);
-    if (m->sfx.empty()) { place(IDS_SFXOF, 1064, y + 3, 200, 320); row(L"SFX of", 32, -1, -1); }
+    place(IDS_MAP, 1188, y + o, 76, 26); row(L"Map", R, IDS_MAP, -1);
+    place(IDS_SFX, 1188, y + o, 76, 26); row(L"SFX", R, IDS_SFX, -1);
+    if (m->sfx.empty()) { place(IDS_SFXOF, 1064, y + o, 200, 320); row(L"SFX of", R, -1, -1); }
     cap(L"Rules");
     sw(IDS_TOUR, L"Tournament ring");
+    planet();
 }
-static void se_panel() { se_panel_fill(); se_layout(); }
+static void se_panel() { se_panel_fill(); se_plan_fill(); se_layout(); }
 static void se_rebuild() {
     if (se_cur >= se_count()) se_cur = se_count() - 1;
     se_scrollbar();
@@ -539,6 +612,7 @@ static void se_file(int j) {
     if (f.empty()) return;
     if (!se_pak_ok(f[0], j == 1)) { cm_notify(j ? L"SFX: a TTT map SFX pak (2 entries)" : L"Map: a TTT map pak (26 entries) or a BT3 stage file"); return; }
     (j ? m->sfx : m->map) = "ttt:" + f[0];
+    if (!j) { m->type = 0; se_detect(*m); se_plan_real(m->plan, m->type, false, m->breaks, true, m->tour); }
     cm_notify(L"");
     se_panel();
 }
@@ -583,7 +657,7 @@ static void se_drop_files(HDROP hd) {
             continue;
         }
         bool sfx = id == IDS_SFX || (id != IDS_MAP && se_pak_ok(f, true));
-        if (se_pak_ok(f, sfx)) { (sfx ? m->sfx : m->map) = "ttt:" + f; done++; }
+        if (se_pak_ok(f, sfx)) { (sfx ? m->sfx : m->map) = "ttt:" + f; done++; if (!sfx) { m->type = 0; se_detect(*m); se_plan_real(m->plan, m->type, false, m->breaks, true, m->tour); } }
         else cm_notify(L"Only a TTT map pak (26 entries), a BT3 stage file, its SFX pak (2 entries), their opened folders or PNGs");
     }
     if (done) se_images_changed();
@@ -606,7 +680,7 @@ static void se_command(int id, int code) {
         }
         if (id == IDS_DEL) { se_remove(); return; }
         if (id == IDS_MAP || id == IDS_SFX) { se_file(id == IDS_SFX); return; }
-        if (id == IDS_TOUR && (m || se_cur < stages::OLD)) { if (m) m->tour = !m->tour; else se_otour[se_cur] = !se_otour[se_cur]; se_rebuild(); return; }
+        if (id == IDS_TOUR && (m || se_cur < stages::OLD)) { if (m) m->tour = !m->tour; else se_otour[se_cur] = !se_otour[se_cur]; se_plan_real(se_cur, true); se_rebuild(); return; }
         if (id >= IDS_FX0 && id <= IDS_FX2) { se_fx_toggle(id - IDS_FX0); return; }
     }
     if (code == EN_CHANGE && id == IDS_ID && m) {
@@ -633,6 +707,15 @@ static void se_command(int id, int code) {
         else if (oi >= 0) se_oname[oi][l] = v == stages::default_name(oi, l) ? "" : v;
         return;
     }
+    if (code == CBN_SELCHANGE && id >= IDS_ROLE && id <= IDS_PA1) {
+        int v = std::max(0, (int)SendMessageW(GetDlgItem(cm, id), CB_GETCURSEL, 0, 0));
+        stages::Plan* P = se_plan();
+        if (!P) return;
+        if (id == IDS_ROLE) { if (m) { m->type = v; m->breaks = true; } else se_otype[se_cur] = v; se_plan_real(se_cur, true); se_panel(); }
+        else if (id <= IDS_PT1) { int w = id - IDS_PT0; if (v < (int)se_dest.size()) P->to[w] = se_dest[(size_t)v]; se_plan_fill(); }
+        else P->anim[id - IDS_PA0] = stages::ANIMS[std::min(v, 7)];
+        return;
+    }
     if (code == CBN_SELCHANGE && id == IDS_SFXOF && m) {
         m->sfxof = std::max(0, (int)SendMessageW(GetDlgItem(cm, IDS_SFXOF), CB_GETCURSEL, 0, 0));
         se_panel();
@@ -640,8 +723,15 @@ static void se_command(int id, int code) {
 }
 
 // ---------------- load, validate, export ----------------
-static bool se_has_content() { if (!se_maps.empty() || !se_vpath.empty()) return true; for (auto& o : se_ofx) for (int k = 0; k < 3; k++) if (o.on[k] >= 0) return true; for (auto& o : se_oname) for (auto& x : o) if (!x.empty()) return true; return false; }
-static void se_reset() { for (auto& o : se_ofx) o = SeFx(); se_fx_cache.clear(); se_maps.clear(); se_vpath.clear(); for (auto& o : se_oname) for (auto& x : o) x.clear(); for (bool& t : se_otour) t = false; se_cur = 0; se_scroll = 0; se_bitmaps_drop(); }
+static bool se_oplan_set(int i) {   // an original that no longer does what its type does
+    if (se_otype[i] != stages::OTYPE[i]) return true;
+    stages::Plan a = se_oplan[i], b;
+    se_plan_real(a, se_otype[i], true, true, false, se_otour[i]); se_plan_real(b, se_otype[i], true, true, true, se_otour[i]);
+    for (int k = 0; k < 2; k++) if (a.to[k] != b.to[k] || a.anim[k] != b.anim[k]) return true;
+    return false;
+}
+static bool se_has_content() { if (!se_maps.empty() || !se_vpath.empty()) return true; for (auto& o : se_ofx) for (int k = 0; k < 3; k++) if (o.on[k] >= 0) return true; for (int i = 0; i < stages::OLD; i++) if (se_oplan_set(i)) return true; for (auto& o : se_oname) for (auto& x : o) if (!x.empty()) return true; return false; }
+static void se_reset() { for (int i = 0; i < stages::OLD; i++) { se_oplan[i] = stages::Plan(); se_otype[i] = stages::OTYPE[i]; } for (auto& o : se_ofx) o = SeFx(); se_fx_cache.clear(); se_maps.clear(); se_vpath.clear(); for (auto& o : se_oname) for (auto& x : o) x.clear(); for (bool& t : se_otour) t = false; se_cur = 0; se_scroll = 0; se_bitmaps_drop(); }
 // returns the mod's Packfile paths that belong to its maps (the Mod tab does not list them)
 static std::vector<std::string> se_load_mod(const std::string& root, const std::string& mod) {
     se_reset();
@@ -655,7 +745,9 @@ static std::vector<std::string> se_load_mod(const std::string& root, const std::
     if (isf(root + "/" + mod + "/Stages/variants.txt")) se_vpath = root + "/" + mod + "/Stages/variants.txt";
     for (auto& x : d.maps) {
         SeMap m;
-        m.id = x.id; m.tour = x.tour; m.sfxof = x.sfx; m.tname[0] = x.name[0]; m.tname[1] = x.name[1];
+        m.id = x.id; m.tour = x.tour; m.unlocked = x.unlocked; m.sfxof = x.sfx; m.plan = x.plan;
+        m.type = std::max(0, x.type);
+        m.tname[0] = x.name[0]; m.tname[1] = x.name[1];
         std::string b = root + "/" + mod + "/Stages/" + x.id + "/";
         if (isf(b + "big.png")) m.img[0] = b + "big.png";
         if (isf(b + "small.png")) m.img[1] = b + "small.png";
@@ -671,11 +763,13 @@ static std::vector<std::string> se_load_mod(const std::string& root, const std::
             else if (isd(base + ".pak")) { dst = "dir:" + base + ".pak"; taken.push_back(rel + ".pak"); }
         }
         se_fx_load(pk + x.id, "Maps/" + x.id, m.fx, taken);
+        int ty = x.type; se_detect(m); if (ty >= 0) m.type = ty;
         se_maps.push_back(m);
     }
     for (int i = 0; i < stages::OLD; i++) { std::string st = psp_orig_map_stem(i); if (!st.empty()) se_fx_load(pk + st, "Maps/" + st, se_ofx[i], taken); }
     for (int i = 0; i <= stages::OLD; i++) for (int l = 0; l < 2; l++) se_oname[i][l] = d.orig[i][l] == stages::default_name(i, l) ? "" : d.orig[i][l];
-    for (int i = 0; i < stages::OLD; i++) se_otour[i] = d.otour[i] > 0;
+    for (int i = 0; i < stages::OLD; i++) { se_otour[i] = d.otour[i] > 0; se_oplan[i] = d.oplan[i]; se_otype[i] = d.otype[i] >= 0 ? d.otype[i] : stages::OTYPE[i]; }
+    for (int i = 0; i < stages::OLD + (int)se_maps.size(); i++) se_plan_real(i, false);
     se_cur = se_maps.empty() ? 0 : stages::OLD;
     return taken;
 }
@@ -692,18 +786,24 @@ static bool se_validate(std::wstring& err) {
 static bool se_export(const ReAdd& add, int& files, std::wstring& err) {
     if (!se_validate(err)) return false;
     std::string t = "# Maps made with the mod creator\n";
+    auto plan = [&](const stages::Plan& p) { for (int k = 0; k < 4; k++) { const std::string& v = k < 2 ? p.to[k] : p.anim[k - 2]; if (!v.empty()) t += std::string(stages::PLAN_KEYS[k]) + " = " + v + "\n"; } };
+    for (int i = 0; i < stages::OLD + (int)se_maps.size(); i++) se_plan_real(i, false);
     for (auto& m : se_maps) {
         t += "\n[stage]\nid = " + m.id + "\n";
         if (m.tour) t += "tournament = 1\n";
+        if (!m.unlocked) t += "unlocked = 0\n";
+        t += std::string("type = ") + stages::TYPES[m.type] + "\n";
+        plan(m.plan);
         if (m.sfx.empty()) t += "sfx = " + std::to_string(m.sfxof + 1) + "\n";
         for (int l = 0; l < 2; l++) if (!m.tname[l].empty()) t += std::string("name_") + RE_LANG_C[l] + " = " + m.tname[l] + "\n";
     }
     for (int i = 0; i <= stages::OLD; i++) {
         bool tr = i < stages::OLD && se_otour[i];
-        if (se_oname[i][0].empty() && se_oname[i][1].empty() && !tr) continue;
+        if (se_oname[i][0].empty() && se_oname[i][1].empty() && !tr && !(i < stages::OLD && se_oplan_set(i))) continue;
         t += "\n[original]\nn = " + std::to_string(i + 1) + "\n";
         for (int l = 0; l < 2; l++) if (!se_oname[i][l].empty()) t += std::string("name_") + RE_LANG_C[l] + " = " + se_oname[i][l] + "\n";
         if (tr) t += "tournament = 1\n";
+        if (i < stages::OLD && se_oplan_set(i)) { t += std::string("type = ") + stages::TYPES[se_otype[i]] + "\n"; plan(se_oplan[i]); }
     }
     if (!add("Stages/stages.txt", std::vector<uint8_t>(t.begin(), t.end()))) { err = L"Failed to write the mkpak"; return false; }
     files++;
@@ -769,6 +869,12 @@ static void se_controls() {   // called by the mod creator while it builds page 
     HWND sc = cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 100, 524, 216, 320, IDS_SFXOF);
     theme_control(sc, L"DarkMode_CFD");
     for (int k = 0; k < stages::OLD; k++) SendMessageW(sc, CB_ADDSTRING, 0, (LPARAM)mw_w(stages::NAMES[k]).c_str());
+    for (int id = IDS_ROLE; id <= IDS_PA1; id++) {
+        HWND h = cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 100, 524, 150, 320, id);
+        theme_control(h, L"DarkMode_CFD");
+        SendMessageW(h, CB_SETDROPPEDWIDTH, E(220), 0);
+        if (id == IDS_ROLE || id >= IDS_PA0) for (int k = 0; k < 8; k++) SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)(id == IDS_ROLE ? SE_TYPE_N[k] : SE_ANIM_N[k]));
+    }
     theme_switch.insert(cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 16, 560, 40, 26, IDS_TOUR));
     cm_ctl(L"STATIC", L"", 0, 16, 598, 300, 36, IDS_INFO);
     se_grid = CreateWindowExW(0, L"TTTStageGrid", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP, E(332), E(130), E(612), E(470), cm, (HMENU)(INT_PTR)IDS_GRID, GetModuleHandle(nullptr), nullptr);

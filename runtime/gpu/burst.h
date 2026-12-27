@@ -1,5 +1,6 @@
 // item 71: BT3 planet burst (EftBurst) drawn port-side during the game's stage change: model and camera from the mod's transition
 // pack, particles read from the game's own pool (TTT runs the schedule, its draw callbacks are empty), game fade on top
+#include "gpu/image.h"
 #ifndef GL_BLEND_SRC_RGB
 #define GL_BLEND_SRC_RGB 0x80C9
 #define GL_BLEND_DST_RGB 0x80C8
@@ -24,6 +25,11 @@ struct PbScene { std::string path; PbTex tex[7], mtex[2]; std::vector<PbGrp> grp
 static std::mutex pb_mx;
 static PbScene pb_cpu;
 static std::atomic<int> pb_gen{0};
+std::atomic<int> psp_burst_leave{0};   // E5: 1 Earth, 2 Namek, 3 destroyed Namek (two auras leave the planet), 4..6 the same ones falling to it, 0 the explosion
+float psp_burst_col[4][3] = {{0.6f, 0.75f, 1.0f}, {0.6f, 0.75f, 1.0f}, {0.6f, 0.75f, 1.0f}, {0.6f, 0.75f, 1.0f}};   // aura colours: launched fighter, his attacker and the partners of both that follow
+std::atomic<int> psp_burst_n{2};
+static PbTex pb_alt;
+static std::string pb_alt_path;
 static float PB_TANV = 0.517f;
 
 // GS memory addressing (block and column layouts are XOR-linear in the coordinate bits)
@@ -138,7 +144,77 @@ void psp_burst_load(const std::string& path) {
     pb_gen++;
 }
 
-static GLuint pb_prog = 0, pb_vao = 0, pb_vbo = 0, pb_fbo = 0, pb_ctex = 0, pb_dep = 0, pb_gl[9] = {};
+void psp_burst_planet(const std::string& png) {
+    std::lock_guard<std::mutex> lk(pb_mx);
+    if (png == pb_alt_path) return;
+    pb_alt_path = png; pb_alt = PbTex();
+    FILE* fp = png.empty() ? nullptr : fopen(png.c_str(), "rb");
+    if (!fp) { printf("planeta: falta la textura del planeta %s\n", png.c_str()); return; }
+    std::vector<uint8_t> d; uint8_t buf[65536]; size_t k; std::string err;
+    while ((k = fread(buf, 1, sizeof(buf), fp)) > 0) d.insert(d.end(), buf, buf + k);
+    fclose(fp);
+    if (!png_decode(d, &pb_alt.w, &pb_alt.h, pb_alt.px, &err)) { printf("planeta: textura del planeta: %s\n", err.c_str()); pb_alt = PbTex(); return; }
+    pb_gen++;
+}
+
+// leaving the planet (fall: coming back to it, the same path the other way): two soft lights spiral around one path from the surface to the open space; each one is a ribbon over the last second of
+// its own flight plus a glow. Camera space (right, down, forward); kind 2 ribbon (u -1..1 across, v 0 head..1 tail), 3 glow (-1..1)
+struct PbAur { float c[3], uv[2], col[4]; int kind; };
+static float pb_au_s(float fr) { float u = std::min(1.06f, std::max(0.0f, (fr - 6.0f) / 142.0f)); return 0.80f * u * u * (3.0f - 2.0f * u) + 0.20f * u; }
+static float pb_au_lag(int n) { return n > 2 ? 9.0f : 13.0f; }
+static float pb_au_end(int n) { return n > 2 ? 112.0f : 128.0f; }   // fall: frames of each one until the planet
+static void pb_au_pos(int k, int n, float fr, bool fall, const float* S, float tv, float th, float* o) {
+    float s = pb_au_s(fr - pb_au_lag(n) * k);
+    if (fall) { float u = std::min(1.0f, std::max(0.0f, (fr + 6.0f - pb_au_lag(n) * k) / pb_au_end(n))); s = 1.06f * (1.0f - (0.30f * u + 0.70f * u * u * (2.0f - u))); }
+    float i = 1.0f - s, t = fr / 30.0f;
+    const float C[4][3] = {{S[0], S[1], S[2]}, {0.02f * th * 44.0f, -0.62f * tv * 44.0f, 44.0f}, {-0.50f * th * 27.0f, -0.86f * tv * 27.0f, 27.0f}, {-0.70f * th * 17.0f, -0.10f * tv * 17.0f, 17.0f}};
+    float b[4] = {i * i * i, 3 * i * i * s, 3 * i * s * s, s * s * s};
+    for (int a = 0; a < 3; a++) o[a] = b[0] * C[0][a] + b[1] * C[1][a] + b[2] * C[2][a] + b[3] * C[3][a];
+    float grow = std::min(1.0f, s * 5.0f), r = grow * (1.0f + 1.3f * sinf(3.14159f * std::min(1.0f, s))), ph = 7.6f * s + k * 6.28318f / n + 0.35f * sinf(t * 1.3f + k);
+    o[0] += r * cosf(ph) + grow * 0.22f * sinf(t * 2.3f + k * 1.7f);
+    o[1] += r * 0.75f * sinf(ph) + grow * 0.18f * sinf(t * 1.7f + k * 2.9f);
+    o[2] += r * 1.2f * sinf(ph + 0.9f);
+}
+static void pb_auras(int n, float fr, bool fall, const float (*COL)[3], const float* S, float tv, float th, std::vector<PbAur>& out) {
+    const int N = 44; const float DT = 0.8f;
+    const float LAG = pb_au_lag(n);
+    for (int k = 0; k < n; k++) {
+        float in = std::min(1.0f, std::max(0.0f, (fr - 6.0f - (fall ? 0.0f : LAG * k)) / 16.0f)), hit = fall ? std::max(0.0f, (fr + 6.0f - LAG * k - pb_au_end(n) + 12.0f) / 26.0f) : 0.0f;   // hit: the light spreads and dies as it enters the planet
+        if (hit >= 1.0f) continue;
+        if (in <= 0.0f) continue;
+        in = in * in * (3.0f - 2.0f * in); const float inr = in * (1.0f - hit) * (1.0f - hit) * (fall ? std::min(1.0f, std::max(0.0f, (fr - 8.0f - LAG * k) / 22.0f)) : 1.0f), ing = in * (1.0f - hit * hit) * (1.0f + 0.8f * sinf(3.14159f * std::min(1.0f, hit)));
+        float p[N + 1][3], nr[N + 1][2] = {}, w[N + 1];
+        for (int j = 0; j <= N; j++) pb_au_pos(k, n, fr - DT * j, fall, S, tv, th, p[j]);
+        float lx = 0, ly = 1;
+        for (int j = 0; j <= N; j++) {
+            const float *a = p[std::max(0, j - 1)], *b = p[std::min(N, j + 1)];
+            float dx = b[0] / b[2] - a[0] / a[2], dy = b[1] / b[2] - a[1] / a[2], l = std::sqrt(dx * dx + dy * dy);   // direction on the screen
+            if (l > 1e-5f) { lx = dx / l; ly = dy / l; }
+            nr[j][0] = -ly; nr[j][1] = lx;
+            float v = (float)j / N;
+            w[j] = 0.62f * (1.0f - v) * (0.35f + 0.65f * std::min(1.0f, v / 0.10f)) + 0.05f;
+        }
+        auto put = [&](int j, float u) {
+            PbAur q; q.kind = 2; q.uv[0] = u; q.uv[1] = (float)j / N;
+            q.c[0] = p[j][0] + nr[j][0] * u * w[j]; q.c[1] = p[j][1] + nr[j][1] * u * w[j]; q.c[2] = p[j][2];
+            for (int a = 0; a < 3; a++) q.col[a] = COL[k][a] * inr;
+            q.col[3] = fr / 30.0f + k * 3.0f;
+            out.push_back(q);
+        };
+        for (int j = 0; j < N; j++) { put(j, -1); put(j, 1); put(j + 1, -1); put(j + 1, -1); put(j, 1); put(j + 1, 1); }
+        static const float X[6] = {-1, 1, -1, -1, 1, 1}, Y[6] = {-1, -1, 1, 1, -1, 1};
+        float r = 1.9f + 0.10f * sinf(fr * 0.31f + k * 2.0f) + 3.2f * hit;
+        for (int j = 0; j < 6; j++) {
+            PbAur q; q.kind = 3; q.uv[0] = X[j]; q.uv[1] = Y[j];
+            q.c[0] = p[0][0] + X[j] * r; q.c[1] = p[0][1] + Y[j] * r; q.c[2] = p[0][2];
+            for (int a = 0; a < 3; a++) q.col[a] = COL[k][a] * ing;
+            q.col[3] = fr / 30.0f + k * 3.0f;
+            out.push_back(q);
+        }
+    }
+}
+
+static GLuint pb_prog = 0, pb_vao = 0, pb_vbo = 0, pb_fbo = 0, pb_ctex = 0, pb_dep = 0, pb_gl[10] = {};
 static GLint pb_u_m = -1, pb_u_s = -1, pb_u_at = -1, pb_u_nt = -1;
 static int pb_w = 0, pb_h = 0, pb_glgen = 0, pb_logs = 0, pb_seen = 0;
 static std::vector<PbGrp> pb_grp;
@@ -161,7 +237,14 @@ static float pb_eval(int c, float t) {
 static const char* PB_VS = "#version 330 core\nlayout(location=0) in vec3 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c; uniform mat4 m; out vec2 vt; out vec4 vc;\n"
     "void main(){ gl_Position = m * vec4(p, 1.0); vt = t; vc = c; }\n";
 static const char* PB_FS = "#version 330 core\nin vec2 vt; in vec4 vc; uniform sampler2D s; uniform int at, nt; out vec4 o;\n"
-    "void main(){ vec4 x = (nt != 0 ? vec4(1.0) : texture(s, vt)) * vc; if (at != 0 && x.a < 0.5 / 128.0) discard; o = clamp(x, 0.0, 1.0); }\n";
+    "float hs(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+    "float ns(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hs(i), hs(i + vec2(1, 0)), f.x), mix(hs(i + vec2(0, 1)), hs(i + vec2(1, 1)), f.x), f.y); }\n"
+    "vec3 trail(vec2 q, vec3 col, float t){ float n = ns(vec2(q.x * 1.6 + 7.0, q.y * 9.0 - t * 5.0)) * 0.6 + ns(vec2(q.x * 3.2, q.y * 20.0 - t * 9.0)) * 0.4;\n"
+    " float x = q.x * (1.0 + 0.55 * (n - 0.5)), e = 1.0 - q.x * q.x, f = 1.0 - q.y; f *= f;\n"
+    " return (col * exp(-x * x * 4.0) * f * (0.45 + 0.6 * n) + vec3(dot(col, vec3(0.33))) * exp(-x * x * 22.0) * f * f * 0.55) * clamp(e * 2.0, 0.0, 1.0) * smoothstep(0.0, 0.05, q.y); }\n"
+    "vec3 glow(vec2 q, vec3 col, float t){ float r = dot(q, q), e = max(0.0, 1.0 - r); e *= e; float n = 0.85 + 0.3 * ns(vec2(atan(q.y, q.x) * 1.5 + 9.0, t * 4.0));\n"
+    " return e * (col * (exp(-r * 5.0) * 0.55 * n + exp(-r * 26.0) * 0.6) + vec3(dot(col, vec3(0.33))) * exp(-r * 90.0) * 1.1); }\n"
+    "void main(){ if (nt >= 2) { o = vec4(clamp(nt == 2 ? trail(vt, vc.rgb, vc.a) : glow(vt, vc.rgb, vc.a), 0.0, 1.0), 1.0); return; } vec4 x = (nt != 0 ? vec4(1.0) : texture(s, vt)) * vc; if (at != 0 && x.a < 0.5 / 128.0) discard; o = clamp(x, 0.0, 1.0); }\n";
 
 static bool pb_build() {
     if (!pb_prog) {
@@ -178,8 +261,8 @@ static bool pb_build() {
     int g = pb_gen.load();
     if (g != pb_glgen) {
         std::lock_guard<std::mutex> lk(pb_mx);
-        for (int i = 0; i < 9; i++) {
-            const PbTex& t = i < 7 ? pb_cpu.tex[i] : pb_cpu.mtex[i - 7];
+        for (int i = 0; i < 10; i++) {
+            const PbTex& t = i < 7 ? pb_cpu.tex[i] : i < 9 ? pb_cpu.mtex[i - 7] : pb_alt.w ? pb_alt : pb_cpu.mtex[0];
             if (!pb_gl[i]) glGenTextures(1, &pb_gl[i]);
             glBindTexture(GL_TEXTURE_2D, pb_gl[i]);
             uint32_t one = 0xFFFFFFFFu;
@@ -223,7 +306,15 @@ static GLuint pb_present(DestGL* d, int ke) {
     int frame = (int)psp_l32(W + 4);
     float fdist = pb_gf(W + 8);
     if (!(fdist > 0.0f)) fdist = std::min(50.0f, 8.0f + 0.4f * frame);
-    float tc = frame * 2.0f;
+    const int leave = psp_burst_leave.load();
+    float fr = (float)frame;   // leaving: the 30 Hz counter followed smoothly
+    if (leave) {
+        static int lf0 = -1; static std::chrono::steady_clock::time_point lt0;
+        auto nw = std::chrono::steady_clock::now();
+        if (frame != lf0) { lf0 = frame; lt0 = nw; }
+        if (frame < 151) fr += std::min(1.0f, (float)std::chrono::duration<double>(nw - lt0).count() * 30.0f);
+    }
+    float tc = fr * 2.0f;
     float P[3] = {pb_eval(0, tc), pb_eval(1, tc), pb_eval(2, tc)}, rx = pb_eval(3, tc), ry = pb_eval(4, tc), rz = pb_eval(5, tc);
     // camera to world R = RotY(ry) RotX(rx) RotZ(rz); columns = right, down, forward (BT3 world is y down like the screen)
     float cx = cosf(rx), sx = sinf(rx), cy = cosf(ry), sy = sinf(ry), cz = cosf(rz), sz = sinf(rz);
@@ -277,7 +368,7 @@ static GLuint pb_present(DestGL* d, int ke) {
         bool env = (g.flags & 0x800) != 0;
         for (size_t i = 0; i < g.v.size(); i++) {
             PbVtx v = g.v[i];
-            if (env && frame >= 11 && g.dist[i] < fdist) {
+            if (!leave && env && frame >= 11 && g.dist[i] < fdist) {
                 float lit = std::min(255.0f, 255.0f - g.dist[i] / fdist * 255.0f);
                 v.r = std::min(255.0f, std::max(0.0f, v.r * 128.0f + lit)) / 128.0f;
                 v.g = std::min(255.0f, std::max(0.0f, v.g * 128.0f - 0.2f * lit)) / 128.0f;
@@ -285,10 +376,10 @@ static GLuint pb_present(DestGL* d, int ke) {
             }
             pb_vb.push_back(v);
         }
-        add(first, 7 + g.tex, 0, GL_LEQUAL, true, true);
+        add(first, (leave == 3 || leave == 6) && !g.tex ? 9 : 7 + g.tex, 0, GL_LEQUAL, true, true);
     }
     for (auto& g : pb_grp) {
-        if (!(g.flags & 0x800) || frame < 11) continue;
+        if (leave || !(g.flags & 0x800) || frame < 11) continue;
         int first = (int)pb_vb.size();
         for (size_t i = 0; i < g.v.size(); i++) {
             float lit = std::min(255.0f, 255.0f - g.dist[i] / fdist * 255.0f);
@@ -302,7 +393,7 @@ static GLuint pb_present(DestGL* d, int ke) {
     // particles of the game's pool in slot order (draw kinds: 0x08887A30 quad, 0x08887A38 rotated quad, 0x08887A40 sprite)
     uint32_t tb = psp_l32(0x08B40838u), tt = pb_gp(tb) ? psp_l32(tb + 0x10) : 0;
     int np = 0;
-    for (int i = 0; i < 350 && pb_gp(tt); i++) {
+    for (int i = 0; i < 350 && !leave && pb_gp(tt); i++) {
         uint32_t p = W + 0x240 + 0x70u * i;
         int life = (int)psp_l32(p + 0x40), lm = (int)psp_l32(p + 0x44);
         if (life <= 0 || !psp_l32(p + 0x64)) continue;
@@ -354,11 +445,29 @@ static GLuint pb_present(DestGL* d, int ke) {
         } else continue;
         np++;
     }
+    if (leave) {
+        static std::vector<PbAur> au;
+        const float S0[3] = {6, 4, -49.6f}; float S[3] = {0, 0, 0};
+        for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) S[a] += R[b][a] * (S0[b] - P[b]);
+        au.clear();
+        pb_auras(psp_burst_n.load(), fr, leave > 3, psp_burst_col, S, tv, th, au);
+        for (size_t q0 = 0; q0 < au.size();) {
+            size_t q1 = q0; int first = (int)pb_vb.size();
+            for (; q1 < au.size() && au[q1].kind == au[q0].kind; q1++) {
+                const PbAur& q = au[q1]; float w3[3];
+                for (int a = 0; a < 3; a++) w3[a] = P[a] + R[a][0] * q.c[0] + R[a][1] * q.c[1] + R[a][2] * q.c[2];
+                pb_vb.push_back({w3[0], w3[1], w3[2], q.uv[0], q.uv[1], q.col[0], q.col[1], q.col[2], q.col[3]});
+            }
+            add(first, -au[q0].kind, 1, GL_ALWAYS, false, false);
+            q0 = q1;
+        }
+    }
     if (!pb_vb.empty()) {
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(pb_vb.size() * sizeof(PbVtx)), pb_vb.data(), GL_STREAM_DRAW);
         glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND);
         for (const Dr& r : dr) {
-            glBindTexture(GL_TEXTURE_2D, pb_gl[r.tex]);
+            glUniform1i(pb_u_nt, r.tex < 0 ? -r.tex : 0);
+            glBindTexture(GL_TEXTURE_2D, pb_gl[r.tex < 0 ? 0 : r.tex]);
             glDepthFunc((GLenum)r.zt); glDepthMask(r.zw ? GL_TRUE : GL_FALSE);
             glBlendEquation(r.blend == 2 ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD);
             glBlendFunc(GL_SRC_ALPHA, r.blend ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);

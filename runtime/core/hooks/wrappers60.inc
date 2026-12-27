@@ -2289,7 +2289,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A642D4u && lmp_tflip) lmp_text_flip(c);
     if (dir == 0x08A642D4u && cl_gu(c, orig)) return;
     if (dir == 0x0880E480u && sh_wrap(c, orig)) return;
-    if (dir == 0x088B540Cu) { uint32_t an = c.r[4], ak = c.r[5]; cel_aura(c); ch_aura(c, orig); kai_aura(an, ak); return; }
+    if (dir == 0x088B540Cu) { uint32_t an = c.r[4], ak = c.r[5]; cel_aura(c); ch_aura(c, orig); kai_aura(an, ak); if (ak < 8) lv_node[ak] = an; return; }
     if (dir == 0x088B446Cu) { ch_aura_spawn(c, orig); return; }
     if (dir == 0x089B0278u) { if (!tk_anim(c, orig) && !pw_anim(c, orig)) ch_anim(c, orig); return; }
     if (dir == 0x089B14C8u) { sup_play(c, orig); return; }
@@ -2460,7 +2460,12 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x08901E10u) { walker_vb = psp_l32(0x08A78E14u); prompt_pad_tick(); dbg_ko_tick(); if (nt_depth == 0) be_tick(c); }
     if (dir == 0x0894A614u) { uint32_t pf = c.r[4], nx = psp_l32(pf + 0x988); rv_forced(c, orig); pd_forced(pf, nx); return; }   // SZ Revenge Counter (sz_mech.inc)
-    if (dir == 0x0894DA3Cu) { uint32_t pf = c.r[4]; rv_update(c, orig); pd_tick(pf); return; }
+    if (dir == 0x0894DA3Cu) { uint32_t pf = c.r[4]; if (lv_update(c, orig)) return; rv_update(c, orig); pd_tick(pf); return; }
+    if (dir == 0x08888C1Cu && psp_burst_leave.load() && !psp_l32(0x08B40848u)) {   // leaving the planet: only the frame counter of the burst, no explosion nor its sounds
+        uint32_t W = psp_l32(0x08A7BEE0u), n = guest_ptr(W) ? psp_l32(W + 4) : 151;
+        if (n && n < 151) { psp_s32(W + 4, n + 1); return; }
+        if (n) return;
+    }
     if (dir == 0x089499FCu) { gb_form(c, orig); return; }
     if (dir == 0x089A1FB8u) { orig(c); if (mg_off()) mg_cut(c); return; }   // ultimate minigame off (sz_mech.inc)
     if (dir == 0x0885311Cu) { gb_voice_group(c, orig); return; }

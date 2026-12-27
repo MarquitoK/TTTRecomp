@@ -1100,7 +1100,7 @@ static void leer_teclado() {
     end_antes = endk;
     static bool home_antes = false;
     bool homek = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
-    if (dbg_keys && homek && !home_antes && GetForegroundWindow() == ventana) psp_dbg_planet = 1;
+    if (dbg_keys && homek && !home_antes && GetForegroundWindow() == ventana) psp_dbg_planet = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 2 : 1;
     home_antes = homek;
     static bool f6_antes = false;
     bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;

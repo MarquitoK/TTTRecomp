@@ -619,7 +619,7 @@ static void cm_command(int id) {
     }
 }
 
-static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t* added);
+static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t* added, int top = 142, int bottom = RE_GBOTTOM + 2);
 // transformation kits section header: separator, arrow, title and the colour's state (gray none, orange added now, violet in the mod)
 static void cm_tk_head(const DRAWITEMSTRUCT* d) {
     HDC dc = d->hDC; RECT r = d->rcItem;
@@ -662,23 +662,23 @@ static void cm_paint_general(HDC dc, int s, bool nw, bool orig) {
     SelectObject(dc, op); DeleteObject(line);
     if (re_page == 0 && (nw || orig)) cm_paint_rows(dc, re_grows, nw ? L"Added" : L"Replaced");
 }
-static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t* added) {
+static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t* added, int top, int bottom) {
     SetBkMode(dc, TRANSPARENT);
     HPEN sep = CreatePen(PS_SOLID, 1, RGB(42, 48, 59));
     HGDIOBJ op = SelectObject(dc, sep);
     for (auto& r : rows) {
-        if (r.y < 142 || r.y + r.h > RE_GBOTTOM + 2) continue;   // General page rows scrolled out
+        if (r.y < top || r.y + r.h > bottom) continue;   // General page rows scrolled out
         if (r.cap) { RECT c = {E(884), E(r.y + 8), E(1264), E(r.y + r.h)}; rv_text(dc, r.label, c, THEME_TEXT2, theme_f_normal); continue; }
         if (!r.label.empty()) { RECT c = {E(884), E(r.y), E(1060), E(r.y + r.h)}; rv_text(dc, r.label, c, THEME_TEXT, theme_f_normal); }
         MoveToEx(dc, E(884), E(r.y + r.h) - 1, nullptr); LineTo(dc, E(1264), E(r.y + r.h) - 1);
-        if (r.frame >= 0) theme_frame_e(dc, 1064, r.y + 1, 200, 30);
+        if (r.frame >= 0) theme_frame_e(dc, 1064, r.y + 1, 200, std::min(30, r.h - 2));
         auto it = re_st.find(r.btn);
         if (r.btn < 0 || it == re_st.end()) continue;
         int st = it->second;
         static const COLORREF BG[4] = {RGB(42, 48, 59), RGB(29, 53, 80), RGB(58, 43, 85), RGB(74, 50, 21)}, FG[4] = {THEME_TEXT2, RGB(156, 198, 240), RGB(205, 184, 242), RGB(255, 207, 143)};
         std::wstring t = st == 0 ? L"None" : st == 1 ? L"Game" : st == 2 ? L"This mod" : r.btn == IDR_T0 ? L"On" : added;
         HGDIOBJ of = SelectObject(dc, theme_f_normal); SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz); SelectObject(dc, of);
-        int w = sz.cx + E(16), x = E(1180) - w, y = E(r.y + 6);
+        int w = sz.cx + E(16), x = E(1180) - w, y = E(r.y + (r.h - 20) / 2);
         rv_round(dc, x, y, w, E(20), E(10), BG[st]);
         RECT c = {x, y, x + w, y + E(20)};
         rv_text(dc, t, c, FG[st], theme_f_normal, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -700,7 +700,7 @@ static void cm_paint_maps(HDC dc) {
     HGDIOBJ op = SelectObject(dc, line);
     MoveToEx(dc, E(884), E(104), nullptr); LineTo(dc, E(1264), E(104));
     SelectObject(dc, op); DeleteObject(line);
-    cm_paint_rows(dc, se_grows, L"Added");
+    cm_paint_rows(dc, se_grows, L"Added", 106, 716);
 }
 
 static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
