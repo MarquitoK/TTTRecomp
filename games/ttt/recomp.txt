@@ -102,6 +102,7 @@
 0x088566C4                        # battle result setter (ranked online report)
 0x0880E480                        # fighter shadow silhouette: real silhouette at any distance (soft shadows)
 0x088B540C 0x0880CAF4 0x088B5CD0  # cel shading: aura colour per fighter, markers around each fighter draw and each aura draw
+0x08880FC0                        # blend and texture of every battle effect: BT3 opacity and blends (E6)
 0x088B446C                        # aura intensity and particles per owner: taller aura in charge phase 2 (item 69)
 0x089B0278                        # motion data decompression: the charge loop of phase 1 with the port's animation (item 69)
 0x088C95BC                        # charge aura node create: phase 2 aura of the character's mod (item 69)

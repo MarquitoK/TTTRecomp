@@ -921,7 +921,9 @@ static const char* GLR_FS =
     "    else if(tf_modo == 3) { col.rgb = tc.rgb; col.a = (tf_alfa==1)? tc.a : vcol.a; }\n"
     "    else if(tf_modo == 4) { col.rgb = vcol.rgb+tc.rgb; col.a = (tf_alfa==1)? vcol.a*tc.a : vcol.a; }\n"
     "    else { col.rgb = mix(vcol.rgb, tc.rgb, tc.a); col.a = vcol.a; }\n"
-    "    if(tf_dbl == 1) col.rgb *= 2.0;\n"
+    "    if((tf_dbl & 1) != 0) col.rgb *= 2.0;\n"
+    "    if((tf_dbl & 2) != 0) col.a = min(col.a*1.9845, 1.0);\n"
+    "    if((tf_dbl & 4) != 0) col.rgb = vec3(min(col.a*2.0, 1.0));\n"
     "  }\n"
     "  if(vtoon.x < -2.0 && vtoon.y > 0.5) col.rgb += col.rgb * (vec3(0.85,0.93,1.0) * toon_bolt.w + vext.rgb * 1.5);\n"
     "  if(vtoon.x < -2.0 && vext.a > 0.0){ float kl = dot(col.rgb, vec3(0.3,0.59,0.11)); col.rgb = mix(col.rgb, vec3(min(1.0, kl*1.5 + col.r*0.25), kl*0.35, kl*0.28), vext.a*0.8); }\n"   // Kaio-ken red on a fighter without cel: the texture's light and shade kept
@@ -1060,7 +1062,9 @@ static const char* GLR_FS_LITE =
     "    else if(tf_modo == 3) { col.rgb = tc.rgb; col.a = (tf_alfa==1)? tc.a : vcol.a; }\n"
     "    else if(tf_modo == 4) { col.rgb = vcol.rgb+tc.rgb; col.a = (tf_alfa==1)? vcol.a*tc.a : vcol.a; }\n"
     "    else { col.rgb = mix(vcol.rgb, tc.rgb, tc.a); col.a = vcol.a; }\n"
-    "    if(tf_dbl == 1) col.rgb *= 2.0; }\n"
+    "    if((tf_dbl & 1) != 0) col.rgb *= 2.0;\n"
+    "    if((tf_dbl & 2) != 0) col.a = min(col.a*1.9845, 1.0);\n"
+    "    if((tf_dbl & 4) != 0) col.rgb = vec3(min(col.a*2.0, 1.0)); }\n"
     "  col.rgb = clamp(col.rgb, 0.0, 1.0);\n"
     "  if(at_on == 1){\n"
     "    int a = int(col.a*255.0+0.5) & at_msk; int rf = at_ref & at_msk; bool p;\n"
@@ -1717,7 +1721,7 @@ static void glr_state(const TexState& e) {
     glm_1i(glu_verlod, glr_verlod());
     glm_1i(glu_mode, e.tf & 7); gll_1i(gll_mode, e.tf & 7);
     glm_1i(glu_alpha, (e.tf >> 8) & 1); gll_1i(gll_alpha, (e.tf >> 8) & 1);
-    glm_1i(glu_dbl, (e.tf >> 16) & 1); gll_1i(gll_dbl, (e.tf >> 16) & 1);
+    glm_1i(glu_dbl, (e.tf >> 16) & 7); gll_1i(gll_dbl, (e.tf >> 16) & 7);
     glr_st_lite = lite_ok;
     glr_mt_n = 1; glr_mt_slot = 0.0f; glr_mt_tex[0] = use == 1 ? e.gltex : 0; glr_mt_key[0] = (e.wrap & 0x101) | (uint32_t)e.bilinear << 1 | (uint32_t)e.mip << 2;
     glr_st_tdir = use ? e.t.dir : 0; glr_st_tw = use ? e.t.w : 0; glr_st_th = use ? e.t.h : 0; glr_st_bl = (!cleared && e.blend) ? (int)(e.bmode & 0xFFF) : -1;

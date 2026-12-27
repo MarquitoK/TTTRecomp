@@ -10,6 +10,7 @@ struct ChrCamS { bool live; uint32_t at; float eye[3], pos[3], rot[3], tgt[3], y
 static ChrCamS bc_st[8];
 static int fp_on = 0;
 static int bc_on = 0, bc_preset[4] = {0, 0, 0, 0};
+static bool bc_pown[4];   // the player changed the distance with his own key: until then everyone uses the saved one
 static float bc_m5 = 0.0f;
 static uint32_t bc_scr = 0, bc_rng = 0x2545F491u;
 static const float BC_PI = 3.14159265f, BC_HPI = 1.5707963f;
@@ -17,7 +18,7 @@ static const float BC_PI = 3.14159265f, BC_HPI = 1.5707963f;
 static void bc_read() {
     static int n = 0, was = 0;
     int local = lmp_n() >= 2;
-    if (local != was) { was = local; n = 0; }
+    if (local != was) { was = local; n = 0; for (bool& b : bc_pown) b = false; }
     if (n++ % 30) return;
     auto ev = [](const char* k) { const char* e = getenv(k); return e && *e ? atoi(e) : -1; };
     int ty = ev("TTT_CAMERA");
@@ -394,9 +395,9 @@ static int bc_trace(const Ctx& c, const float* eye, const float* tgt, float* pos
 static void bc_input(ChrCamS& s, const Ctx& c, uint32_t cb, uint32_t op, uint32_t slot) {
     int pk = lmp_player(psp_l32(cb + 4), psp_l32(cb + 8)), keys = pk >= 0 ? psp_input_cam(pk) : 0;
     uint32_t pf = psp_l32(0x08A7F708u);   // player 1: the game's own camera distance option (profile +0x52C6, Options writes 3..5)
-    if (pk == 0 && bc_ok(pf)) { int v = psp_l8(pf + 0x52C6); bc_preset[0] = std::min(v >= 3 ? v - 3 : v, 2); }
+    if (pk >= 0 && (pk == 0 || !bc_pown[pk]) && bc_ok(pf)) { int v = psp_l8(pf + 0x52C6); bc_preset[pk] = std::min(v >= 3 ? v - 3 : v, 2); }
     if (pk >= 0 && (keys & 4) && !(s.keys & 4)) {
-        bc_preset[pk] = (bc_preset[pk] + 1) % 3;
+        bc_preset[pk] = (bc_preset[pk] + 1) % 3; bc_pown[pk] = true;
         if (pk == 0 && bc_ok(pf)) { psp_s8(pf + 0x52C6, 3u + (uint32_t)bc_preset[0]); bc_save_byte(pf, 0x52C6); }
         printf("cam: distancia %d%s\n", bc_preset[pk] + 1, pk == 0 ? " (ajuste del juego)" : "");
     }

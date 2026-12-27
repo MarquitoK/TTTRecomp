@@ -11,11 +11,11 @@ static const int GW_MSAA[] = {0, 0, 2, 4, 8, 4}, GW_FXAA[] = {0, 1, 0, 0, 0, 1};
 static const int GW_CURSOR_S[] = {0, 1, 3, 5, 10};
 static const int GW_WATER_V[] = {0, 2, 1, 3};   // TTT_WATER: 0 off, 1 full (the old on), 2 BT3, 3 enhanced (BT3 + water shader)
 
-struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, camtype, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, szper, szsmash, szpow, ultmg, afximp, afxol, afxtr, afxmt, bodych; };
+struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, vfxbt3, atm, sun, cursor, hud, barsback, camtype, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, szper, szsmash, szpow, ultmg, afximp, afxol, afxtr, afxmt, bodych; };
 static GwValues gw_v, gw_start, gw_prev;
 static bool gw_loaded = false;   // gw_start read once (this window or the settings menu)
 static int gw_prev_fit = 2; static bool gw_prev_fullscreen = false;
-static const GwValues GW_DEFAULT = {0, 1, 2, 1, 2, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 3, 2, 2, 1, 1, 1, 0, 0, 1, 0, 3, 1, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 0};
+static const GwValues GW_DEFAULT = {0, 1, 2, 1, 2, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 3, 2, 2, 1, 1, 1, 0, 0, 1, 0, 3, 1, 0, 0, 1, 1, 1, 1, 2, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 0};
 static std::string gw_size_other;
 
 static int gw_env(const char* k, int def) { const char* e = getenv(k); return e && *e ? atoi(e) : def; }
@@ -80,6 +80,7 @@ static void gw_read() {
     gw_v.glow = gw_env("TTT_TEAM_GLOW", 0) != 0;
     gw_v.camsil = gw_env("TTT_CAM_SILHOUETTE", 0) != 0;
     gw_v.bt3fx = gw_env("TTT_CEL_BT3FX", 1) != 0;
+    gw_v.vfxbt3 = gw_env("TTT_VFX_BT3", 1) != 0;
     gw_v.atm = std::max(0, std::min(2, gw_env("TTT_FX_ATM", 0)));
     gw_v.sun = std::max(0, std::min(2, gw_env("TTT_FX_SUN", 0)));
     int cs = gw_env("TTT_HIDE_CURSOR", 3); gw_v.cursor = 0;
@@ -184,6 +185,8 @@ static void gw_save() {
     _putenv_s("TTT_CAM_SILHOUETTE", gw_v.camsil ? "1" : "0");
     fprintf(f, "TTT_CEL_BT3FX=%d\n", gw_v.bt3fx);
     _putenv_s("TTT_CEL_BT3FX", gw_v.bt3fx ? "1" : "0");
+    fprintf(f, "TTT_VFX_BT3=%d\n", gw_v.vfxbt3);
+    _putenv_s("TTT_VFX_BT3", gw_v.vfxbt3 ? "1" : "0");
     fprintf(f, "TTT_FX_ATM=%d\nTTT_FX_SUN=%d\n", gw_v.atm, gw_v.sun);
     { char ab[8]; snprintf(ab, sizeof(ab), "%d", gw_v.atm); _putenv_s("TTT_FX_ATM", ab); snprintf(ab, sizeof(ab), "%d", gw_v.sun); _putenv_s("TTT_FX_SUN", ab); }
     fprintf(f, "TTT_HIDE_CURSOR=%d\n", GW_CURSOR_S[gw_v.cursor]);

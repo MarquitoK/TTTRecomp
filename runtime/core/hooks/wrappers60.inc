@@ -116,6 +116,31 @@ static void hs_census(const char* why) {
     printf("memoria: monton del juego (%s): en uso %u KB, libre %u KB, mayor hueco %u KB, bloques grandes (KB):%s\n", why, used / 1024, fr / 1024, big / 1024, l.c_str());
     fflush(stdout);
 }
+// E6: BT3's effects on TTT's twin system. Same data, but the PS2 modulates alpha over 128 (0x80 x 0x80 = opaque) and the PSP over 255, so
+// TTT drew every effect at half strength; blend 3 is Cd * As + Cd on the PS2 and TTT fell back to additive. The texture function word
+// carries it to the GPU (bit 17 = PS2 alpha, bit 18 = blend 3): the next texture function of the game clears it
+static bool fxb_on() {
+    static int n = 0, on = 1;
+    if (n++ % 256 == 0) { const char* e = getenv("TTT_VFX_BT3"); on = !(e && *e == '0'); }
+    return on != 0;
+}
+static void fxb_state(Ctx& c, void (*orig)(Ctx&)) {
+    int mode = (int)c.r[4];
+    uint32_t p0 = lmp_gu_ptr();
+    orig(c);
+    if (mode < 0 || mode > 3 || !p0 || !fxb_on()) return;
+    uint32_t p1 = lmp_gu_ptr(), tf = 0;
+    if (p1 <= p0 || p1 - p0 > 0x400u) return;
+    for (uint32_t p = p0; p < p1; p += 4) if (psp_l32(p) >> 24 == 0xC9u) tf = psp_l32(p);
+    static uint32_t cnt[4], none = 0, calls = 0;
+    cnt[mode]++;
+    if (!tf) none++;
+    if (++calls == 400 || calls % 40000 == 0) printf("vfx: mezclas BT3: normal %u, aditiva %u, sustractiva %u, aclarado %u | sin textura %u\n", cnt[0], cnt[1], cnt[2], cnt[3], none);
+    if (!tf) return;
+    if (mode == 3) for (uint32_t p = p0; p < p1; p += 4) if (psp_l32(p) >> 24 == 0xDFu) psp_s32(p, 0xDF0000A0u);
+    psp_s32(p1, tf | 0x20000u | (mode == 3 ? 0x40000u : 0u));
+    psp_s32(psp_l32(0x08B478D0u) + 8, p1 + 4);
+}
 static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089BFDB0u) {
         if (c.r[31] == 0x0890FA9Cu) pd_drop();   // battle teardown 0x0890FA6C
@@ -2327,6 +2352,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x088C95BCu) { ch_a_create(c, orig); return; }
     if (dir == 0x088C958Cu || dir == 0x088C9534u) { ch_a_loader(dir, c, orig); return; }
     if (dir == 0x0880CAF4u) { s3d_body(c.r[4]); sc_body(c.r[4]); LipSave ls; lip_begin(c, ls); if (!cel_wrap(c, orig)) orig(c); lip_end(ls); return; }
+    if (dir == 0x08880FC0u) { fxb_state(c, orig); return; }
     if (dir == 0x088B5CD0u) { if (!fp_aura(c.r[5])) cel_aura_draw(c, orig); return; }   // first person: no resident aura of the own fighter
     if (dir == 0x0880BB28u) { wat_wrap(c, orig); return; }
     if (dir == 0x08817100u || dir == 0x08817390u || dir == 0x088134ECu) {   // network: phases, errors and stopwatch of the WLAN session
