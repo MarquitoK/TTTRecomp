@@ -1767,7 +1767,8 @@ bool psp_roster_big(int menu, uint32_t* sel, uint32_t* room, uint32_t* rhg) {
 
 // voice packs (item 32): an enabled mod whose mod.txt has voces=<English>|<Spanish> names a voice language; the wavs and paks
 // under its Lang/<id>/Packfile (and any mod's Lang/<id>/Packfile) are alternatives of the game's entries, never an overlay; its Packfile is a normal overlay
-struct VoicePack { std::string id, name[3], code; std::unordered_map<std::string, std::string> wav, raw; };   // raw: whole entries (SFX paks)
+struct VoicePack { std::string id, name[3], code; std::unordered_map<std::string, std::string> wav, raw;   // raw: whole entries (SFX paks)
+    std::map<std::string, std::string> sfx; std::set<std::string> used; };   // sfx: loose wavs of an SFX pak's folder (Characters/<name>/sfx/...), used: the ones linked to a sound
 static std::vector<VoicePack> voice_packs;
 static std::string voice_wanted;
 std::atomic<int> psp_voice_lang{0};   // 0 the game's own voices, k = voice_packs[k - 1]
@@ -1777,10 +1778,27 @@ static void voice_walk(const std::string& real, const std::string& rel, VoicePac
     for (auto& e : inp) {
         std::string r = rel.empty() ? e.name : rel + "/" + e.name;
         if (e.dir) { voice_walk(real + "/" + e.name, r, v, other); continue; }
-        if (ends_with(e.name, ".wav")) v.wav[lower(r)] = real + "/" + e.name;
+        if (ends_with(e.name, ".wav")) {
+            std::string l = lower(r);
+            v.wav[l] = real + "/" + e.name;
+            for (size_t p; (p = l.find(".pak/")) != std::string::npos;) l.erase(p, 4);
+            if (l.compare(0, 15, "general_audios/") && (l.find("/sfx/") != std::string::npos || l.find(".vagp/") != std::string::npos)) v.sfx[l] = real + "/" + e.name;
+        }
         else if (ends_with(e.name, ".pak")) v.raw[lower(r)] = real + "/" + e.name;
         else if (!ignore_file(e.name)) other++;
     }
+}
+// a pack's loose wavs under dir by their number (vagp folder of an SFX pak, or the whole pak folder when it has one bank); base0: numbers start at 0
+static std::map<int, std::pair<std::string, std::string>> voice_sfx_in(const VoicePack& v, const std::string& dir, bool* base0) {
+    std::map<int, std::pair<std::string, std::string>> r;
+    for (auto it = v.sfx.lower_bound(dir); it != v.sfx.end() && !it->first.compare(0, dir.size(), dir); ++it) {
+        const char* p = it->first.c_str() + it->first.find_last_of('/') + 1;
+        if (!isdigit((unsigned char)*p)) continue;
+        int n = atoi(p);
+        if (!n) *base0 = true;
+        r.emplace(n, *it);
+    }
+    return r;
 }
 static void voice_resolve() {
     int k = 0;
@@ -1955,16 +1973,31 @@ struct SfxWav {
     std::string fpath, name, pak;
     uint32_t freq = 0, length = 0;   // rate and ADPCM bytes declared by the original PPVA table
     int rate = 0, n = 0, loop_start = -1, loop_end = -1, state = 0, markers = -1;
+    int base = 0;   // voice pack wav: the game's sound it stands for (-1 = one that loops); without loop points of its own it loops whole when that one does
     std::vector<int16_t> pcm;
 };
 static std::vector<SfxWav> sfx_reg;
 static std::mutex sfx_mutex;
 
+static std::unordered_map<uint32_t, std::vector<uint32_t>> sfx_alt;   // sound id -> its id in each voice pack (0 = the pack has none)
+static SfxWav* sfx_wav(int id);
+static uint32_t sfx_lang(uint32_t id) {   // the sound in the chosen voice language; an unreadable wav keeps the game's
+    int k = psp_voice_lang;
+    if (k <= 0 || sfx_alt.empty()) return id;
+    auto it = sfx_alt.find(id);
+    if (it == sfx_alt.end() || k > (int)it->second.size() || !it->second[k - 1]) return id;
+    return __atomic_load_n(&sfx_reg[it->second[k - 1] - 1].state, __ATOMIC_ACQUIRE) < 0 ? id : it->second[k - 1];
+}
 static uint32_t sfx_marker_id(const uint8_t* d) {
     if (memcmp(d, SFX_MARKER, 8)) return 0;
     uint32_t id;
     memcpy(&id, d + 8, 4);
-    return id <= sfx_reg.size() ? id : 0;
+    if (!id || id > sfx_reg.size()) return 0;
+    uint32_t a = sfx_lang(id);
+    bool ok = a == id || sfx_wav((int)a);
+    static int logs = 0;
+    if (a != id && logs < 12) { logs++; printf("sound: efecto del idioma de voces%s: %s\n", ok ? "" : " no valido, suena el del juego", sfx_reg[a - 1].fpath.c_str()); }
+    return ok ? a : id;
 }
 
 static int32_t sfx_sample(const uint8_t* p, int bits, int float_v) {
@@ -2102,6 +2135,7 @@ bool psp_trn_snd_pcm(const std::string& rel, const int16_t** pcm, int* n, int* r
     return true;
 }
 
+static bool sfx_loop_markers(int id);
 static SfxWav* sfx_wav(int id) {
     if (id < 1 || id > (int)sfx_reg.size()) return nullptr;
     SfxWav& w = sfx_reg[id - 1];
@@ -2114,6 +2148,7 @@ static SfxWav* sfx_wav(int id) {
                 printf("sound: el wav del mod %s no es valido, uso el de assets\n", mod_path(w.fpath).c_str());
                 st = sfx_load(w, true) ? 1 : -1;
             }
+            if (st > 0 && w.base && w.loop_end <= w.loop_start && (w.base < 0 || sfx_loop_markers(w.base))) { w.loop_start = 0; w.loop_end = w.n; }
             __atomic_store_n(&w.state, st, __ATOMIC_RELEASE);
             if (t0) psp_stall_note(6, disc_us() - t0, 0);
             if (st < 0) printf("sound: no puedo leer %s\n", w.fpath.c_str());
@@ -4274,6 +4309,32 @@ static void build_tex(const Container& c, const std::string& key, uint8_t* d) {
 }
 
 // PPVA table of the sibling .pphd: offset, rate and length per index (length 0 is an empty slot)
+static bool pphd_parse(const uint8_t* d, uint32_t sz, std::vector<Part>& table) {
+    if (sz < 0x20 || memcmp(d, "PPHD", 4)) return false;
+    std::vector<uint32_t> bloques;
+    for (uint32_t pos = 0x10; pos + 4 <= sz; pos += 4) {
+        uint32_t b; memcpy(&b, d + pos, 4);
+        if (b == 0xFFFFFFFFu || b >= sz) break;
+        bloques.push_back(b);
+    }
+    bloques.push_back(sz);
+    for (size_t k = 0; k + 1 < bloques.size(); k++) {
+        uint32_t b = bloques[k], end_pos = bloques[k + 1];
+        if (end_pos < b + 0x20 || memcmp(d + b, "PPVA", 4)) continue;
+        uint32_t declared; memcpy(&declared, d + b + 4, 4);
+        uint32_t cnt = (8 + declared - 0x20) / 16, fits = (end_pos - b - 0x20) / 16;
+        if (declared < 0x18 || cnt > fits) cnt = fits;
+        for (uint32_t i = 0; i < cnt; i++) {
+            const uint8_t* e = d + b + 0x20 + i * 16;
+            uint32_t o, fr, l; memcpy(&o, e, 4); memcpy(&fr, e + 4, 4); memcpy(&l, e + 8, 4);
+            if (!o && !fr && !l) break;
+            Part q; q.off = o; q.freq = fr; q.sz = l >= 0x80000000u ? 0 : l; q.idx = (int)i + 1; q.type = 3;
+            table.push_back(q);
+        }
+        if (!table.empty()) return true;
+    }
+    return false;
+}
 static bool pphd_table(const std::string& fpath, std::vector<Part>& table) {
     std::string real_ = hc_real(fpath, false);
     std::vector<int64_t> hv;
@@ -4287,34 +4348,9 @@ static bool pphd_table(const std::string& fpath, std::vector<Part>& table) {
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n > 0) { d.resize((size_t)n); if (fread(d.data(), 1, (size_t)n, f) != (size_t)n) d.clear(); }
     fclose(f);
-    uint32_t sz = (uint32_t)d.size();
-    if (sz < 0x20 || memcmp(d.data(), "PPHD", 4)) return false;
-    std::vector<uint32_t> bloques;
-    for (uint32_t pos = 0x10; pos + 4 <= sz; pos += 4) {
-        uint32_t b; memcpy(&b, d.data() + pos, 4);
-        if (b == 0xFFFFFFFFu || b >= sz) break;
-        bloques.push_back(b);
-    }
-    bloques.push_back(sz);
-    for (size_t k = 0; k + 1 < bloques.size(); k++) {
-        uint32_t b = bloques[k], end_pos = bloques[k + 1];
-        if (end_pos < b + 0x20 || memcmp(d.data() + b, "PPVA", 4)) continue;
-        uint32_t declared; memcpy(&declared, d.data() + b + 4, 4);
-        uint32_t cnt = (8 + declared - 0x20) / 16, fits = (end_pos - b - 0x20) / 16;
-        if (declared < 0x18 || cnt > fits) cnt = fits;
-        for (uint32_t i = 0; i < cnt; i++) {
-            const uint8_t* e = d.data() + b + 0x20 + i * 16;
-            uint32_t o, fr, l; memcpy(&o, e, 4); memcpy(&fr, e + 4, 4); memcpy(&l, e + 8, 4);
-            if (!o && !fr && !l) break;
-            Part q; q.off = o; q.freq = fr; q.sz = l >= 0x80000000u ? 0 : l; q.idx = (int)i + 1; q.type = 3;
-            table.push_back(q);
-        }
-        if (!table.empty()) {
-            if (table.size() <= 1200) { hv.assign(1, (int64_t)table.size()); for (auto& q : table) { hv.push_back(q.off); hv.push_back(q.freq); hv.push_back(q.sz); hv.push_back(q.idx); } hc_put('P', real_, hv); }
-            return true;
-        }
-    }
-    return false;
+    if (!pphd_parse(d.data(), (uint32_t)d.size(), table)) return false;
+    if (table.size() <= 1200) { hv.assign(1, (int64_t)table.size()); for (auto& q : table) { hv.push_back(q.off); hv.push_back(q.freq); hv.push_back(q.sz); hv.push_back(q.idx); } hc_put('P', real_, hv); }
+    return true;
 }
 
 // open vagp: the PPVA table of the sibling .pphd gives index, offset, rate and length; each wav in the folder
@@ -4387,6 +4423,27 @@ static bool list_vagp(Container& c, const std::string& key, const std::string& f
         printf("disc: %s hueco %d lleno con %s (%u bytes en 0x%X, %u Hz)\n", key.c_str(), q.idx, q.fpath.c_str(), q.sz, q.off, q.freq);
     }
     if (missing) printf("disc: %s %d de %d sonidos sin wav\n", key.c_str(), missing, (int)table.size());
+    if (!voice_packs.empty()) {   // the voice packs' loose wavs of this bank: another id per language, chosen when the sound starts
+        int banks = 0;
+        for (auto& e : inp) banks += e.dir && ends_with(e.name, ".vagp");
+        std::string dir = lower(key) + "/";
+        if (banks <= 1) dir = dir.substr(0, dir.find_last_of('/', dir.size() - 2) + 1);
+        for (size_t i = 0; i < voice_packs.size(); i++) {
+            VoicePack& v = voice_packs[i];
+            bool b0 = base0;
+            auto w0 = voice_sfx_in(v, dir, &b0);
+            if (w0.empty()) continue;
+            for (size_t p = 0; p < c.parts.size(); p++) {
+                auto it = w0.find(b0 ? c.parts[p].idx - 1 : c.parts[p].idx);
+                if (it == w0.end()) continue;
+                SfxWav w; w.fpath = it->second.second; w.name = c.parts[p].fpath; w.freq = c.parts[p].freq; w.length = c.parts[p].sz; w.pak = key; w.base = c.parts[p].id; sfx_reg.push_back(w);
+                auto& a = sfx_alt[(uint32_t)c.parts[p].id];
+                a.resize(voice_packs.size(), 0);
+                a[i] = (uint32_t)sfx_reg.size();
+                v.used.insert(it->second.first);
+            }
+        }
+    }
     for (size_t k = marker_reg; k < sfx_reg.size(); k++) sfx_reg[k].pak = key;
     if (mod_touches(key)) {
         int nm = 0;
@@ -5568,7 +5625,7 @@ static void at3_warm(const Container& c, const std::string& key) {
 }
 static void sfx_ids(const Container& c, const std::string& key, std::vector<int>& ids) {
     for (auto& q : c.parts) {
-        if (c.type == 3) { if (q.id > 0) ids.push_back(q.id); continue; }
+        if (c.type == 3) { if (q.id > 0) ids.push_back((int)sfx_lang((uint32_t)q.id)); continue; }
         if (q.type >= 1 && q.type <= 3) if (const Container* hc = container_of(key + "/" + q.fpath)) sfx_ids(*hc, key + "/" + q.fpath, ids);
     }
 }
@@ -7726,6 +7783,65 @@ bool psp_disc_pf(uint32_t* count, uint32_t* sectors) {
 
 // whole entries of a voice pack (SFX paks): read from the pack's file while its language is chosen; the entry takes the longest size
 static std::unordered_map<size_t, std::vector<std::string>> voice_raw_of;
+// a pack with the closed SFX pak and also loose wavs of it: the wavs win, marked over their sounds when the pak is read
+static std::map<std::pair<size_t, size_t>, std::vector<std::pair<uint32_t, uint32_t>>> voice_raw_marks;   // (entry, pack) -> offset, sound id
+static void voice_raw_mix(size_t k, size_t i, const std::string& file) {
+    VoicePack& v = voice_packs[i];
+    std::string dir = lower(disc_pk[k].fpath);
+    if (!ends_with(dir, ".pak")) return;
+    dir.resize(dir.size() - 4); dir += "/";
+    auto lo = v.sfx.lower_bound(dir);
+    if (lo == v.sfx.end() || lo->first.compare(0, dir.size(), dir)) return;
+    std::vector<uint8_t> d;
+    if (!read_file(file, d, true) || d.size() < 16) return;
+    auto be = [&](size_t o) { uint32_t x; memcpy(&x, d.data() + o, 4); return __builtin_bswap32(x); };
+    uint32_t n = be(0);
+    if (!n || n > 64 || 8 + 4 * (size_t)n > d.size()) return;
+    int banks = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t j = 1; j < n; j++) {
+            uint32_t a = be(4 + 4 * j), b = be(8 + 4 * j), va = be(4 * j), vb = a;
+            if (a >= b || b > d.size() || va >= vb || b - a < 0x20 || memcmp(d.data() + a, "PPHD", 4)) continue;
+            if (!pass) { banks++; continue; }
+            std::vector<Part> table;
+            if (!pphd_parse(d.data() + a, b - a, table)) continue;
+            std::string sub = dir;
+            if (banks > 1) {
+                std::string pre = dir + std::to_string(j) + "_";
+                auto it = v.sfx.lower_bound(pre);
+                if (it == v.sfx.end() || it->first.compare(0, pre.size(), pre)) continue;
+                sub = it->first.substr(0, it->first.find('/', pre.size()) + 1);
+            }
+            bool b0 = true;   // the assets' numbers start at 0
+            auto w0 = voice_sfx_in(v, sub, &b0);
+            for (auto& t : table) {
+                auto it = w0.find(t.idx - 1);
+                if (it == w0.end() || t.sz < 16 || (uint64_t)va + t.off + 16 > vb) continue;
+                SfxWav w; w.fpath = it->second.second; w.name = it->second.first.substr(sub.size()); w.pak = disc_pk[k].fpath.substr(0, dir.size() - 1); w.freq = t.freq; w.length = t.sz;
+                if (t.sz >= 48 && (uint64_t)va + t.off + t.sz <= vb && d[va + t.off + t.sz - 15] == 3) w.base = -1;
+                sfx_reg.push_back(w);
+                voice_raw_marks[{k, i}].push_back({va + t.off, (uint32_t)sfx_reg.size()});
+                v.used.insert(it->second.first);
+            }
+        }
+}
+static void voice_raw_mark(size_t k, uint32_t from, uint8_t* d, uint32_t n) {
+    auto it = voice_raw_marks.find({k, (size_t)(psp_voice_lang - 1)});
+    if (it == voice_raw_marks.end()) return;
+    for (auto& x : it->second) {
+        uint8_t m[16] = {0};
+        memcpy(m, SFX_MARKER, 8); memcpy(m + 8, &x.second, 4);
+        for (uint32_t b = 0; b < 16; b++) if (x.first + b >= from && x.first + b < from + n) d[x.first + b - from] = m[b];
+    }
+}
+static void voice_sfx_report() {
+    for (auto& v : voice_packs) {
+        if (v.sfx.empty()) continue;
+        printf("mods: %s: efectos sueltos (wav): %u de %u enlazados\n", v.id.c_str(), (unsigned)v.used.size(), (unsigned)v.sfx.size());
+        int n = 0;
+        for (auto& x : v.sfx) if (!v.used.count(x.first) && n++ < 8) printf("mods: %s: sin sonido del juego para %s\n", v.id.c_str(), x.first.c_str());
+    }
+}
 static void voice_raw_size(size_t k, uint32_t* distinct) {
     if (voice_packs.empty()) return;
     std::string rel = lower(disc_pk[k].fpath);
@@ -7738,6 +7854,7 @@ static void voice_raw_size(size_t k, uint32_t* distinct) {
         uint64_t n = std::filesystem::file_size(std::filesystem::u8path(it->second), ec);
         if (ec || !n) continue;
         alt[i] = it->second; any = true;
+        voice_raw_mix(k, i, it->second);
         if (n > disc_pk[k].sz) { disc_pk[k].sz = (uint32_t)n; (*distinct)++; }
     }
     if (any) voice_raw_of[k] = alt;
@@ -7938,6 +8055,7 @@ static bool disc_init() {
     for (auto& x : disc_pk) if (x.folder) x.sz = compute_size(x.key);
     psp_boot_mark("disco: tamanos de carpetas");
     for (size_t k = 0; k < disc_pk.size(); k++) voice_raw_size(k, &distinct);
+    voice_sfx_report();
     psp_boot_mark("disco: tamanos de contenedores");
     disc_cache_write();
     bt3_sizes_write();
@@ -8217,6 +8335,7 @@ static uint32_t disc_read(uint64_t pos, uint8_t* dst, uint32_t n) {
         } else if (vr) {
             disc_read_entry = t.idx;
             if (FILE* f = open_file(*vr, "rb")) { fseek(f, (long)(a - start), SEEK_SET); size_t got = fread(d, 1, amount, f); (void)got; fclose(f); }
+            voice_raw_mark((size_t)t.idx, (uint32_t)(a - start), d, amount);
         } else if (t.type == 2 && diso && disc_from_iso[t.idx]) {
             disc_read_entry = t.idx;
 #ifdef _WIN32

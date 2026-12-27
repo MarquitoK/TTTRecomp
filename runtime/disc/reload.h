@@ -60,7 +60,7 @@ static void lx_watch(std::string root) {   // any change under assets/ (not cach
 
 static void rl_start() {
     tex_reg.reserve(tex_reg.size() + 32768);
-    sfx_reg.reserve(sfx_reg.size() + 4096);
+    sfx_reg.reserve(sfx_reg.size() + 16384);
     at3_reg.reserve(at3_reg.size() + 4096);
 #ifdef _WIN32
     std::thread(rl_watch, disc_dir + "/Packfile").detach();
@@ -189,7 +189,7 @@ static void rl_apply() {
     bool over = rl_over.exchange(false);
     if (over) printf("recarga: demasiados cambios a la vez, algunos pueden faltar (reinicia si algo no cambia)\n");
     if (paths.empty()) { printf("recarga: sin cambios desde la ultima recarga\n"); return; }
-    if (tex_reg.capacity() - tex_reg.size() < 4096 || sfx_reg.capacity() - sfx_reg.size() < 256) { printf("recarga: limite de recargas de esta sesion alcanzado, reinicia el juego\n"); return; }
+    if (tex_reg.capacity() - tex_reg.size() < 4096 || sfx_reg.capacity() - sfx_reg.size() < 1024) { printf("recarga: limite de recargas de esta sesion alcanzado, reinicia el juego\n"); return; }
     rl_gen++;
     std::unordered_map<std::string, std::vector<int>> by_key;
     for (size_t k = 0; k < disc_pk.size(); k++) {
