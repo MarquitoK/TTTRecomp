@@ -5,7 +5,7 @@
 // Bench: BT3 1:1, +100 life (up to the bar it is in) and +1000 ki per second. Members from the select (select_menu.inc sm_pd_publish)
 #include <thread>
 #include <chrono>
-struct PdMem { uint32_t ch, co, g[21]; bool dead, gone, l1 = false, dk = false; uint8_t dl = 0; };   // dl: costume chosen in the select (0 normal, 1 / 2 damaged), l1: level 1 textures on, dk: level 2 model checked   // gone: absorbed by a fusion (not listed on the bench)
+struct PdMem { uint32_t ch, co, g[21]; bool dead, gone, l1 = false, dk = false; uint8_t dl = 0; int mi = -1; };   // mi: menu number of the current form (-1 = the one of the select)   // dl: costume chosen in the select (0 normal, 1 / 2 damaged), l1: level 1 textures on, dk: level 2 model checked   // gone: absorbed by a fusion (not listed on the bench)
 struct PdTeam { int n, act, pend, sec, sw_to, sw_st, sw_n, gauge, rate, tgt, flip, flip_n, fzc, fzk, fzcls, fzcpu, fzm, fzmi, fzoch, fzoco, fzfl_n; float fzt; uint32_t fzog[21], fzfl_vb; PdMem m[5]; uint32_t f; };   // fzm: member holding a Metamoru fusion, fzt: its time left on the bench   // fzc: bench member of the fusion being set up, fzk: fused Metamoru partner   // tgt: BT3 switch target (+0x9A0); flip: last candidate move (-1 prev, 1 next), flip_n counts them for the HUD
 static PdTeam pd_t[2];
 static bool pd_live = false, pd_init[2];
@@ -91,7 +91,7 @@ static void pd_start(int t, uint32_t f) {
     T.n = 1 + nb; T.act = 0; T.pend = -1; T.sec = 0; T.f = f; T.sw_to = -1; T.sw_st = 0; T.gauge = 0; T.tgt = 1; T.flip = 0; T.flip_n = 0; T.fzc = T.fzk = -1; T.fzcpu = 0; T.fzm = T.fzmi = -1; T.fzt = -1; T.fzfl_n = 0;
     T.rate = pd_rate(f, 100000 / (20 * 30));
     if (pd_ability(f, 0x1B)) T.gauge = 100000;
-    T.m[0].ch = psp_l32(mb + 0xC); T.m[0].co = psp_l32(mb + 0x10); T.m[0].dead = false; T.m[0].l1 = false; T.m[0].dk = true; T.m[0].dl = 0;
+    T.m[0].ch = psp_l32(mb + 0xC); T.m[0].co = psp_l32(mb + 0x10); T.m[0].dead = T.m[0].gone = false; T.m[0].mi = -1; T.m[0].l1 = false; T.m[0].dk = true; T.m[0].dl = 0;
     for (int k = 0; k < 21; k++) T.m[0].g[k] = psp_l32(f + 0x1A34 + 4 * k);
     char s[256];
     int o = snprintf(s, sizeof(s), "pd: equipo %d (modo %u, barra %.1f s) miembro 0 = %u/%u (seleccion %d) vida %d/%d ki %d/%d", t, psp_l32(0x08B48A28u), 100000.0f / (T.rate * 30.0f), T.m[0].ch, T.m[0].co, pd_sel_m0[t],
@@ -101,7 +101,7 @@ static void pd_start(int t, uint32_t f) {
         memcpy(M.g, T.m[0].g, sizeof(M.g));
         uint32_t lf, kx;
         pd_rec(ch[i], &lf, &kx);
-        M.ch = ch[i]; M.co = co[i]; M.dead = M.gone = false; M.l1 = M.dk = false; M.dl = pd_nroom ? 0 : (uint8_t)std::min(std::max(pd_sel_dmg[t][1 + i], 0), 2);
+        M.ch = ch[i]; M.co = co[i]; M.mi = -1; M.dead = M.gone = false; M.l1 = M.dk = false; M.dl = pd_nroom ? 0 : (uint8_t)std::min(std::max(pd_sel_dmg[t][1 + i], 0), 2);
         if ((int)lf > 0) { M.g[0] = M.g[1] = lf; }
         else { M.g[0] = M.g[1]; }
         if ((int)kx > 0) M.g[3] = std::min(kx, M.g[4]);   // record +4 = starting ki (the maximum stays the fighter's)
@@ -165,6 +165,18 @@ static bool pd_can_switch(int t, uint32_t f) {
     bool idle = (psp_l32(q + 0x244) & 0xF) == (psp_l32(q + 0x248) & 0xF) && psp_l32(q + 0x24C) == 0;
     return idle && (int)psp_l32(f + 0x1A34) > 0 && !psp_l8(f + 0x1A5C) && act != 0x13Eu && act != 0x14Au && !(act >= 0xCEu && act <= 0xD4u);
 }
+// the member follows its fighter: form, colour and gauge
+static void pd_live_mem(int t, PdTeam& T, uint32_t f) {
+    PdMem& M = T.m[T.act];
+    uint32_t mb = psp_l32(f + 0x9D0) + 0xA8u * psp_l32(f + 8), ch = psp_l32(mb + 0xC);
+    if (ch != M.ch) {
+        int mi = psp_menu_of_chara((int)ch);
+        if (T.fzk >= 0 && T.act == T.fzm) T.fzmi = mi; else M.mi = mi;
+        char s[96]; snprintf(s, sizeof s, "pd: equipo %d miembro %d cambia de forma %u -> %u (numero %d)\n", t, T.act, M.ch, ch, mi); pd_log_cap(s);
+    }
+    M.ch = ch; M.co = psp_l32(mb + 0x10);
+    for (int i = 0; i < 21; i++) M.g[i] = psp_l32(f + 0x1A34 + 4 * i);
+}
 // manual switch, BT3 1:1 with the game's own member actions (BT3 + 0xF): 0x102 leave (RequestChara of the switch fields +0x9D4..+0x9EC
 // at frame 1, SetReady and 0x103 when loaded), 0x103 one hidden frame on the new model (SetDone), 0x104 lands. sw_st 1 armed, 2 leaving, 3 in
 static void pd_switch_tick(int t, uint32_t f) {
@@ -176,7 +188,7 @@ static void pd_switch_tick(int t, uint32_t f) {
         if (!pd_can_switch(t, f) || psp_l32(f) > 3) { snprintf(s, sizeof(s), "pd: equipo %d cambio rechazado (barra %d, accion 0x%X)\n", t, T.gauge, act); pd_log_cap(s); return; }
         int to = pd_target(T);
         if (to < 0) return;
-        for (int i = 0; i < 21; i++) T.m[T.act].g[i] = psp_l32(f + 0x1A34 + 4 * i);
+        pd_live_mem(t, T, f);
         T.sw_to = to; T.sw_st = 1; T.sw_n = 0; T.gauge = 0;
         if (T.fzk >= 0 && T.act == T.fzm) { T.fzt = (float)std::max(1, (int)psp_l32(f + 0x1720)); psp_s32(f + 0x1720, 0); }   // Metamoru: its time keeps running on the bench
         uint32_t ch = T.m[to].ch;
@@ -189,6 +201,7 @@ static void pd_switch_tick(int t, uint32_t f) {
     int to = T.sw_to;
     T.sw_n++;
     if (T.sw_st == 1) {
+        if ((int)psp_l32(f + 0x1A34) > 0) pd_live_mem(t, T, f);
         if (T.sw_n <= 2 * (int)tm && (int)psp_l32(f + 0x1A34) > 0) return;
         T.sw_to = -1; T.sw_st = 0; T.gauge = 100000;
         if (T.fzk >= 0 && T.act == T.fzm && T.fzt > 0) { psp_s32(f + 0x1720, (int)T.fzt); T.fzt = -1; }
@@ -503,7 +516,7 @@ static void pd_tick(uint32_t f) {
                 snprintf(s, sizeof(s), "pd: equipo %d miembro %d derrotado, relevo %d (%u/%u)\n", t, T.act, k, T.m[k].ch, T.m[k].co);
             } else snprintf(s, sizeof(s), "pd: equipo %d sin miembros, fin del combate\n", t);
             pd_log_cap(s);
-        } else for (int i = 0; i < 21; i++) T.m[T.act].g[i] = psp_l32(f + 0x1A34 + 4 * i);
+        } else pd_live_mem(t, T, f);
     }
     uint32_t tm = battle60() ? 60u : 30u;
     if (psp_l32(0x08B48A28u) == 7 && T.pend < 0 && T.sw_to < 0) T.gauge = 100000;   // Training: the switch gauge is always full
@@ -658,7 +671,7 @@ static bool fz_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         T.m[T.act].ch = psp_l32(mb + 0xC); T.m[T.act].co = psp_l32(mb + 0x10);   // the member is now the fusion (Potara for good)
         int fmi = psp_menu_of_chara((int)T.m[T.act].ch);
         if (T.fzcls != 2) T.fzmi = fmi;
-        else if (fmi >= 0) pd_sel_mi[t][T.act] = fmi;
+        else if (fmi >= 0) T.m[T.act].mi = fmi;
         pd_target(T);
         snprintf(s, sizeof s, "pd: equipo %d fusionado (%s) vida %d/%d, personaje %u numero %d\n", t, T.fzcls == 2 ? "pothala" : "metamoru", (int)psp_l32(f + 0x1A34), (int)psp_l32(f + 0x1A38), T.m[T.act].ch, fmi);
         pd_log_cap(s);
@@ -717,7 +730,12 @@ static float pd_fz_flash(int t) {
     float e = (uint32_t)(psp_l32(0x08A78E14u) - T.fzfl_vb) / 60.0f;
     return e < 0.6f ? 1 - e / 0.6f : 0;
 }
-static int pd_mi(int t, int k) { return k >= 0 && k == pd_t[t].fzm && pd_t[t].fzmi >= 0 ? pd_t[t].fzmi : k >= 0 && k < 5 ? pd_sel_mi[t][k] : -1; }
+static int pd_mi(int t, int k) {
+    if (k < 0 || k > 4) return -1;
+    const PdTeam& T = pd_t[t];
+    if (k == T.fzm && T.fzmi >= 0) return T.fzmi;
+    return T.m[k].mi >= 0 ? T.m[k].mi : pd_sel_mi[t][k];
+}
 static bool pd_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if ((dir == 0x08983E34u || dir == 0x08984278u || dir == 0x0890FBD0u) && fz_wrap(dir, c, orig)) return true;
     if (dir == 0x08858C7Cu) {

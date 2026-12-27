@@ -91,7 +91,7 @@ static std::atomic<int> net_lan_pd{0}, net_room_pd{0};   // host rule of Crear n
 
 static uint64_t net_rank_sig = 0, net_game_sig = 0;
 // network rules: mixed into the header signature so builds with other gameplay rules never meet; bump on every rule change
-static const uint64_t NET_RULES = 0x52554C455300000Full;
+static const uint64_t NET_RULES = 0x52554C4553000010ull;
 static std::string net_game_txt;
 // rooms and LAN: the same character and map mods as the host (cosmetic ones are free); ranked: nobody with character or map mods
 static uint64_t net_sig() { return net_online_ranked() ? net_rank_sig : net_game_sig; }
