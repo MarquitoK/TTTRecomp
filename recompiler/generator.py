@@ -57,7 +57,7 @@ def write(path, text):
         f.write(text)
 
 
-def game_data_cpp(g):
+def game_data_cpp(g, only30=()):
     conv = g['conv60'] or [0]
     t = ['#include <cstdint>',
          'extern const uint32_t GAME_CONV60[] = {%s};' % ', '.join('0x%08Xu' % a for a in conv),
@@ -66,6 +66,9 @@ def game_data_cpp(g):
          'extern const char* const GAME_LEGACY_ENV[][2] = {']
     t += ['    {"%s", "%s"},' % p for p in g['legacy_env'] or [('', '')]]
     t += ['};', 'extern const int GAME_LEGACY_ENV_N = %d;' % len(g['legacy_env'])]
+    sites = sorted([(x, k) for n, k in (('after', 1), ('halves', 2), ('probes', 4), ('hooks', 8)) for x in g[n]])   # port points inside the functions, for the interpreter (cpu/interp.h)
+    t += ['extern const uint32_t GAME_SITES[][2] = {%s};' % ', '.join('{0x%08Xu, %d}' % s for s in sites), 'extern const int GAME_SITES_N = %d;' % len(sites)]
+    t += ['extern const uint32_t GAME_ONLY30[] = {%s};' % ', '.join('0x%08Xu' % x for x in sorted(only30) or [0]), 'extern const int GAME_ONLY30_N = %d;' % len(only30)]
     return '\n'.join(t) + '\n'
 
 
@@ -94,6 +97,7 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
 
     units = []
     summary = []
+    moved = set()
     for name, img, entry, idx in banks:
         pref = 'f' if name == 'principal' else 'b%d' % idx
         nf = (lambda a, _p=pref: '%s_%08X' % (_p, a))
@@ -112,6 +116,7 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
                     for i in h.instr.values():
                         if i and i.name == 'jal' and i.tgt not in known and i.tgt not in hle and img30.es_codigo(i.tgt):
                             only30.add(i.tgt)
+            if pref == 'f': moved |= only30
             for x in sorted(only30):
                 known.add(x)
                 addrs.append(x)
@@ -175,7 +180,7 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
     t.append('const int IMPORTS_N = %d;' % len(hle_rows))
     write(os.path.join(out, 'tablas.cpp'), '\n'.join(t) + '\n')
     units.append('tablas.cpp')
-    write(os.path.join(out, 'game_data.cpp'), game_data_cpp(g))
+    write(os.path.join(out, 'game_data.cpp'), game_data_cpp(g, moved))
     units.append('game_data.cpp')
 
     mk = ['CXX ?= g++',
@@ -197,7 +202,7 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
           '', 'udp.o: ../../runtime/net/udp.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'online.o: ../../runtime/net/online.cpp $(wildcard ../../runtime/net/juice/*.h)', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'j_%.o: ../../runtime/net/juice/%.c $(wildcard ../../runtime/net/juice/*.h)', '\t$(CXX) -x c -O2 -w -DJUICE_STATIC -DNO_SERVER -I../../runtime/net/juice -c $< -o $@',
-          '', 'mod_code.o: ../../runtime/core/mod_code.cpp ../../runtime/psp.h', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
+          '', 'mod_code.o: ../../runtime/core/mod_code.cpp ../../runtime/cpu/interp.h ../../runtime/psp.h', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'lua.o: ../../runtime/third_party/lua/lua.c', '\t$(CXX) -x c -O2 -w -c $< -o $@',
           '', 'vfpu.o: ../../runtime/cpu/vfpu.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'main.o: ../../runtime/core/main.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',

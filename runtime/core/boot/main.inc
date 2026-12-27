@@ -133,7 +133,7 @@ void psp_boot_mark(const char* what) {
 }
 
 void psp_link_queue(const char* s);
-void psp_mod_code_boot();
+void psp_mod_code_boot(const char* eboot);
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     psp_boot_mark("main");
@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
         else printf("game heap: palabra 0x08A785D0 distinta de la esperada, sin cambiar\n");
     }
 
-    psp_mod_code_boot();
+    psp_mod_code_boot(eboot);
     psp_boot_mark("mods de codigo");
 
     Ctx c;

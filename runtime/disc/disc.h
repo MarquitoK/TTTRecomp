@@ -1819,7 +1819,10 @@ int psp_voice_codes(std::vector<std::string>* codes) {
 }
 
 // code mods (core/mod_code.cpp): active mods with a Code folder, and the signature of its files for the network
-static bool mod_has_code(const std::string& id) { return is_file(mods_root_global + "/" + id + "/Code/main.lua"); }
+static bool mod_has_code(const std::string& id) {
+    for (const char* f : {"main.lua", "patches.txt", "main.o"}) if (is_file(mods_root_global + "/" + id + "/Code/" + f)) return true;
+    return false;
+}
 void psp_mod_code_list(std::vector<std::pair<std::string, std::string>>* out) {
     for (auto& m : mod_active) if (mod_has_code(m.first)) out->push_back({m.first, mods_root_global + "/" + m.first + "/Code"});
 }

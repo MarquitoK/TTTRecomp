@@ -11,6 +11,7 @@ Fn psp_resolve(uint32_t dir) {
 }
 
 void mpm_native(Ctx& c, uint32_t dir);
+bool psp_code_run(Ctx& c, uint32_t dir);
 
 void psp_call(Ctx& c, uint32_t dir) {
     PERF_N(PC_JALR, 1);
@@ -33,6 +34,7 @@ void psp_call(Ctx& c, uint32_t dir) {
     watch_call(dir, c);
     jalr_census(dir, c);
     if (psp_cov_on) psp_coverage_note(f ? COV_JALR : COV_CALL_UNRES, dir, c.r[31] - 8);
+    if (!f && psp_code_run(c, dir)) return;
     if (!f) {
         psp_unresolved++;
         static int n = 0;
@@ -48,6 +50,7 @@ void psp_call(Ctx& c, uint32_t dir) {
 void psp_jump(Ctx& c, uint32_t dir) {
     Fn f;
     { PERF(PZ_RES); f = psp_resolve(dir); }
+    if (!f && psp_code_run(c, dir)) return;
     if (!f) { psp_unresolved++; if (psp_cov_on) psp_coverage_note(COV_JUMP_UNRES, dir, c.fn); psp_fault("salto no resuelto", dir); return; }
     f(c);
 }
