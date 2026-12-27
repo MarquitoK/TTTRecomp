@@ -18,7 +18,7 @@ static bool rv_ochar_used(int s) {   // re_fchar fills re_ochar on select: only 
     for (auto& l : o.lang) if (!l.second.empty()) return true;
     return false;
 }
-static bool rv_in_mod(int s) { return re_find(s) || re_orig.count(s) || rv_ochar_used(s) || re_lab_any(s) || re_fref.count(s) || re_refs.count(s) || pe_count(s) > 0; }
+static bool rv_in_mod(int s) { return re_find(s) || re_orig.count(s) || rv_ochar_used(s) || re_lab_any(s) || re_fref.count(s) || re_refs.count(s) || re_ref.count(s) || pe_count(s) > 0; }
 static void rv_fill() {
     rv_rows.clear();
     int last = (int)re_cells.size() - 1;
@@ -66,7 +66,7 @@ static void rv_paint_list(HDC dc, RECT cr) {
         int i = rv_rows[r];
         if (i <= -10) {
             RECT t = {E(10), y + E(8), cr.right - E(8), y + h};
-            rv_text(dc, i == -10 ? L"In this mod" : L"Game characters", t, THEME_TEXT2, theme_f_normal);
+            rv_text(dc, i == -10 ? TR(L"In this mod") : TR(L"Game characters"), t, THEME_TEXT2, theme_f_normal);
             continue;
         }
         bool sel = i == re_cur, hot = r == rv_hot;
@@ -76,8 +76,8 @@ static void rv_paint_list(HDC dc, RECT cr) {
         RECT t = {E(74), y + E(4), cr.right - E(8), y + E(24)};
         rv_text(dc, mw_w(re_label(s)), t, sel ? RGB(255, 210, 150) : THEME_TEXT, sel ? theme_f_bold : theme_f_normal);
         int nf = (int)re_cells[i].size() - 1;
-        std::wstring sub = re_find(s) ? L"New" : rv_in_mod(s) ? L"Edited" : L"Original";
-        if (nf) sub += L"  \x00B7  " + std::to_wstring(nf) + (nf == 1 ? L" form" : L" forms");
+        std::wstring sub = re_find(s) ? TR(L"New") : rv_in_mod(s) ? TR(L"Edited") : L"Original";
+        if (nf) sub += L"  \x00B7  " + std::to_wstring(nf) + (nf == 1 ? TR(L" form") : TR(L" forms"));
         RECT u = {E(74), y + E(22), cr.right - E(8), y + E(40)};
         rv_text(dc, sub, u, THEME_TEXT2, theme_f_normal);
     }
@@ -152,14 +152,14 @@ static void rv_paint_head(HDC dc, RECT cr) {
     rv_chips.clear();
     if (re_cur < 0 || re_cur >= (int)re_cells.size() - 1) {
         RECT t = {0, 0, cr.right, cr.bottom};
-        rv_text(dc, L"Choose a character from the list", t, THEME_TEXT2, theme_f_normal);
+        rv_text(dc, TR(L"Choose a character from the list"), t, THEME_TEXT2, theme_f_normal);
         return;
     }
     int base = re_cells[re_cur][0], s = re_selected();
     rv_thumb(dc, s, 0, E(4), E(150), E(84));
     RECT t = {E(168), E(6), cr.right, E(34)};
     rv_text(dc, mw_w(re_label(s)), t, THEME_TEXT, theme_f_title);
-    std::wstring sub = re_find(s) ? L"New character of this mod" : L"Game character  \x00B7  your changes are saved in this mod";
+    std::wstring sub = re_find(s) ? TR(L"New character of this mod") : TR(L"Game character  \x00B7  your changes are saved in this mod");
     RECT u = {E(168), E(34), cr.right, E(54)};
     rv_text(dc, sub, u, THEME_TEXT2, theme_f_normal);
     int x = E(168);
@@ -220,6 +220,7 @@ static void rv_create(int H) {
     rv_head = CreateWindowExW(0, L"TTTCharHead", L"", WS_CHILD, E(412), E(16), E(852), E(100), cm, (HMENU)(INT_PTR)IDV_HEAD, GetModuleHandle(nullptr), nullptr);
     cm_page[1].push_back(rv_list); cm_page[1].push_back(rv_head);
 }
+#include "ui/charref_editor.h"
 // which roster controls belong to which page: Characters (re_view 0) or Select screen (re_view 1)
 
 static void re_view_set(int v) { re_view = v; re_page = v ? re_spage : 2; }
@@ -227,13 +228,14 @@ static void re_view_apply() {
     if (!cm || cm_tab != 1) return;
     bool ch = re_view == 0;
     for (int id : std::initializer_list<int>{IDR_NEW, IDR_COPY, IDR_FORM, IDR_SUM, IDR_FORMS_L, IDR_PG0, IDR_PG1}) ShowWindow(GetDlgItem(cm, id), ch ? SW_HIDE : SW_SHOW);
+    ShowWindow(GetDlgItem(cm, IDR_PG2), !ch && rc_on() ? SW_SHOW : SW_HIDE);
     for (HWND hw : {re_main.h, re_forms.h}) if (hw) ShowWindow(hw, ch ? SW_HIDE : SW_SHOW);
     for (int id : std::initializer_list<int>{IDV_SEARCH}) ShowWindow(GetDlgItem(cm, id), ch ? SW_SHOW : SW_HIDE);
     ShowWindow(rv_list, ch ? SW_SHOW : SW_HIDE);
     ShowWindow(rv_head, ch ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(cm, IDR_TITLE), SW_HIDE);
     if (ch) { rv_fill(); rv_reveal(); rv_list_scrollbar(); InvalidateRect(rv_list, nullptr, FALSE); InvalidateRect(rv_head, nullptr, FALSE); }
-    for (int id : std::initializer_list<int>{IDR_PG0, IDR_PG1}) InvalidateRect(GetDlgItem(cm, id), nullptr, FALSE);
+    for (int id : std::initializer_list<int>{IDR_PG0, IDR_PG1, IDR_PG2}) InvalidateRect(GetDlgItem(cm, id), nullptr, FALSE);
     InvalidateRect(cm, nullptr, TRUE);
 }
 
@@ -241,7 +243,7 @@ static void re_view_apply() {
 static int rv_nav_sel(int id) { return id == IDC_TAB0 ? cm_tab == 0 : id == IDC_TAB2 ? cm_tab == 2 : id == IDC_TAB4 ? cm_tab == 3 : id == IDC_TAB5 ? cm_tab == 4 : id == IDC_TAB6 ? cm_tab == 5 : id == IDC_TAB1 ? cm_tab == 1 && re_view == 0 : cm_tab == 1 && re_view == 1; }
 static bool rv_draw(DRAWITEMSTRUCT* d) {
     int id = (int)d->CtlID;
-    bool nav = id == IDC_TAB0 || id == IDC_TAB1 || id == IDC_TAB2 || id == IDC_TAB3 || id == IDC_TAB4 || id == IDC_TAB5 || id == IDC_TAB6, tab = id == IDR_PG0 || id == IDR_PG1;
+    bool nav = id == IDC_TAB0 || id == IDC_TAB1 || id == IDC_TAB2 || id == IDC_TAB3 || id == IDC_TAB4 || id == IDC_TAB5 || id == IDC_TAB6, tab = id == IDR_PG0 || id == IDR_PG1 || id == IDR_PG2;
     if (!nav && !tab) return false;
     HDC dc = d->hDC; RECT r = d->rcItem;
     bool hot = d->hwndItem == theme_hot;
@@ -265,7 +267,7 @@ static bool rv_draw(DRAWITEMSTRUCT* d) {
         return true;
     }
     FillRect(dc, &r, theme_b_bg);
-    bool on = re_page == id - IDR_PG0;
+    bool on = re_page == (id == IDR_PG2 ? 3 : id - IDR_PG0);
     wchar_t t[64] = L""; GetWindowTextW(d->hwndItem, t, 64);
     rv_text(dc, t, r, on ? THEME_TEXT : hot ? THEME_TEXT : THEME_TEXT2, on ? theme_f_bold : theme_f_normal, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (on) rv_round(dc, r.left + E(10), r.bottom - E(3), r.right - r.left - E(20), E(3), E(3), THEME_ACCENT);

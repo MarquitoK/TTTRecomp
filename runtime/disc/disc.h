@@ -7358,7 +7358,32 @@ int psp_song_play_id(int id) {
     int i = SONG_OLD + k;
     return i < (int)song_defs.size() ? song_defs[(size_t)i].entry : SONG_BASE + k % SONG_OLD;
 }
-int psp_cr_voice(const std::string& name) { auto it = cr_voice_idx.find(lower(name)); return disc_ready && it != cr_voice_idx.end() ? it->second : -1; }
+// a new character without samples in the mod speaks with its own battle voices: 0 = the first intro line with sound, 1 = its taunt (078)
+static int cr_new_voice(int s, int k) {
+    int r = roster::find(s) ? roster::rank(s) : -1;
+    if (r < 0) return -1;
+    auto has = [&](int n) {
+        size_t i = (size_t)roster::voice_entry(r) + (size_t)n;
+        if (i >= disc_pk.size() || !disc_pk[i].folder) return -1;
+        auto it = disc_containers.find(disc_pk[i].key);
+        return it != disc_containers.end() && it->second.type == 5 ? (int)i : -1;
+    };
+    int e = k == 1 ? has(77) : -1;
+    for (int n = 0; e < 0 && n < 30; n++) e = has(n);
+    return e >= 0 ? e : has(77);
+}
+int psp_cr_voice(const std::string& name) {
+    if (!disc_ready) return -1;
+    auto it = cr_voice_idx.find(lower(name));
+    if (it != cr_voice_idx.end()) return it->second;
+    int s = 0, k = 0;
+    return sscanf(name.c_str(), "chara_%d_%d", &s, &k) == 2 ? cr_new_voice(s, k) : -1;
+}
+std::string psp_cr_voice_dir(int idx) {   // the folder psp_lip_dir knows an entry's voice by
+    if (!disc_ready || idx < 0 || idx >= (int)disc_pk.size()) return "";
+    size_t v = lip_wants(disc_pk[(size_t)idx].key);
+    return v == std::string::npos ? "" : lower(disc_pk[(size_t)idx].key.substr(0, v));
+}
 // which voice language serves a Character Reference voice entry now (diagnostic)
 std::string psp_cr_voice_info(int idx) {
     if (!disc_ready || idx < 0 || idx >= (int)disc_pk.size()) return "";
@@ -7554,6 +7579,15 @@ std::string psp_cr_file(const std::string& rel) {
         if (std::filesystem::is_regular_file(std::filesystem::u8path(p), ec)) return p;
     }
     return "";
+}
+std::vector<std::string> psp_cr_files(const std::string& rel) {   // the file in every enabled mod, priority order
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (auto& m : mod_active) {
+        std::string p = mods_root_global + "/" + m.first + "/" + rel;
+        if (std::filesystem::is_regular_file(std::filesystem::u8path(p), ec)) v.push_back(p);
+    }
+    return v;
 }
 // the game's model index is the 0-based entry (index 0x593 = disc_pk[0x593], roster ro_model)
 bool psp_disc_dmg(uint32_t idx, uint32_t* out) {

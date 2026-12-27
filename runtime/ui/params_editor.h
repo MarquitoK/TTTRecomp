@@ -31,8 +31,10 @@ static std::vector<std::string> pe_split(const std::string& s, char c) {
     return v;
 }
 static void pe_load_spec() {
-    if (pe_loaded) return;
-    pe_loaded = true;
+    static int lang = 0;
+    if (pe_loaded && lang == language) return;
+    pe_loaded = true; lang = language;
+    pe_f.clear(); pe_files.clear(); pe_key.clear();
     FILE* f = fopen("../../games/ttt/params.txt", "rb");
     if (!f) return;
     static const char* TN[13] = {"u8", "s8", "s16", "s32", "f32", "bits", "list", "list16", "list32", "char", "hits", "min1", "check"};
@@ -45,7 +47,7 @@ static void pe_load_spec() {
         if (s.empty() || s[0] == '#') continue;
         if (!s.compare(0, 6, "[file ")) { cur = atoi(s.c_str() + 6); pe_files[cur].num = cur; list = false; continue; }
         if (s[0] == '[') { list = s == "[list moves]"; cur = -1; continue; }
-        if (list) { moves.push_back(mw_w(s)); continue; }
+        if (list) { moves.push_back(pe_tr(s)); continue; }
         if (cur < 0) continue;
         PeFile& pf = pe_files[cur];
         if (s.find('|') == std::string::npos) {
@@ -53,13 +55,13 @@ static void pe_load_spec() {
             if (e == std::string::npos) continue;
             std::string k = pe_trim(s.substr(0, e)), v = pe_trim(s.substr(e + 1));
             if (k == "name") pf.name = v;
-            else if (k == "title") pf.title = mw_w(v);
-            else if (k == "item") pf.item = mw_w(v);
+            else if (k == "title") pf.title = pe_tr(v);
+            else if (k == "item") pf.item = pe_tr(v);
             else if (k == "step") { auto t = pe_split(v, ' '); pf.step[0] = (int)strtol(t[0].c_str(), nullptr, 0); pf.step[1] = t.size() > 1 ? (int)strtol(t.back().c_str(), nullptr, 0) : pf.step[0]; }
             else if (k == "items") {
                 if (v == "@moves") pf.items.assign(1, L"@moves");
                 else if (v == "@characters") pf.by_char = true;
-                else if (!v.empty()) for (auto& x : pe_split(v, ',')) pf.items.push_back(mw_w(x));
+                else if (!v.empty()) for (auto& x : pe_split(v, ',')) pf.items.push_back(pe_tr(x));
             }
             continue;
         }
@@ -71,7 +73,7 @@ static void pe_load_spec() {
         for (int t = 0; t < 13; t++) if (p[1] == TN[t]) x.type = t;
         if (x.type < 0) continue;
         for (int g = 0; g < 2; g++) x.off[g] = p[2 + g] == "-" ? -1 : (int)strtol(p[2 + g].c_str(), nullptr, 0);
-        x.key = p[0]; x.sec = p[4]; x.grp = p[5]; x.label = mw_w(p[6]);
+        x.key = p[0]; x.sec = p[4]; x.grp = mw_u8(pe_tr(p[5]).c_str()); x.label = pe_tr(p[6]);
         std::string o = p.size() > 7 ? p[7] : "";
         for (;;) {
             if (!o.compare(0, 5, "step=") || !o.compare(0, 5, "copy=")) {
@@ -85,9 +87,9 @@ static void pe_load_spec() {
             for (auto& it : pe_split(o.substr(5), ',')) {
                 if (it == "@chars") { x.opt.push_back({L"", PE_CHARS}); continue; }
                 size_t e = it.rfind('=');
-                if (e != std::string::npos) x.opt.push_back({mw_w(pe_trim(it.substr(0, e))), strtoll(it.c_str() + e + 1, nullptr, 0)});
+                if (e != std::string::npos) x.opt.push_back({pe_tr(pe_trim(it.substr(0, e))), strtoll(it.c_str() + e + 1, nullptr, 0)});
             }
-        else if (!o.compare(0, 5, "bits:")) for (auto& b : pe_split(o.substr(5), ',')) x.bit.push_back(mw_w(b));
+        else if (!o.compare(0, 5, "bits:")) for (auto& b : pe_split(o.substr(5), ',')) x.bit.push_back(pe_tr(b));
         else if (!o.compare(0, 6, "check:")) x.chk = strtoll(o.c_str() + 6, nullptr, 0);
         pe_key[x.key + (x.off[0] < 0 ? "@ttt" : x.off[1] < 0 ? "@bt3" : "")] = (int)pe_f.size();
         pe_f.push_back(x);
@@ -95,8 +97,8 @@ static void pe_load_spec() {
     fclose(f);
     for (auto& x : pe_files) {
         if (x.second.items.size() == 1 && x.second.items[0] == L"@moves") x.second.items = moves;
-        if (x.second.title.empty()) for (auto& y : pe_f) if (y.file == x.first && y.sec != "-") { x.second.title = mw_w(y.sec); break; }
-        if (x.second.item.empty()) x.second.item = L"Entry";
+        if (x.second.title.empty()) for (auto& y : pe_f) if (y.file == x.first && y.sec != "-") { x.second.title = pe_tr(y.sec); break; }
+        if (x.second.item.empty()) x.second.item = TR(L"Entry");
     }
     printf("roster: params.txt: %d campos, %d archivos\n", (int)pe_f.size(), (int)pe_files.size());
 }
@@ -267,8 +269,8 @@ static int pe_items(int file) {
     if (st > 0) return std::min((int)pf.items.size(), sz / st);
     return (int)pf.items.size();
 }
-static std::wstring pe_item_name(int file, int i) { PeFile& pf = pe_files[file]; return pf.by_char ? mw_w(re_bt3_name(i)) : i < (int)pf.items.size() ? pf.items[i] : L"Entry " + std::to_wstring(i + 1); }
-static std::wstring pe_char_name(long long v) { return v == 255 || v < 0 ? L"None" : v < roster::SYS ? mw_w(re_bt3_name((int)v)) : L"Id " + std::to_wstring(v); }
+static std::wstring pe_item_name(int file, int i) { PeFile& pf = pe_files[file]; return pf.by_char ? mw_w(re_bt3_name(i)) : i < (int)pf.items.size() ? pf.items[i] : TR(L"Entry ") + std::to_wstring(i + 1); }
+static std::wstring pe_char_name(long long v) { return v == 255 || v < 0 ? TR(L"None") : v < roster::SYS ? mw_w(re_bt3_name((int)v)) : L"Id " + std::to_wstring(v); }
 
 // ---------------- card view (painted; menus, the character picker and an inline box for numbers) ----------------
 enum { EL_CARD, EL_LABEL, EL_NOTE, EL_CHAR, EL_LIST, EL_NUM, EL_TOGGLE, EL_SWATCH, EL_CHIP, EL_SLIDER, EL_EXPAND, EL_COST, EL_PLAY, EL_VSNUM };
@@ -298,7 +300,7 @@ static std::string* pe_ref_of(int slot, bool make) {
 }
 static int pe_key_sys(const std::string& k) { for (auto& c : re_chars) if (c.keyed && roster::low(c.id) == roster::low(k)) return c.sysid; return -1; }
 static std::wstring pe_ref_name(const std::string& k) {
-    if (k == "none") return L"None";
+    if (k == "none") return TR(L"None");
     int s = pe_key_sys(k);
     if (s >= 0) return mw_w(re_label(s));
     char* e = nullptr; long v = strtol(k.c_str(), &e, 10);
@@ -348,11 +350,11 @@ static std::wstring pe_val_text(const PeField& x, int item, long long v) {
         std::vector<PeOpt> ex;
         pe_sup_add(x, ex);
         for (auto& o : ex) if (o.v == v) return o.t;
-        return L"Value " + std::to_wstring(v);
+        return TR(L"Value ") + std::to_wstring(v);
     }
     return std::to_wstring(v);
 }
-static std::wstring pe_cost_text(long long v) { return v == 0 ? L"No cost" : std::to_wstring(v) + (v == 1 ? L" bar" : L" bars"); }
+static std::wstring pe_cost_text(long long v) { return v == 0 ? TR(L"No cost") : std::to_wstring(v) + (v == 1 ? TR(L" bar") : TR(L" bars")); }
 
 // layout helpers
 static int pe_y = 0, pe_card_top = 0;
@@ -364,9 +366,9 @@ static PeEl& pe_add(int kind, int x, int y, int w, int h, const std::wstring& t 
 static void pe_card_begin(int k, const std::wstring& hint = L"", int expand_tag = 0, bool open = false) {
     pe_card_top = pe_y;
     pe_card_y.push_back(pe_y);
-    PeEl& c = pe_add(EL_CARD, 0, pe_y, PE_W, 0, PE_CARDS[k]);
+    PeEl& c = pe_add(EL_CARD, 0, pe_y, PE_W, 0, TR(PE_CARDS[k]));
     c.hint = hint;
-    if (expand_tag) { PeEl& e = pe_add(EL_EXPAND, PE_W - 150, pe_y + 10, 136, 24, expand_tag == 3 ? (open ? L"Hide" : L"Show") : open ? L"Fewer options" : L"More options"); e.tag = expand_tag; e.on = open; }
+    if (expand_tag) { PeEl& e = pe_add(EL_EXPAND, PE_W - 150, pe_y + 10, 136, 24, expand_tag == 3 ? (open ? TR(L"Hide") : TR(L"Show")) : open ? TR(L"Fewer options") : TR(L"More options")); e.tag = expand_tag; e.on = open; }
     pe_y += 46;
 }
 static void pe_card_end() {
@@ -407,14 +409,14 @@ static void pe_layout() {
         snprintf(k, sizeof(k), "tf%d", i);
         int fi = pe_fk(k);
         if (fi < 0) continue;
-        pe_add(EL_LABEL, 18, pe_y, 150, 28, L"Transformation " + std::to_wstring(i), fi);
+        pe_add(EL_LABEL, 18, pe_y, 150, 28, TR(L"Transformation ") + std::to_wstring(i), fi);
         pe_add(EL_CHAR, 196, pe_y + 1, 300, 26, L"", fi);
         snprintf(k, sizeof(k), "tf%d_cost", i);
         int fc = pe_fk(k);
         if (fc >= 0) pe_add(EL_COST, 506, pe_y + 1, 150, 26, L"", fc);
         pe_y += 34;
         if (pe_more_tf) {
-            for (auto& d : {std::make_pair("_kind", L"Kind"), std::make_pair("_aura", L"Aura effect"), std::make_pair("_assist", L"Assist")}) {
+            for (auto& d : {std::make_pair("_kind", TR(L"Kind")), std::make_pair("_aura", TR(L"Aura effect")), std::make_pair("_assist", TR(L"Assist"))}) {
                 snprintf(k, sizeof(k), "tf%d%s", i, d.first);
                 int f2 = pe_fk(k);
                 if (f2 < 0) continue;
@@ -426,8 +428,8 @@ static void pe_layout() {
             pe_y += 6;
         }
     }
-    pe_row(L"Next form", pe_fk("tf_next"), 0, EL_LIST, 300);
-    if (pe_more_tf) { int fb = pe_fk("tf_bonus"); if (fb >= 0) { pe_add(EL_NOTE, 18, pe_y, 300, 22, L"Bonus when transforming or fusing"); pe_y += 26; std::vector<std::tuple<const char*, int, const wchar_t*>> v; for (int b = 0; b < 8 && b < (int)pe_f[fb].bit.size(); b++) v.emplace_back("tf_bonus", b, pe_f[fb].bit[b].c_str()); pe_toggles(v, 0); } }
+    pe_row(TR(L"Next form"), pe_fk("tf_next"), 0, EL_LIST, 300);
+    if (pe_more_tf) { int fb = pe_fk("tf_bonus"); if (fb >= 0) { pe_add(EL_NOTE, 18, pe_y, 300, 22, TR(L"Bonus when transforming or fusing")); pe_y += 26; std::vector<std::tuple<const char*, int, const wchar_t*>> v; for (int b = 0; b < 8 && b < (int)pe_f[fb].bit.size(); b++) v.emplace_back("tf_bonus", b, pe_f[fb].bit[b].c_str()); pe_toggles(v, 0); } }
     pe_card_end();
     // fusions
     pe_card_begin(1, L"", 2, pe_more_fu);
@@ -435,12 +437,12 @@ static void pe_layout() {
         snprintf(k, sizeof(k), "fu%d", i);
         int fr = pe_fk(k);
         if (fr < 0) continue;
-        pe_add(EL_LABEL, 18, pe_y, 80, 28, L"Fusion " + std::to_wstring(i), fr);
+        pe_add(EL_LABEL, 18, pe_y, 80, 28, TR(L"Fusion ") + std::to_wstring(i), fr);
         pe_add(EL_CHAR, 100, pe_y + 1, 190, 26, L"", fr);
         snprintf(k, sizeof(k), "fu%d_type", i);
         int ft = pe_fk(k);
         if (ft >= 0) pe_add(EL_LIST, 298, pe_y + 1, 112, 26, L"", ft);
-        pe_add(EL_NOTE, 418, pe_y, 34, 28, L"with");
+        pe_add(EL_NOTE, 418, pe_y, 34, 28, TR(L"with"));
         snprintf(k, sizeof(k), pe_game ? "fu%d_t1" : "fu%d_p", i);
         int fp = pe_fk(k);
         if (fp >= 0) pe_add(EL_CHAR, 452, pe_y + 1, 120, 26, L"", fp);
@@ -455,7 +457,7 @@ static void pe_layout() {
                 snprintf(k, sizeof(k), (pe_game ? more : more3)[m][0], i);
                 int f2 = pe_fk(k);
                 if (f2 < 0) continue;
-                PeEl& l = pe_add(EL_NOTE, 40, pe_y, 150, 26, mw_w((pe_game ? more : more3)[m][1]), f2);
+                PeEl& l = pe_add(EL_NOTE, 40, pe_y, 150, 26, mw_w(TR8((pe_game ? more : more3)[m][1])), f2);
                 l.on = pe_varies(pe_f[f2], 0);
                 pe_add(pe_f[f2].type == PT_CHAR ? EL_CHAR : EL_LIST, 196, pe_y + 1, 300, 24, L"", f2);
                 pe_y += 30;
@@ -486,30 +488,30 @@ static void pe_layout() {
         for (int i = 0; i < n; i++) { std::wstring t = pe_item_name(23, i); int w = 26 + (int)t.size() * 7; PeEl& c = pe_add(EL_CHIP, x, pe_y, w, 28, t); c.tag = 23; c.item = i; c.on = i == pe_attack; x += w + 8; }
         pe_y += 42;
         int a = pe_attack;
-        pe_row(L"Type", pe_fk("a13e"), a, EL_LIST, 300);
-        pe_row(L"Damage", pe_fk("a184"), a, EL_SLIDER, 460, 0, 20000);
-        pe_row(L"Damage when blocked", pe_fk("a190"), a, EL_SLIDER, 460, 0, 20000);
-        pe_row(L"Ki cost", pe_fk("a19c"), a, EL_SLIDER, 460, 0, 200000);
-        pe_row(L"Hits", pe_fk("a09c"), a, EL_NUM, 88);
-        pe_toggles({{"af02", 5, L"Destroys planet"}, {"af0e", 1, L"Minigame"}, {"af0e", 3, L"Breaks rival costume"}, {"af0d", 5, L"Breaks own costume"},
-                    {"af0d", 6, L"Rival falls to the ground"}, {"af0c", 0, L"Unblockable"}, {"af0d", 7, L"Kaioken effect"}}, a);
-        pe_row(L"Rush speed", pe_fk("a1fc"), a, EL_SLIDER, 460, 0, 1000);
-        pe_row(L"Rush distance", pe_fk("a024"), a, EL_SLIDER, 460, 0, 100);
-        pe_row(L"Partner", pe_fk(pe_game ? "apt208" : "ap208"), a, EL_LIST, 300);
-        pe_row(L"Partner, 2nd color", pe_fk(pe_game ? "apt20e" : "ap20e"), a, EL_LIST, 300);
+        pe_row(TR(L"Type"), pe_fk("a13e"), a, EL_LIST, 300);
+        pe_row(TR(L"Damage"), pe_fk("a184"), a, EL_SLIDER, 460, 0, 20000);
+        pe_row(TR(L"Damage when blocked"), pe_fk("a190"), a, EL_SLIDER, 460, 0, 20000);
+        pe_row(TR(L"Ki cost"), pe_fk("a19c"), a, EL_SLIDER, 460, 0, 200000);
+        pe_row(TR(L"Hits"), pe_fk("a09c"), a, EL_NUM, 88);
+        pe_toggles({{"af02", 5, TR(L"Destroys planet")}, {"af0e", 1, TR(L"Minigame")}, {"af0e", 3, TR(L"Breaks rival costume")}, {"af0d", 5, TR(L"Breaks own costume")},
+                    {"af0d", 6, TR(L"Rival falls to the ground")}, {"af0c", 0, TR(L"Unblockable")}, {"af0d", 7, TR(L"Kaioken effect")}}, a);
+        pe_row(TR(L"Rush speed"), pe_fk("a1fc"), a, EL_SLIDER, 460, 0, 1000);
+        pe_row(TR(L"Rush distance"), pe_fk("a024"), a, EL_SLIDER, 460, 0, 100);
+        pe_row(TR(L"Partner"), pe_fk(pe_game ? "apt208" : "ap208"), a, EL_LIST, 300);
+        pe_row(TR(L"Partner, 2nd color"), pe_fk(pe_game ? "apt20e" : "ap20e"), a, EL_LIST, 300);
         pe_card_end();
     } else pe_card_y.push_back(pe_y);
     // movement
     pe_card_begin(4);
-    pe_row(L"Movement speed", pe_fk("v00"), 0, EL_SLIDER, 460, 0, 100);
-    pe_row(L"Dash speed", pe_fk("v10"), 0, EL_SLIDER, 460, 0, 300);
-    pe_row(L"Dragon dash speed", pe_fk("v18"), 0, EL_SLIDER, 460, 0, 400);
-    pe_row(L"Rush-in distance", pe_fk("v28"), 0, EL_SLIDER, 460, 0, 100);
-    pe_row(L"Jump height", pe_fk("v5c"), 0, EL_SLIDER, 460, 0, 20);
-    pe_row(L"Z-Burst dash speed", pe_fk("v4c"), 0, EL_SLIDER, 460, 0, 800);
+    pe_row(TR(L"Movement speed"), pe_fk("v00"), 0, EL_SLIDER, 460, 0, 100);
+    pe_row(TR(L"Dash speed"), pe_fk("v10"), 0, EL_SLIDER, 460, 0, 300);
+    pe_row(TR(L"Dragon dash speed"), pe_fk("v18"), 0, EL_SLIDER, 460, 0, 400);
+    pe_row(TR(L"Rush-in distance"), pe_fk("v28"), 0, EL_SLIDER, 460, 0, 100);
+    pe_row(TR(L"Jump height"), pe_fk("v5c"), 0, EL_SLIDER, 460, 0, 20);
+    pe_row(TR(L"Z-Burst dash speed"), pe_fk("v4c"), 0, EL_SLIDER, 460, 0, 800);
     pe_card_end();
     // interactions
-    pe_card_begin(5, L"Lines against a rival in the intro and at victory");
+    pe_card_begin(5, TR(L"Lines against a rival in the intro and at victory"));
     {
         int fi = pe_fk("vs_intro"), fw = pe_fk("vs_win"), n = pe_items(21);
         if (fi >= 0 && n > 0) {
@@ -538,16 +540,16 @@ static void pe_layout() {
             }
             int w = 120;
             if (x + w > PE_W - 14) { x = 18; pe_y += 34; }
-            PeEl& add = pe_add(EL_CHIP, x, pe_y, w, 28, L"+ Other rival"); add.tag = 210;
+            PeEl& add = pe_add(EL_CHIP, x, pe_y, w, 28, TR(L"+ Other rival")); add.tag = 210;
             pe_y += 42;
             std::vector<std::string> vn, vi;
             psp_voice_packs(&vn, &vi, 0);
             if (pe_vlang < 0 || pe_vlang > (int)vn.size()) { pe_vlang = 0; std::string cur = psp_voice_current(); for (size_t k = 0; k < vi.size(); k++) if (vi[k] == cur) pe_vlang = (int)k + 1; }
             if (!vn.empty()) {
-                pe_add(EL_LABEL, 18, pe_y, 170, 28, L"Voice language");
+                pe_add(EL_LABEL, 18, pe_y, 170, 28, TR(L"Voice language"));
                 int vx = 196;
                 for (int k = 0; k <= (int)vn.size(); k++) {
-                    std::wstring t = k ? mw_w(vn[k - 1]) : L"Game";
+                    std::wstring t = k ? mw_w(vn[k - 1]) : TR(L"Game");
                     int w = 26 + (int)t.size() * 7;
                     PeEl& c = pe_add(EL_CHIP, vx, pe_y, w, 28, t); c.tag = 22; c.item = k; c.on = k == pe_vlang;
                     vx += w + 8;
@@ -557,29 +559,29 @@ static void pe_layout() {
             int ry = pe_y;
             if (pe_rival >= roster::SYS) {   // a rival with a key: lines kept in roster.txt
                 for (int v = 0; v < 2; v++) {
-                    pe_add(EL_LABEL, 18, pe_y, 170, 28, v ? L"Victory line" : L"Intro line");
+                    pe_add(EL_LABEL, 18, pe_y, 170, 28, v ? TR(L"Victory line") : TR(L"Intro line"));
                     PeEl& b = pe_add(EL_VSNUM, 196, pe_y + 1, 88, 26); b.tag = v;
                     PeEl& p = pe_add(EL_PLAY, 292, pe_y + 1, 34, 26); p.tag = 100 + v;
                     pe_y += 34;
                 }
                 ry = -1;
             }
-            if (ry >= 0) pe_row(L"Intro line", fi, pe_rival, EL_NUM, 88);
+            if (ry >= 0) pe_row(TR(L"Intro line"), fi, pe_rival, EL_NUM, 88);
             if (ry >= 0 && pe_y > ry) {
                 pe_add(EL_PLAY, 292, ry + 1, 34, 26, L"", fi, pe_rival);
                 int ft = pe_fk("vs_first");
-                if (ft >= 0 && pe_fits(pe_f[ft], pe_rival)) { PeEl& t = pe_add(EL_TOGGLE, 344, ry + 1, 34 + 17 * 7, 26, L"Rival talks first", ft, pe_rival); t.bit = 0; }
+                if (ft >= 0 && pe_fits(pe_f[ft], pe_rival)) { PeEl& t = pe_add(EL_TOGGLE, 344, ry + 1, 34 + 17 * 7, 26, TR(L"Rival talks first"), ft, pe_rival); t.bit = 0; }
             }
             if (ry >= 0) {
                 ry = pe_y;
-                pe_row(L"Victory line", fw, pe_rival, EL_NUM, 88);
+                pe_row(TR(L"Victory line"), fw, pe_rival, EL_NUM, 88);
                 if (pe_y > ry) pe_add(EL_PLAY, 292, ry + 1, 34, 26, L"", fw, pe_rival);
             }
-        } else { pe_add(EL_NOTE, 18, pe_y, 600, 26, L"This character has no interactions file."); pe_y += 32; }
+        } else { pe_add(EL_NOTE, 18, pe_y, 600, 26, TR(L"This character has no interactions file.")); pe_y += 32; }
     }
     pe_card_end();
     // advanced
-    pe_card_begin(6, L"Every parameter, by file", 3, pe_adv_open);
+    pe_card_begin(6, TR(L"Every parameter, by file"), 3, pe_adv_open);
     if (pe_adv_open) {
         if (!pe_file(pe_vcol(), pe_adv_file)) for (auto& x : pe_files) if (pe_file(pe_vcol(), x.first)) { pe_adv_file = x.first; break; }
         PeEl& f = pe_add(EL_LIST, 18, pe_y, 260, 26, L""); f.tag = 300;
@@ -665,7 +667,7 @@ static void pe_paint(HDC dc, RECT cr) {
                 if (!e.on) { pe_text(dc, e.t, r, c, e.tag == 1 ? theme_f_bold : theme_f_normal); break; }
                 RECT a = {r.left, r.top - E(3), r.right, r.top + E(15)}, v = {r.left, r.top + E(13), r.right, r.top + E(31)};
                 pe_text(dc, e.t, a, c, theme_f_normal);
-                pe_text(dc, L"varies by color", v, THEME_LINK, theme_f_normal);
+                pe_text(dc, TR(L"varies by color"), v, THEME_LINK, theme_f_normal);
                 break;
             }
             case EL_CHAR: case EL_LIST: case EL_COST: {
@@ -687,7 +689,7 @@ static void pe_paint(HDC dc, RECT cr) {
                 pe_round(dc, x, y, w, h, E(8), THEME_FIELD, hot ? THEME_ACCENT : THEME_BORDER);
                 if (i == pe_box_el) break;
                 long long v = pe_get(*f, e.item);
-                std::wstring t = (f->key == "vs_intro" || f->key == "vs_win") && v == 255 ? L"None" : pe_val_text(*f, e.item, v);
+                std::wstring t = (f->key == "vs_intro" || f->key == "vs_win") && v == 255 ? TR(L"None") : pe_val_text(*f, e.item, v);
                 RECT tr = {x + E(10), y, x + w - E(8), y + h};
                 pe_text(dc, t, tr, pe_changed(*f, e.item) ? THEME_ACCENT : THEME_TEXT, theme_f_normal);
                 break;
@@ -717,7 +719,7 @@ static void pe_paint(HDC dc, RECT cr) {
                 if (i == pe_box_el) break;
                 long long v = pe_vs_get(e.tag == 1);
                 RECT tr = {x + E(10), y, x + w - E(8), y + h};
-                pe_text(dc, v == 255 ? L"None" : std::to_wstring(v), tr, v == 255 ? THEME_TEXT : THEME_ACCENT, theme_f_normal);
+                pe_text(dc, v == 255 ? TR(L"None") : std::to_wstring(v), tr, v == 255 ? THEME_TEXT : THEME_ACCENT, theme_f_normal);
                 break;
             }
             case EL_PLAY: {
@@ -778,7 +780,7 @@ static void pe_box_close(bool keep) {
         std::wstring s = t;
         while (!s.empty() && s.back() == L' ') s.pop_back();
         wchar_t* end = nullptr;
-        if ((x.key == "vs_intro" || x.key == "vs_win") && (s.empty() || s == L"None")) pe_put(x, pe_els[i].item, 255);
+        if ((x.key == "vs_intro" || x.key == "vs_win") && (s.empty() || s == TR(L"None"))) pe_put(x, pe_els[i].item, 255);
         else if (x.type == PT_F32) { float v = wcstof(s.c_str(), &end); if (end != s.c_str() && !*end) { uint32_t u; memcpy(&u, &v, 4); pe_put(x, pe_els[i].item, u); } }
         else {
             long long v = wcstoll(s.c_str(), &end, 10);
@@ -846,10 +848,10 @@ static int pe_pick_char(const std::wstring& title, bool none = true, bool keyed 
 static void pe_play(const PeEl& e) {
     long long v = e.field >= 0 ? pe_get(pe_f[e.field], e.item) : 255;
     if (e.field < 0) v = pe_vs_get(e.tag == 101);
-    if (v == 255) { cm_notify(L"None: the game plays one of its generic lines"); return; }
+    if (v == 255) { cm_notify(TR(L"None: the game plays one of its generic lines")); return; }
     std::string p = psp_voice_wav(pe_s, (int)v + 6, pe_vlang);
     printf("roster: voz de prueba de %d, linea %lld, idioma %d: %s\n", pe_s, v, pe_vlang, p.empty() ? "sin archivo" : p.c_str());
-    if (p.empty()) { cm_notify(L"This line has no audio file in this language"); return; }
+    if (p.empty()) { cm_notify(TR(L"This line has no audio file in this language")); return; }
     PlaySoundW(mw_w(p).c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
 }
 static void pe_click(int i, POINT scr, int mx) {
@@ -857,7 +859,7 @@ static void pe_click(int i, POINT scr, int mx) {
     switch (e.kind) {
         case EL_CHAR: {
             int slot = pe_ref_slot(pe_f[e.field]);
-            int s = pe_pick_char(L"Character", true, slot >= 0);
+            int s = pe_pick_char(TR(L"Character"), true, slot >= 0);
             if (s < 0) break;
             bool key = s >= roster::SYS && s != 255;
             if (std::string* rk = pe_ref_of(slot, key)) *rk = key ? re_find(s)->id : "";
@@ -892,7 +894,7 @@ static void pe_click(int i, POINT scr, int mx) {
         case EL_VSNUM: {
             long long v = pe_vs_get(e.tag == 1);
             pe_box_el = i;
-            pe_box = CreateWindowExW(0, L"EDIT", (v == 255 ? std::wstring(L"None") : std::to_wstring(v)).c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, E(e.x + 8), E(e.y + 4) - pe_scroll, E(e.w - 14), E(e.h - 8), pe_view, nullptr, GetModuleHandle(nullptr), nullptr);
+            pe_box = CreateWindowExW(0, L"EDIT", (v == 255 ? std::wstring(TR(L"None")) : std::to_wstring(v)).c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, E(e.x + 8), E(e.y + 4) - pe_scroll, E(e.w - 14), E(e.h - 8), pe_view, nullptr, GetModuleHandle(nullptr), nullptr);
             SendMessageW(pe_box, WM_SETFONT, (WPARAM)theme_f_normal, TRUE);
             SendMessageW(pe_box, EM_SETSEL, 0, -1);
             SetFocus(pe_box);
@@ -902,7 +904,7 @@ static void pe_click(int i, POINT scr, int mx) {
         case EL_NUM: {
             const PeField& x = pe_f[e.field];
             long long v = pe_get(x, e.item);
-            std::wstring t = (x.key == "vs_intro" || x.key == "vs_win") && v == 255 ? L"None" : pe_val_text(x, e.item, v);
+            std::wstring t = (x.key == "vs_intro" || x.key == "vs_win") && v == 255 ? TR(L"None") : pe_val_text(x, e.item, v);
             pe_box_el = i;
             pe_box = CreateWindowExW(0, L"EDIT", t.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, E(e.x + 8), E(e.y + 4) - pe_scroll, E(e.w - 14), E(e.h - 8), pe_view, nullptr, GetModuleHandle(nullptr), nullptr);
             SendMessageW(pe_box, WM_SETFONT, (WPARAM)theme_f_normal, TRUE);
@@ -998,12 +1000,12 @@ static void pe_view_create() {   // in the creator, where the cell grid is; show
 static void pe_side_info() {
     int s = pe_s;
     std::string t;
-    if (re_find(s)) t = "Saved in this mod's character folder.";
-    else t = "Original character: the changes are saved in your mod, never in the game.";
+    if (re_find(s)) t = TR8("Saved in this mod's character folder.");
+    else t = TR8("Original character: the changes are saved in your mod, never in the game.");
     int c = pe_count(s);
-    if (c) t += "\nChanged: " + std::to_string(c) + (c == 1 ? " value byte." : " value bytes.");
+    if (c) t += TR8("\nChanged: ") + std::to_string(c) + (c == 1 ? TR8(" value byte.") : TR8(" value bytes."));
     re_set_text(IDR_PINFO, t);
-    re_set_text(IDR_PCNAME, pe_col < 0 ? "All colors" : "Color " + std::to_string(pe_col + 1));
+    re_set_text(IDR_PCNAME, pe_col < 0 ? TR8("All colors") : "Color " + std::to_string(pe_col + 1));
     EnableWindow(GetDlgItem(cm, IDR_PUNDO), c > 0);
 }
 static void pe_panel(int s) {
@@ -1020,12 +1022,12 @@ static void pe_panel(int s) {
     re_show(IDR_PINFO, page && s >= -1 && !view);
     for (int id : {IDR_PCPREV, IDR_PCNAME, IDR_PCNEXT, IDR_PUNDO}) re_show(id, view && (id != IDR_PCPREV && id != IDR_PCNEXT ? true : pe_cols_now.size() > 1));
     re_show(IDR_PCNAME, view);
-    for (int i = 0; i < 7; i++) { re_show(IDR_PS0 + i, view); SetWindowTextW(GetDlgItem(cm, IDR_PS0 + i), PE_CARDS[i]); }
+    for (int i = 0; i < 7; i++) { re_show(IDR_PS0 + i, view); SetWindowTextW(GetDlgItem(cm, IDR_PS0 + i), TR(PE_CARDS[i])); }
     for (int i = 7; i < 16; i++) re_show(IDR_PS0 + i, false);
     if (!page) return;
-    if (s < 0) re_set_text(IDR_PINFO, s == -1 ? "Random has no parameters." : "Select a character.");
+    if (s < 0) re_set_text(IDR_PINFO, s == -1 ? TR8("Random has no parameters.") : TR8("Select a character."));
     else if (!on) re_set_text(IDR_PINFO, "");
-    else if (pe_base.empty() || s != pe_s) re_set_text(IDR_PINFO, "Its colors are closed paks. Save the mod once so they are installed as folders, then edit its parameters here.");
+    else if (pe_base.empty() || s != pe_s) re_set_text(IDR_PINFO, TR8("Its colors are closed paks. Save the mod once so they are installed as folders, then edit its parameters here."));
     else pe_side_info();
 }
 static void pe_side_cmd(int id) {
@@ -1067,14 +1069,14 @@ static bool pe_export(const ReAdd& add, int& files, std::wstring& err) {
                     std::vector<uint8_t> o = d;
                     for (int lv : {-1, c.j}) { auto a = ce.second.find(lv); if (a == ce.second.end()) continue; auto f = a->second.find(num); if (f != a->second.end()) for (auto& x : f->second) if (x.first < (int)o.size()) o[x.first] = x.second; }
                     files++; written++;
-                    if (!add(c.out + "/" + name, o)) { err = L"Cannot write the parameters of " + mw_w(re_label(s)); return false; }
+                    if (!add(c.out + "/" + name, o)) { err = TR(L"Cannot write the parameters of ") + mw_w(re_label(s)); return false; }
                     continue;
                 }
                 std::vector<uint8_t> o = d;
                 for (int lv : {-1, c.j}) { auto a = ce.second.find(lv); if (a == ce.second.end()) continue; auto f = a->second.find(num); if (f != a->second.end()) for (auto& b : f->second) if (b.first < (int)o.size()) o[b.first] = b.second; }
                 if (o == d) continue;
                 files++; written++;
-                if (!add(c.out + "/" + name, o)) { err = L"Cannot write the parameters of " + mw_w(re_label(s)); return false; }
+                if (!add(c.out + "/" + name, o)) { err = TR(L"Cannot write the parameters of ") + mw_w(re_label(s)); return false; }
             }
         printf("roster: parametros de %s: %d archivos escritos en %d colores\n", re_label(s).c_str(), written, (int)cols.size());
     }

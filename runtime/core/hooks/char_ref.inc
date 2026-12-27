@@ -4,6 +4,9 @@ uint32_t psp_map_buf_size();
 int psp_cr_pak();
 std::string psp_cr_file(const std::string& rel);
 int psp_cr_voice(const std::string& name);
+std::string psp_cr_voice_dir(int idx);
+std::vector<std::string> psp_cr_files(const std::string& rel);
+#include "disc/charref_def.h"
 std::string psp_cr_voice_info(int idx);
 int psp_cr_big(int sysid);
 bool psp_disc_blink(uint32_t idx);
@@ -56,7 +59,7 @@ static int cr_swap = 0;   // item that left as 7
 static int cr_phase = CP_LOAD, cr_cursor = 0, cr_row = 0, cr_scroll = 0, cr_pose = 0, cr_blink = 120, cr_rowst[5];
 
 struct CrTexts { std::vector<std::string> name, form, voice, profile, comment; std::vector<int> first, count, pose; };
-static CrTexts cr_tx;
+static CrTexts cr_tx, cr_tx0;   // cr_tx0: as read, before the new characters and the texts of other mods
 static int cr_tx_lang = -1;
 static uint32_t cr_fno = 0, cr_seen = 0, cr_ups = 0, cr_draws = 0;
 static bool cr_self = false, cr_talk = false;
@@ -67,7 +70,7 @@ static int cr_vsys = -1;   // character of a select voice (its model moves the m
 
 // voices: AT3 entries of the mod played like the game's voices (category 1, stream 1: voices volume and voice language packs)
 static const uint32_t CR_SND = 0x08A78EE8u;   // holds the sound manager
-static std::string cr_vname;
+static std::string cr_vname, cr_vdir;   // cr_vdir: folder of the sample that plays, for the lip sync
 static bool cr_vkill = false, cr_vseen = false;
 static int cr_vwait = 0;
 static void cr_vstop() { if (cr_vplay) cr_vkill = true; cr_vplay = false; cr_vend = false; cr_vreq = -1; cr_vkind = 0; cr_vname.clear(); }
@@ -109,6 +112,7 @@ static void cr_vtick(const Ctx& c) {
             c2.r[4] = mgr; c2.r[5] = 1; c2.r[6] = 1; c2.r[7] = (uint32_t)idx; c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
             psp_call(c2, 0x0883A430u);
             cr_vplay = true; cr_vseen = false; cr_vwait = 0;
+            cr_vdir = psp_cr_voice_dir(idx);
             if (logs++ < 24) printf("cr: voz %s (entrada %d, %s)\n", cr_vname.c_str(), idx, psp_cr_voice_info(idx).c_str());
         } else {
             cr_vkind = 0;
@@ -155,12 +159,13 @@ static void cr_setup() {
 
 static bool cr_on() { return psp_cr_pak() >= 0; }
 
+static int cr_tx_base = 0;   // comments of the file; the generic ones for new characters go after them
 // CharRef/<lang>.txt: key.index=value, \n escaped
 static void cr_texts(uint32_t lang) {
     int li = mpm_li(lang);
     if (cr_tx_lang == li) return;
     cr_tx_lang = li;
-    cr_tx = CrTexts{};
+    cr_tx = cr_tx0 = CrTexts{}; cr_tx_base = 0;
     static const char* L[2] = {"en", "es"};
     std::string path = psp_cr_file(std::string("CharRef/") + L[li] + ".txt");
     if (path.empty()) path = psp_cr_file("CharRef/es.txt");
@@ -195,13 +200,84 @@ static void cr_texts(uint32_t lang) {
         else if (key == "pose") puti(cr_tx.pose, i, atoi(v.c_str()));
     }
     fclose(f);
+    cr_tx_base = (int)cr_tx.comment.size();
+    cr_tx0 = cr_tx;
     printf("cr: textos %s: %d nombres, %d perfiles, %d comentarios\n", path.c_str(), (int)cr_tx.name.size(), (int)cr_tx.profile.size(), (int)cr_tx.comment.size());
+}
+
+static int cr_all() { int n = (int)cr_tx.profile.size(); return n > 0 ? n : (int)cr_tx.name.size(); }
+// new characters (ids from 161): name and form from the roster, one of three generic comments of Chi-Chi, without voice
+static std::vector<int> cr_new_ids(uint32_t lang) {
+    static const char* T[2][3] = {
+        {"Oh, a new face! I don't know much about this one yet, but I bet Goku already wants to fight!",
+         "Where did this one come from? There's nothing in my notes, but that power is hard to miss!",
+         "More and more people show up to fight! I hope someone stays to help me with dinner."},
+        {"\u00A1Oh, una cara nueva! Todav\u00EDa no s\u00E9 mucho de este personaje, \u00A1pero seguro que Goku ya quiere pelear!",
+         "\u00BFDe d\u00F3nde habr\u00E1 salido? No tengo nada en mis apuntes, \u00A1pero se nota que tiene mucho poder!",
+         "\u00A1Cada vez llega m\u00E1s gente a pelear! Espero que alguien se quede a ayudarme con la cena."}};
+    std::vector<int> ids;
+    int l = mpm_li(lang), base = std::max(9, cr_tx_base);
+    auto add = [&](const roster::Char& c) { if (roster::keyed(c.sysid) && std::find(ids.begin(), ids.end(), c.sysid) == ids.end()) ids.push_back(c.sysid); };
+    for (auto& c : roster::defs().chars) {
+        if (roster::keyed(c.parent)) continue;
+        add(c);
+        for (auto& k : roster::defs().chars) if (k.parent == c.sysid) add(k);   // its transformations right after
+    }
+    for (auto& c : roster::defs().chars) add(c);
+    if (ids.empty()) return ids;
+    size_t n = (size_t)std::max(roster::ALL, cr_all());
+    cr_tx.name.resize(n); cr_tx.form.resize(n); cr_tx.voice.resize(n); cr_tx.profile.resize(n); cr_tx.first.resize(n); cr_tx.count.resize(n, 1);
+    cr_tx.comment.resize((size_t)base + 3); cr_tx.pose.resize((size_t)base - 9 + 3);
+    for (int k = 0; k < 3; k++) { cr_tx.comment[(size_t)(base + k)] = T[l][k]; cr_tx.pose[(size_t)(base - 9 + k)] = k & 1; }
+    for (int s : ids) {
+        const roster::Char& c = *roster::find(s);
+        size_t i = (size_t)s;
+        cr_tx.name[i] = !c.name[l].empty() ? c.name[l] : !c.name[0].empty() ? c.name[0] : c.key;
+        cr_tx.form[i] = c.form >= 0 ? roster::form_text(c.form, l) : c.form == -1 ? "" : c.form_old[l];
+        cr_tx.voice[i] = "-";
+        cr_tx.profile[i] = (l ? "Personaje agregado por el mod " : "Character added by the mod ") + c.mod + ".";
+        cr_tx.first[i] = base - 9 + s % 3;
+        cr_tx.count[i] = 1;
+    }
+    return ids;
+}
+
+// texts given by the mods (CharRef/characters.txt, mod creator): the first enabled mod that has one wins; a new character without
+// the language takes the other one. A comment of its own has no voice
+static void cr_custom(uint32_t lang) {
+    int l = mpm_li(lang), n = 0;
+    std::set<std::pair<int, int>> done;
+    for (auto& path : psp_cr_files("CharRef/characters.txt")) for (auto& e : charref::read(path)) {
+        int s = -1;
+        bool num = !e.id.empty() && e.id.find_first_not_of("0123456789") == std::string::npos;
+        if (e.orig) {
+            s = num ? atoi(e.id.c_str()) : -1;
+            for (auto& r : roster::defs().renames) if (r.sysid == s && r.newid >= 0) { s = r.newid; break; }
+        } else for (auto& c : roster::defs().chars) if (num ? c.sysid == atoi(e.id.c_str()) : !c.key.empty() && roster::low(c.key) == roster::low(e.id)) s = c.sysid;
+        if (s < 0 || s >= roster::ALL) continue;
+        size_t i = (size_t)s, z = std::max((size_t)roster::ALL, cr_tx.profile.size());
+        cr_tx.voice.resize(z); cr_tx.profile.resize(z); cr_tx.first.resize(z); cr_tx.count.resize(z, 1);
+        for (int k = 0; k < charref::KINDS; k++) {
+            const std::string& v = !e.x.t[k][l].empty() || !roster::keyed(s) ? e.x.t[k][l] : e.x.t[k][1 - l];
+            if (v.empty() || !done.insert({s, k}).second) continue;
+            n++;
+            if (k == charref::VOICE) cr_tx.voice[i] = v;
+            else if (k == charref::PROFILE) cr_tx.profile[i] = v;
+            else {
+                std::vector<std::string> pg = charref::pages(v);
+                size_t at = std::max((size_t)std::max(9, cr_tx_base), cr_tx.comment.size());
+                cr_tx.comment.resize(at + pg.size()); cr_tx.pose.resize(at - 9 + pg.size());
+                for (size_t p = 0; p < pg.size(); p++) { cr_tx.comment[at + p] = pg[p]; cr_tx.pose[at - 9 + p] = (int)((i + p) & 1); }
+                cr_tx.first[i] = (int)at - 9; cr_tx.count[i] = (int)pg.size();
+            }
+        }
+    }
+    if (n) printf("cr: %d textos propios de mods\n", n);
 }
 
 static int cr_game_char(int b);
 static std::vector<int> cr_ids;   // BT3 ids shown in the list: the ones with a model in the port
 static int cr_pos = 0;             // list position of cr_cursor
-static int cr_all() { int n = (int)cr_tx.profile.size(); return n > 0 ? n : (int)cr_tx.name.size(); }
 static int cr_count() { return cr_ids.empty() ? cr_all() : (int)cr_ids.size(); }
 static int cr_wrapi(int n) { int c = cr_count(); return c ? ((n % c) + c) % c : 0; }
 static int cr_id(int pos) { int p = cr_wrapi(pos); return cr_ids.empty() ? p : cr_ids[p]; }
@@ -505,9 +581,13 @@ static void cr_loaded(const Ctx& c, uint32_t w) {
     }
     cr_texts(mpm_lang(c));
     cr_ids.clear();
-    for (int b = 0; b < cr_all(); b++) if (cr_game_char(b) >= 0) cr_ids.push_back(b);
-    printf("cr: lista con %d de %d personajes (los que tienen modelo en el port)\n", (int)cr_ids.size(), cr_all());
-    if ((int)cr_ids.size() == cr_all()) cr_ids.clear();
+    cr_tx = cr_tx0;
+    int all = std::min(cr_all(), roster::SYS);
+    for (int b = 0; b < all; b++) if (cr_game_char(b) >= 0) cr_ids.push_back(b);
+    std::vector<int> nw = cr_new_ids(mpm_lang(c));
+    printf("cr: lista con %d de %d personajes (los que tienen modelo en el port) y %d nuevos\n", (int)cr_ids.size(), all, (int)nw.size());
+    cr_ids.insert(cr_ids.end(), nw.begin(), nw.end());
+    cr_custom(mpm_lang(c));
     cr_row = cr_scroll = cr_pose = 0;
     cr_goto(0);
     for (int k = 0; k < 5; k++) cr_rowst[k] = -1;
@@ -635,14 +715,26 @@ static bool cv_blink(uint32_t ent);
 
 // BT3 id of the list -> character of the game (originals, mod characters, renamed originals); -1 = no model in the port
 static int cr_game_char(int b) {
+    if (roster::keyed(b)) return roster::find(b) ? b : -1;
     if (b < 0 || b >= roster::SYS) return -1;
     for (auto& r : roster::defs().renames) if (r.newid == b && r.sysid != b) return r.sysid;
     return roster::vanilla(b) || roster::find(b) ? b : -1;
 }
 static int cr_ncol(int b) { int s = cr_game_char(b), n = s >= 0 ? psp_col_count(s) : 0; return n > 0 ? n : 1; }
-// forms = the list entries with the same name that have a model
+// forms = the list entries with the same name that have a model; of a new character, the ones of its family
+static int cr_root(int b) {
+    for (int k = 0; k < 8; k++) { const roster::Char* c = roster::keyed(b) ? roster::find(b) : nullptr; if (!c || !roster::keyed(c->parent) || c->parent == b) break; b = c->parent; }
+    return b;
+}
 static int cr_form(int b, int d) {
-    int n = (int)cr_tx.name.size();
+    if (roster::keyed(b)) {
+        std::vector<int> f;
+        int at = 0;
+        for (int i : cr_ids) if (roster::keyed(i) && cr_root(i) == cr_root(b)) { if (i == b) at = (int)f.size(); f.push_back(i); }
+        int m = (int)f.size();
+        return m ? f[(size_t)(((at + d) % m + m) % m)] : b;
+    }
+    int n = std::min((int)cr_tx.name.size(), roster::SYS);
     if (b >= (int)cr_tx.name.size()) return b;
     for (int k = 1; k < n; k++) {
         int i = ((b + d * k) % n + n) % n;
@@ -662,9 +754,9 @@ static int cv_lip(uint32_t ent) {
     if (!cv_is(ent)) {   // BT3 style scene (scene3d.inc): the model of the slot whose voice plays
         int s = sc_lip_sys(ent);
         if (s < 0) return -2;
-        return cr_vkind == 2 && cr_vsys == s && (cr_vplay || !cr_vname.empty()) ? psp_lip_dir("menus/chara_reference_samples") : -1;
+        return cr_vkind == 2 && cr_vsys == s && (cr_vplay || !cr_vname.empty()) ? psp_lip_dir(cr_vdir) : -1;
     }
-    return cv.face < 0 && cr_vkind == 2 && (cr_vsys < 0 || cr_vsys == cv.sys) && (cr_vplay || !cr_vname.empty()) ? psp_lip_dir("menus/chara_reference_samples") : -1;
+    return cv.face < 0 && cr_vkind == 2 && (cr_vsys < 0 || cr_vsys == cv.sys) && (cr_vplay || !cr_vname.empty()) ? psp_lip_dir(cr_vdir) : -1;
 }
 static bool cv_blink(uint32_t ent) { return cv.face == 8 && cv_is(ent); }   // eyes held closed: the port's blink texture swap (marker 0xE3 bit 10)
 static void cv_flags() {   // battle flags as the modules read them: no pause (0x100), not loading (0x2000)

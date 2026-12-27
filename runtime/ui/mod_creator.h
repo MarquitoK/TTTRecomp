@@ -2,6 +2,7 @@
 // Create mod window: Packfile and Shared folders or files (dropped or chosen), image, details and tags; writes the .mkpak
 #include <shobjidl.h>
 #include <shlobj.h>
+#include "ui/creator_es.h"
 
 enum { IDC_NAME = 3000, IDC_VERSION, IDC_AUTHOR, IDC_LINK, IDC_DESC, IDC_IMAGE, IDC_PICK_IMG, IDC_REMOVE_IMG, IDC_LIST, IDC_ADD, IDC_REMOVE,
        IDC_CREATE, IDC_CLOSE, IDC_NOTICE, IDC_TITLE, IDC_SUB, IDC_HINT, IDC_LABEL = 3100, IDC_TAB0 = 3120, IDC_TAB1, IDC_TAB2, IDC_TAB3, IDC_TAB4, IDC_TAB5, IDC_TAB6, IDC_SAVE = 3130 };
@@ -16,6 +17,30 @@ static const int CM_DY = 40, CM_W[6] = {1280, 1280, 1280, 1280, 1280, 1280}, CM_
 static const int CM_FIELDS[5][4] = {{180, 30, 408, 24}, {180, 66, 120, 24}, {180, 102, 408, 24}, {180, 138, 408, 24}, {180, 174, 408, 110}};   // x relative to the page (the rail is added); rows end at y 60, 96, 132, 168, 292
 static int cm_tab = 0, cm_mk = -1, cm_dx = 0, cm_dy = 0;
 static std::vector<HWND> cm_page[6];
+
+// several changes in one repaint: the window does not draw while one is alive, then the area from (x, y) is drawn once without erasing under the controls
+static int cm_hold_n = 0, cm_hold_x = 0, cm_hold_y = 0;
+static bool cm_hold_on = false;
+struct CmHold {
+    CmHold(int x = 0, int y = 0) {
+        if (cm_hold_n++) { cm_hold_x = std::min(cm_hold_x, x); cm_hold_y = std::min(cm_hold_y, y); return; }
+        cm_hold_x = x; cm_hold_y = y;
+        cm_hold_on = cm && IsWindowVisible(cm);
+        if (cm_hold_on) SendMessageW(cm, WM_SETREDRAW, FALSE, 0);
+    }
+    ~CmHold() {
+        if (--cm_hold_n || !cm_hold_on) return;
+        cm_hold_on = false;
+        if (!cm) return;
+        SendMessageW(cm, WM_SETREDRAW, TRUE, 0);
+        RECT r; GetClientRect(cm, &r); r.left = E(cm_hold_x); r.top = E(cm_hold_y);
+        LONG st = GetWindowLongW(cm, GWL_STYLE);
+        SetWindowLongW(cm, GWL_STYLE, st | WS_CLIPCHILDREN);
+        RedrawWindow(cm, &r, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        SetWindowLongW(cm, GWL_STYLE, st);
+    }
+    CmHold(const CmHold&) = delete;
+};
 
 static HWND cm_ctl(const wchar_t* cls, const wchar_t* txt, DWORD st, int x, int y, int w, int h, int id, HFONT f = nullptr) {
     HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | st, E(x + cm_dx), E(y + cm_dy), E(w), E(h), cm, (HMENU)(INT_PTR)id, GetModuleHandle(nullptr), nullptr);
@@ -84,7 +109,7 @@ static void cm_add(const std::string& fpath) {
     bool inside = cm_relative(fpath, rel, base, top);
     if (!dir && !inside) {
         if (cm_is_png(fpath)) { cm_img = fpath; cm_image_set(); cm_notify(L""); }
-        else cm_notify(L"Only Packfile, Shared or Roster folders or files, and one PNG image");
+        else cm_notify(TR(L"Only Packfile, Shared or Roster folders or files, and one PNG image"));
         return;
     }
     if (inside) cm_push(base, rel, top, dir);
@@ -94,7 +119,7 @@ static void cm_add(const std::string& fpath) {
         bool any = false;
         for (const char* t : {"Packfile", "Shared", "Roster"})
             if (std::filesystem::is_directory(std::filesystem::u8path(r + "/" + t), ec)) { cm_push(r + "/" + t, "", t, true); any = true; }
-        if (!any) { cm_notify(L"The folder must be Packfile, Shared or Roster, contain them, or be inside one"); return; }
+        if (!any) { cm_notify(TR(L"The folder must be Packfile, Shared or Roster, contain them, or be inside one")); return; }
     }
     cm_fill();
     cm_notify(L"");
@@ -106,7 +131,7 @@ static void cm_pick_folder() {
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, (void**)&d))) return;
     DWORD op = 0; d->GetOptions(&op);
     d->SetOptions(op | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    d->SetTitle(L"Choose folders inside assets\\Packfile or assets\\Shared (or a mod's Packfile/Shared)");
+    d->SetTitle(TR(L"Choose folders inside assets\\Packfile or assets\\Shared (or a mod's Packfile/Shared)"));
     IShellItemArray* items = nullptr;
     if (SUCCEEDED(d->Show(cm)) && SUCCEEDED(d->GetResults(&items))) {
         DWORD n = 0; items->GetCount(&n);
@@ -126,10 +151,10 @@ static void cm_pick_image() {
     wchar_t file_name[4096] = L"";
     OPENFILENAMEW of; memset(&of, 0, sizeof(of));
     of.lStructSize = sizeof(of); of.hwndOwner = cm;
-    of.lpstrFilter = L"PNG image (*.png)\0*.png\0";
-    of.lpstrFile = file_name; of.nMaxFile = 4096; of.lpstrTitle = L"Mod image";
+    of.lpstrFilter = TR(L"PNG image (*.png)\0*.png\0");
+    of.lpstrFile = file_name; of.nMaxFile = 4096; of.lpstrTitle = TR(L"Mod image");
     of.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&of)) { std::string r = mw_u8(file_name); if (cm_is_png(r)) { cm_img = r; cm_image_set(); } else cm_notify(L"The file is not a PNG"); }
+    if (GetOpenFileNameW(&of)) { std::string r = mw_u8(file_name); if (cm_is_png(r)) { cm_img = r; cm_image_set(); } else cm_notify(TR(L"The file is not a PNG")); }
 }
 
 // ---------------- zip writer (stored entries, with CRC32) ----------------
@@ -250,8 +275,8 @@ static void cm_close();
 static void cm_create(bool restart = true, bool install = false) {
     std::string nombre = cm_text(IDC_NAME);
     bool roster = re_has_content(), maps = se_has_content(), sups = sp_has_content(), mus = mu_has_content(), mats = mt_has_content();
-    if (nombre.empty()) { cm_notify(L"Type the mod name"); if (cm_tab) cm_select_tab(0); SetFocus(GetDlgItem(cm, IDC_NAME)); return; }
-    if (cm_content.empty() && !roster && !maps && !sups && !mus && !mats) { cm_notify(L"Add at least one Packfile, Shared or Roster folder or file, edit the roster, add a map, a support, a song or a material"); return; }
+    if (nombre.empty()) { cm_notify(TR(L"Type the mod name")); if (cm_tab) cm_select_tab(0); SetFocus(GetDlgItem(cm, IDC_NAME)); return; }
+    if (cm_content.empty() && !roster && !maps && !sups && !mus && !mats) { cm_notify(TR(L"Add at least one Packfile, Shared or Roster folder or file, edit the roster, add a map, a support, a song or a material")); return; }
     std::wstring err;
     if (roster && !re_validate(err)) { cm_notify(err); cm_select_tab(1); re_rebuild(); return; }
     if (maps && !se_validate(err)) { cm_notify(err); cm_select_tab(2); se_rebuild(); return; }
@@ -259,10 +284,10 @@ static void cm_create(bool restart = true, bool install = false) {
     if (mus && !mu_validate(err)) { cm_notify(err); cm_select_tab(4); return; }
     bool save = !re_mod_src.empty() || install;   // editing an installed mod, or a new one installed directly: written in its folder
     std::string id = !re_mod_src.empty() ? re_mod_src : mod_clean_id(nombre), dest;
-    if (install && id.empty()) { cm_notify(L"Type a valid mod name"); return; }
+    if (install && id.empty()) { cm_notify(TR(L"Type a valid mod name")); return; }
     if (install && re_mod_src.empty()) {
         std::error_code e0;
-        if (std::filesystem::exists(std::filesystem::u8path(mods_root_global + "/" + id), e0) && MessageBoxW(cm, (L"A mod with the id " + mw_w(id) + L" is already installed. Replace it?").c_str(), L"Install mod", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        if (std::filesystem::exists(std::filesystem::u8path(mods_root_global + "/" + id), e0) && MessageBoxW(cm, (TR(L"A mod with the id ") + mw_w(id) + TR(L" is already installed. Replace it?")).c_str(), TR(L"Install mod"), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     }
     if (!save) {
         wchar_t file_name[4096];
@@ -270,14 +295,14 @@ static void cm_create(bool restart = true, bool install = false) {
         OPENFILENAMEW of; memset(&of, 0, sizeof(of));
         of.lStructSize = sizeof(of); of.hwndOwner = cm;
         of.lpstrFilter = L"Mod (*.mkpak)\0*.mkpak\0";
-        of.lpstrFile = file_name; of.nMaxFile = 4096; of.lpstrTitle = L"Save mod"; of.lpstrDefExt = L"mkpak";
+        of.lpstrFile = file_name; of.nMaxFile = 4096; of.lpstrTitle = TR(L"Save mod"); of.lpstrDefExt = L"mkpak";
         of.Flags = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
         if (!GetSaveFileNameW(&of)) return;
         dest = mw_u8(file_name);
     }
     CmZip z;
     if (!save) z.f = mods_fopen(dest, "wb");
-    if (!save && !z.f) { cm_notify(L"Cannot write " + mw_w(dest)); return; }
+    if (!save && !z.f) { cm_notify(TR(L"Cannot write ") + mw_w(dest)); return; }
     // saving over an installed mod: only what changed is written in its folder, what the mod no longer has is deleted
     std::string here = mods_root_global + "/" + id;
     std::set<std::string> made, mkd;
@@ -352,12 +377,12 @@ static void cm_create(bool restart = true, bool install = false) {
     auto tq = std::chrono::steady_clock::now();
     double tm[6] = {0, 0, 0, 0, 0, 0};
     auto lap = [&](int k) { auto n = std::chrono::steady_clock::now(); tm[k] += std::chrono::duration<double>(n - tq).count(); tq = n; };
-    if (ok && mats) { ok = mt_export(add, files, err); if (!ok && err.empty()) err = L"Failed to write the mkpak"; }   // before the colors: the edited materials win over the same paths
-    if (ok && roster) { ok = re_export(add, files, err); if (!ok && err.empty()) err = L"Failed to write the mkpak"; }
+    if (ok && mats) { ok = mt_export(add, files, err); if (!ok && err.empty()) err = TR(L"Failed to write the mkpak"); }   // before the colors: the edited materials win over the same paths
+    if (ok && roster) { ok = re_export(add, files, err); if (!ok && err.empty()) err = TR(L"Failed to write the mkpak"); }
     lap(0);
-    if (ok && maps) { ok = se_export(add, files, err); if (!ok && err.empty()) err = L"Failed to write the mkpak"; }
-    if (ok && sups) { ok = sp_export(add, files, err); if (!ok && err.empty()) err = L"Failed to write the mkpak"; }
-    if (ok && mus) { ok = mu_export(add, files, err); if (!ok && err.empty()) err = L"Failed to write the mkpak"; }
+    if (ok && maps) { ok = se_export(add, files, err); if (!ok && err.empty()) err = TR(L"Failed to write the mkpak"); }
+    if (ok && sups) { ok = sp_export(add, files, err); if (!ok && err.empty()) err = TR(L"Failed to write the mkpak"); }
+    if (ok && mus) { ok = mu_export(add, files, err); if (!ok && err.empty()) err = TR(L"Failed to write the mkpak"); }
     lap(1);
     std::error_code ec;
     for (auto& c : cm_content) {
@@ -368,7 +393,7 @@ static void cm_create(bool restart = true, bool install = false) {
     lap(2);
     re_copy = nullptr;
     if (save) {
-        if (!ok) { cm_notify(err.empty() ? L"Failed to save the mod" : err); return; }
+        if (!ok) { cm_notify(err.empty() ? TR(L"Failed to save the mod") : err); return; }
         std::vector<std::filesystem::path> gone;
         std::filesystem::path pr = std::filesystem::u8path(here);
         fs_walk(here, [&](const std::string& rel, const std::string& full) { if (!made.count(low_of(rel))) gone.push_back(std::filesystem::u8path(full)); return true; });
@@ -386,16 +411,16 @@ static void cm_create(bool restart = true, bool install = false) {
         mt_saved();
     } else if (ok) ok = z.finish(); else if (z.f) fclose(z.f);
     lap(3);
-    if (!ok) { std::filesystem::remove(std::filesystem::u8path(dest), ec); cm_notify(err.empty() ? L"Failed to write the mkpak" : err); return; }
+    if (!ok) { std::filesystem::remove(std::filesystem::u8path(dest), ec); cm_notify(err.empty() ? TR(L"Failed to write the mkpak") : err); return; }
     if (!save) printf("mods: creado %s, %d archivos%s%s\n", dest.c_str(), files, roster ? " (con roster)" : "", maps ? " (con mapas)" : "");
-    if (!save) { cm_notify(L"Created: " + mw_w(dest) + L" (" + std::to_wstring(files) + L" files)"); return; }
+    if (!save) { cm_notify(TR(L"Created: ") + mw_w(dest) + L" (" + std::to_wstring(files) + TR(L" files)")); return; }
     std::string got = id, out;
     lap(4);
     std::string dir = mods_root_global + "/" + got;
     bool same = n_copy + n_write + n_del == 0;
     bool closed = to_open && mw_closed(dir);
     if (closed) {
-        cm_notify(L"Opening the mod contents...");
+        cm_notify(TR(L"Opening the mod contents..."));
         std::string lst = dir + "/.cambios.txt";
         FILE* fl = mods_fopen(lst, "wb");
         if (fl) { fwrite(changed.data(), 1, changed.size(), fl); fclose(fl); }
@@ -408,13 +433,13 @@ static void cm_create(bool restart = true, bool install = false) {
             if (!l.compare(0, 4, "mod:") || !l.compare(0, 8, "tiempos:") || !l.compare(0, 4, "bt3:")) printf("mods: %s: %s\n", got.c_str(), l.c_str());
             p = f == std::string::npos ? out.size() : f + 1;
         }
-        if (!pr) { cm_notify(L"Saved, but its .pak files stayed closed: " + pm_error(out)); return; }
+        if (!pr) { cm_notify(TR(L"Saved, but its .pak files stayed closed: ") + pm_error(out)); return; }
     }
     lap(5);
     printf("mods: tiempos al guardar %s: personajes %.1f s, mapas %.1f s, contenido %.1f s, cierre %.1f s, instalar %.1f s, abrir %.1f s%s, %d archivos\n", got.c_str(), tm[0], tm[1], tm[2], tm[3], tm[4], tm[5], closed ? "" : " (nada que abrir)", files);
-    if (same) { printf("mods: guardado sobre %s, sin cambios, sin reiniciar\n", got.c_str()); cm_notify(L"No changes to save"); return; }
+    if (same) { printf("mods: guardado sobre %s, sin cambios, sin reiniciar\n", got.c_str()); cm_notify(TR(L"No changes to save")); return; }
     if (install && re_mod_src.empty()) printf("mods: instalado desde el creador %s\n", got.c_str());
-    if (!restart) { printf("mods: guardado sobre %s, sin reiniciar\n", got.c_str()); cm_notify(L"Saved. The changes apply the next time the game starts"); return; }
+    if (!restart) { printf("mods: guardado sobre %s, sin reiniciar\n", got.c_str()); cm_notify(TR(L"Saved. The changes apply the next time the game starts")); return; }
     printf("mods: guardado sobre %s, reiniciando\n", got.c_str());
     restart_requested = true;
     cm_close();
@@ -423,11 +448,11 @@ static void cm_create(bool restart = true, bool install = false) {
 // an installed mod into both tabs: details, image, contents (its character folders travel through the roster)
 static void cm_load_mod(int k) {
     std::string root = mods_root_global;
-    SetWindowTextW(GetDlgItem(cm, IDC_CREATE), k > 0 ? L"Save and restart" : L"Create .mkpak...");
-    SetWindowTextW(GetDlgItem(cm, IDC_SAVE), k > 0 ? L"Save" : L"Install");
+    SetWindowTextW(GetDlgItem(cm, IDC_CREATE), k > 0 ? TR(L"Save and restart") : TR(L"Create .mkpak..."));
+    SetWindowTextW(GetDlgItem(cm, IDC_SAVE), k > 0 ? TR(L"Save") : TR(L"Install"));
     cm_extra.clear();
     mt_reset();
-    if (k <= 0) { re_reset_all(); se_reset(); sp_reset(); mu_reset(); re_rebuild(); se_rebuild(); sp_rebuild(); mu_rebuild(); mt_rebuild(); cm_notify(L"New mod: the original roster and maps"); return; }
+    if (k <= 0) { re_reset_all(); se_reset(); sp_reset(); mu_reset(); re_rebuild(); se_rebuild(); sp_rebuild(); mu_rebuild(); mt_rebuild(); cm_notify(TR(L"New mod: the original roster and maps")); return; }
     wchar_t t[512] = L""; SendMessageW(GetDlgItem(cm, IDR_MOD), CB_GETLBTEXT, k, (LPARAM)t);
     std::string mod = mw_u8(t);
     std::vector<std::string> skip = re_load_mod(root, mod), mskip = se_load_mod(root, mod), pskip = sp_load_mod(root, mod), uskip = mu_load_mod(root, mod);
@@ -516,6 +541,10 @@ static void cm_load_mod(int k) {
                 std::string qn = q.path().filename().u8string();
                 if (std::find(uskip.begin(), uskip.end(), "Music/" + qn) == uskip.end()) cm_push(q.path().u8string(), qn, n, q.is_directory(ec));
             }
+            continue;
+        }
+        if (low == "charref" && dir) {   // its characters.txt travels through the roster
+            for (auto& q : std::filesystem::directory_iterator(p.path(), ec)) if (q.path().filename().u8string() != "characters.txt") cm_push(q.path().u8string(), q.path().filename().u8string(), n, q.is_directory(ec));
             continue;
         }
         if (low != "lang" || !dir) { cm_push(p.path().u8string(), "", n, dir); continue; }
@@ -631,13 +660,13 @@ static void cm_tk_head(const DRAWITEMSTRUCT* d) {
     RECT a = {r.left, r.top + E(2), r.left + E(18), r.bottom};
     rv_text(dc, re_tk_open ? L"\u25BE" : L"\u25B8", a, THEME_TEXT2, theme_f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT t = {r.left + E(18), r.top + E(2), r.right - E(120), r.bottom};
-    rv_text(dc, L"Transformation kits", t, THEME_TEXT, theme_f_bold);
+    rv_text(dc, TR(L"Transformation kits"), t, THEME_TEXT, theme_f_bold);
     ReChar* c = re_selected() >= 0 ? re_fchar(re_selected()) : nullptr;
     int n = 0; bool mod = true;
     for (int k = 0; c && k < 4; k++) for (int e = 0; e < 4; e++) { const std::string& v = c->tk[re_col][k][e]; if (v.empty()) continue; n++; mod = mod && re_is_mod(v); }
     int st = !n ? 0 : mod ? 2 : 3;
     static const COLORREF BG[4] = {RGB(42, 48, 59), RGB(29, 53, 80), RGB(58, 43, 85), RGB(74, 50, 21)}, FG[4] = {THEME_TEXT2, RGB(156, 198, 240), RGB(205, 184, 242), RGB(255, 207, 143)};
-    std::wstring s = !n ? L"None" : std::to_wstring(n) + (n == 1 ? L" file" : L" files");
+    std::wstring s = !n ? TR(L"None") : std::to_wstring(n) + (n == 1 ? TR(L" file") : TR(L" files"));
     HGDIOBJ of = SelectObject(dc, theme_f_normal); SIZE sz; GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &sz); SelectObject(dc, of);
     int w = sz.cx + E(16), x = r.right - w - E(4), y = (r.top + r.bottom) / 2 - E(10) + E(1);
     rv_round(dc, x, y, w, E(20), E(10), BG[st]);
@@ -651,16 +680,17 @@ static void cm_paint_general(HDC dc, int s, bool nw, bool orig) {
         rv_thumb(dc, s, E(884), E(56), E(64), E(36));
         RECT t = {E(960), E(54), E(1264), E(76)}, u = {E(960), E(74), E(1264), E(94)};
         rv_text(dc, mw_w(re_label(s)), t, THEME_TEXT, theme_f_bold);
-        rv_text(dc, s == -1 ? L"Random, always the last cell" : nw ? L"New character" : L"Game character", u, THEME_TEXT2, theme_f_normal);
+        rv_text(dc, s == -1 ? TR(L"Random, always the last cell") : nw ? TR(L"New character") : TR(L"Game character"), u, THEME_TEXT2, theme_f_normal);
     } else {
         RECT t = {E(884), E(56), E(1264), E(92)};
-        rv_text(dc, L"Select a cell", t, THEME_TEXT2, theme_f_normal);
+        rv_text(dc, TR(L"Select a cell"), t, THEME_TEXT2, theme_f_normal);
     }
     HPEN line = CreatePen(PS_SOLID, 1, THEME_BORDER);
     HGDIOBJ op = SelectObject(dc, line);
     MoveToEx(dc, E(884), E(140), nullptr); LineTo(dc, E(1264), E(140));
     SelectObject(dc, op); DeleteObject(line);
-    if (re_page == 0 && (nw || orig)) cm_paint_rows(dc, re_grows, nw ? L"Added" : L"Replaced");
+    if (re_page == 3 && (nw || orig)) rc_paint(dc, s);
+    if (re_page == 0 && (nw || orig)) cm_paint_rows(dc, re_grows, nw ? TR(L"Added") : TR(L"Replaced"));
 }
 static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t* added, int top, int bottom) {
     SetBkMode(dc, TRANSPARENT);
@@ -676,7 +706,7 @@ static void cm_paint_rows(HDC dc, const std::vector<ReRow>& rows, const wchar_t*
         if (r.btn < 0 || it == re_st.end()) continue;
         int st = it->second;
         static const COLORREF BG[4] = {RGB(42, 48, 59), RGB(29, 53, 80), RGB(58, 43, 85), RGB(74, 50, 21)}, FG[4] = {THEME_TEXT2, RGB(156, 198, 240), RGB(205, 184, 242), RGB(255, 207, 143)};
-        std::wstring t = st == 0 ? L"None" : st == 1 ? L"Game" : st == 2 ? L"This mod" : r.btn == IDR_T0 ? L"On" : added;
+        std::wstring t = st == 0 ? TR(L"None") : st == 1 ? TR(L"Game") : st == 2 ? TR(L"This mod") : r.btn == IDR_T0 ? TR(L"On") : added;
         HGDIOBJ of = SelectObject(dc, theme_f_normal); SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz); SelectObject(dc, of);
         int w = sz.cx + E(16), x = E(1180) - w, y = E(r.y + (r.h - 20) / 2);
         rv_round(dc, x, y, w, E(20), E(10), BG[st]);
@@ -695,12 +725,12 @@ static void cm_paint_maps(HDC dc) {
     }
     RECT t = {E(968), E(54), E(1264), E(76)}, u = {E(968), E(74), E(1264), E(94)};
     rv_text(dc, mw_w(se_label(se_cur)), t, THEME_TEXT, theme_f_bold);
-    rv_text(dc, se_sel() ? L"New map" : se_cur < stages::OLD ? L"Game map" : L"Random, picks any map", u, THEME_TEXT2, theme_f_normal);
+    rv_text(dc, se_sel() ? TR(L"New map") : se_cur < stages::OLD ? TR(L"Game map") : TR(L"Random, picks any map"), u, THEME_TEXT2, theme_f_normal);
     HPEN line = CreatePen(PS_SOLID, 1, THEME_BORDER);
     HGDIOBJ op = SelectObject(dc, line);
     MoveToEx(dc, E(884), E(104), nullptr); LineTo(dc, E(1264), E(104));
     SelectObject(dc, op); DeleteObject(line);
-    cm_paint_rows(dc, se_grows, L"Added", 106, 716);
+    cm_paint_rows(dc, se_grows, TR(L"Added"), 106, 716);
 }
 
 static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -722,7 +752,15 @@ static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_NOTIFY) { LRESULT r; if (mt_notify((NMHDR*)l, &r)) return r; }
     if (m == WM_APP + 7) { mt_check((int)w, l != 0); return 0; }
-    if (m == WM_DRAWITEM) { if (mt_draw((DRAWITEMSTRUCT*)l)) return TRUE; if (((DRAWITEMSTRUCT*)l)->CtlID == IDR_TKH) cm_tk_head((DRAWITEMSTRUCT*)l); else if (!rv_draw((DRAWITEMSTRUCT*)l)) theme_button((DRAWITEMSTRUCT*)l); return TRUE; }
+    if (m == WM_DRAWITEM) {
+        DRAWITEMSTRUCT d = *(DRAWITEMSTRUCT*)l;
+        HDC to = d.hDC, md = nullptr; HBITMAP mb = nullptr; HGDIOBJ mo = nullptr;
+        if (d.CtlType == ODT_BUTTON) { md = CreateCompatibleDC(to); mb = CreateCompatibleBitmap(to, std::max(1, (int)d.rcItem.right), std::max(1, (int)d.rcItem.bottom)); mo = SelectObject(md, mb); d.hDC = md; }
+        if (!mt_draw(&d)) { if (d.CtlID == IDR_TKH) cm_tk_head(&d); else if (!rv_draw(&d)) theme_button(&d); }
+        if (md) { BitBlt(to, 0, 0, d.rcItem.right, d.rcItem.bottom, md, 0, 0, SRCCOPY); SelectObject(md, mo); DeleteObject(mb); DeleteDC(md); }
+        return TRUE;
+    }
+    if (m == WM_ERASEBKGND) return 1;
     if (m == WM_MOUSEWHEEL && cm_tab == 1 && re_page == 0 && re_gmax > 0) {   // General page rows scroll while the kits section makes them taller than the window
         POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p);
         if (p.x >= E(868)) { re_gscroll_by(-GET_WHEEL_DELTA_WPARAM(w) * 64 / WHEEL_DELTA); return 0; }
@@ -738,8 +776,11 @@ static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     { LRESULT r; if (theme_color(m, w, l, &r)) return r; }
     if (m == WM_PAINT) {
-        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
-        { RECT rr; GetClientRect(h, &rr); rr.right = E(CM_RAIL); HBRUSH b = CreateSolidBrush(RV_RAIL); FillRect(dc, &rr, b); DeleteObject(b); }
+        PAINTSTRUCT ps; HDC to = BeginPaint(h, &ps);
+        RECT cr; GetClientRect(h, &cr);
+        HDC dc = CreateCompatibleDC(to); HBITMAP mb = CreateCompatibleBitmap(to, std::max(1, (int)cr.right), std::max(1, (int)cr.bottom)); HGDIOBJ mo = SelectObject(dc, mb);
+        FillRect(dc, &ps.rcPaint, theme_b_bg);
+        { RECT rr = cr; rr.right = E(CM_RAIL); HBRUSH b = CreateSolidBrush(RV_RAIL); FillRect(dc, &rr, b); DeleteObject(b); }
         if (cm_tab == 0) {
             for (auto& c : CM_FIELDS) theme_frame_e(dc, c[0] + CM_RAIL - 4, c[1] - 3, c[2] + 8, c[3] + 6);
             theme_frame_e(dc, 799, 23, CM_IMG_W + 2, CM_IMG_H + 2);
@@ -767,6 +808,8 @@ static LRESULT CALLBACK cm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             theme_frame_e(dc, 719, 85, 150, 572);
             cm_paint_general(dc, s, nw, orig);
         }
+        BitBlt(to, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top, dc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+        SelectObject(dc, mo); DeleteObject(mb); DeleteDC(dc);
         EndPaint(h, &ps);
         return 0;
     }
@@ -800,73 +843,75 @@ static void cm_open() {
     const int CH = CM_H[0];
     HANDLE ctx; ULONG_PTR cookie = 0;
     visual_styles(&ctx, &cookie);
-    cm = theme_create(L"TTTRecompCrearMod", L"Create mod", CM_W[0], CH, WS_EX_DLGMODALFRAME | WS_EX_ACCEPTFILES);
+    cm = theme_create(L"TTTRecompCrearMod", TR(L"Create mod"), CM_W[0], CH, WS_EX_DLGMODALFRAME | WS_EX_ACCEPTFILES);
     if (cm) {
         cm_page[0].clear(); cm_page[1].clear(); cm_tab = 0;
         cm_mk = -1;
         cm_dx = cm_dy = 0;
-        cm_ctl(L"STATIC", L"Create mod", 0, 16, 16, 140, 26, IDC_TITLE, theme_f_title);
+        cm_ctl(L"STATIC", TR(L"Create mod"), 0, 16, 16, 140, 26, IDC_TITLE, theme_f_title);
         cm_ctl(L"BUTTON", L"Mod", BS_OWNERDRAW | WS_TABSTOP, 8, 112, 152, 36, IDC_TAB0);
-        cm_ctl(L"BUTTON", L"Characters", BS_OWNERDRAW | WS_TABSTOP, 8, 192, 152, 36, IDC_TAB1);
-        cm_ctl(L"BUTTON", L"Select screen", BS_OWNERDRAW | WS_TABSTOP, 8, 152, 152, 36, IDC_TAB3);
-        cm_ctl(L"BUTTON", L"Maps", BS_OWNERDRAW | WS_TABSTOP, 8, 232, 152, 36, IDC_TAB2);
-        cm_ctl(L"BUTTON", L"Supports", BS_OWNERDRAW | WS_TABSTOP, 8, 272, 152, 36, IDC_TAB4);
-        cm_ctl(L"BUTTON", L"Music", BS_OWNERDRAW | WS_TABSTOP, 8, 312, 152, 36, IDC_TAB5);
-        cm_ctl(L"BUTTON", L"Materials", BS_OWNERDRAW | WS_TABSTOP, 8, 352, 152, 36, IDC_TAB6);
+        cm_ctl(L"BUTTON", TR(L"Characters"), BS_OWNERDRAW | WS_TABSTOP, 8, 192, 152, 36, IDC_TAB1);
+        cm_ctl(L"BUTTON", TR(L"Select screen"), BS_OWNERDRAW | WS_TABSTOP, 8, 152, 152, 36, IDC_TAB3);
+        cm_ctl(L"BUTTON", TR(L"Maps"), BS_OWNERDRAW | WS_TABSTOP, 8, 232, 152, 36, IDC_TAB2);
+        cm_ctl(L"BUTTON", TR(L"Supports"), BS_OWNERDRAW | WS_TABSTOP, 8, 272, 152, 36, IDC_TAB4);
+        cm_ctl(L"BUTTON", TR(L"Music"), BS_OWNERDRAW | WS_TABSTOP, 8, 312, 152, 36, IDC_TAB5);
+        cm_ctl(L"BUTTON", TR(L"Materials"), BS_OWNERDRAW | WS_TABSTOP, 8, 352, 152, 36, IDC_TAB6);
         cm_mk = 0;
         cm_dx = CM_RAIL;
-        cm_ctl(L"STATIC", L"Name", 0, 16, 33, 140, 18, -1);
+        cm_ctl(L"STATIC", TR(L"Name"), 0, 16, 33, 140, 18, -1);
         cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, CM_FIELDS[0][0], CM_FIELDS[0][1], CM_FIELDS[0][2], CM_FIELDS[0][3], IDC_NAME);
-        cm_ctl(L"STATIC", L"Version", 0, 16, 69, 140, 18, -1);
+        cm_ctl(L"STATIC", TR(L"Version"), 0, 16, 69, 140, 18, -1);
         cm_ctl(L"EDIT", L"1.0", ES_AUTOHSCROLL | WS_TABSTOP, CM_FIELDS[1][0], CM_FIELDS[1][1], CM_FIELDS[1][2], CM_FIELDS[1][3], IDC_VERSION);
-        cm_ctl(L"STATIC", L"Author", 0, 16, 105, 140, 18, -1);
+        cm_ctl(L"STATIC", TR(L"Author"), 0, 16, 105, 140, 18, -1);
         cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, CM_FIELDS[2][0], CM_FIELDS[2][1], CM_FIELDS[2][2], CM_FIELDS[2][3], IDC_AUTHOR);
-        cm_ctl(L"STATIC", L"Link", 0, 16, 141, 140, 18, -1);
+        cm_ctl(L"STATIC", TR(L"Link"), 0, 16, 141, 140, 18, -1);
         cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, CM_FIELDS[3][0], CM_FIELDS[3][1], CM_FIELDS[3][2], CM_FIELDS[3][3], IDC_LINK);
-        cm_ctl(L"STATIC", L"Description", 0, 16, 177, 140, 18, -1);
+        cm_ctl(L"STATIC", TR(L"Description"), 0, 16, 177, 140, 18, -1);
         HWND de = cm_ctl(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP, CM_FIELDS[4][0], CM_FIELDS[4][1], CM_FIELDS[4][2], CM_FIELDS[4][3], IDC_DESC);
         theme_control(de);
-        cm_ctl(L"STATIC", L"Tags", 0, 16, 304, 140, 18, IDC_SUB);
-        for (int i = 0; i < MOD_NTAGS; i++) cm_label[i] = cm_ctl(L"BUTTON", MOD_TAGS[i], BS_OWNERDRAW | WS_TABSTOP, 16 + (i % 5) * 114, 328 + (i / 5) * 34, 106, 26, IDC_LABEL + i);
+        cm_ctl(L"STATIC", TR(L"Tags"), 0, 16, 304, 140, 18, IDC_SUB);
+        for (int i = 0; i < MOD_NTAGS; i++) cm_label[i] = cm_ctl(L"BUTTON", TR(MOD_TAGS[i]), BS_OWNERDRAW | WS_TABSTOP, 16 + (i % 5) * 114, 328 + (i / 5) * 34, 106, 26, IDC_LABEL + i);
         cm_dx = 0;
         cm_image = cm_ctl(L"STATIC", L"", SS_BITMAP | SS_CENTERIMAGE, 800, 24, CM_IMG_W, CM_IMG_H, IDC_IMAGE);
-        cm_ctl(L"BUTTON", L"Choose image", BS_OWNERDRAW | WS_TABSTOP, 800, 296, 132, 28, IDC_PICK_IMG);
-        cm_ctl(L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, 940, 296, 100, 28, IDC_REMOVE_IMG);
-        cm_ctl(L"STATIC", L"Contents", 0, 800, 340, 140, 18, IDC_HINT);
+        cm_ctl(L"BUTTON", TR(L"Choose image"), BS_OWNERDRAW | WS_TABSTOP, 800, 296, 132, 28, IDC_PICK_IMG);
+        cm_ctl(L"BUTTON", TR(L"Remove"), BS_OWNERDRAW | WS_TABSTOP, 940, 296, 100, 28, IDC_REMOVE_IMG);
+        cm_ctl(L"STATIC", TR(L"Contents"), 0, 800, 340, 140, 18, IDC_HINT);
         cm_list = cm_ctl(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 804, 368, 456, 206, IDC_LIST);
         theme_control(cm_list);
-        cm_ctl(L"BUTTON", L"Add folder", BS_OWNERDRAW | WS_TABSTOP, 800, 588, 132, 28, IDC_ADD);
-        cm_ctl(L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, 940, 588, 100, 28, IDC_REMOVE);
+        cm_ctl(L"BUTTON", TR(L"Add folder"), BS_OWNERDRAW | WS_TABSTOP, 800, 588, 132, 28, IDC_ADD);
+        cm_ctl(L"BUTTON", TR(L"Remove"), BS_OWNERDRAW | WS_TABSTOP, 940, 588, 100, 28, IDC_REMOVE);
 
         cm_mk = 1;
         cm_dx = cm_dy = 0;
         // Select screen page: the grid, the cell actions and the forms of the cell
-        cm_ctl(L"BUTTON", L"+ New character", BS_OWNERDRAW | WS_TABSTOP, 184, 16, 140, 30, IDR_NEW);
-        cm_ctl(L"BUTTON", L"Copy", BS_OWNERDRAW | WS_TABSTOP, 330, 16, 96, 30, IDR_COPY);
-        cm_ctl(L"BUTTON", L"Transformation", BS_OWNERDRAW | WS_TABSTOP, 432, 16, 130, 30, IDR_FORM);
+        cm_ctl(L"BUTTON", TR(L"+ New character"), BS_OWNERDRAW | WS_TABSTOP, 184, 16, 140, 30, IDR_NEW);
+        cm_ctl(L"BUTTON", TR(L"Copy"), BS_OWNERDRAW | WS_TABSTOP, 330, 16, 96, 30, IDR_COPY);
+        cm_ctl(L"BUTTON", TR(L"Transformation"), BS_OWNERDRAW | WS_TABSTOP, 432, 16, 130, 30, IDR_FORM);
         cm_ctl(L"BUTTON", L"General", BS_OWNERDRAW | WS_TABSTOP, 884, 104, 96, 32, IDR_PG0);
-        cm_ctl(L"BUTTON", L"Labels", BS_OWNERDRAW | WS_TABSTOP, 984, 104, 88, 32, IDR_PG1);
+        cm_ctl(L"BUTTON", TR(L"Labels"), BS_OWNERDRAW | WS_TABSTOP, 984, 104, 88, 32, IDR_PG1);
+        cm_ctl(L"BUTTON", L"Character Reference", BS_OWNERDRAW | WS_TABSTOP, 1076, 104, 188, 32, IDR_PG2);
+        rc_controls();
         // Characters page: list, header with the forms, tabs
         cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, 184, 16, 212, 28, IDV_SEARCH);
-        SendMessageW(GetDlgItem(cm, IDV_SEARCH), EM_SETCUEBANNER, TRUE, (LPARAM)L"Search");
+        SendMessageW(GetDlgItem(cm, IDV_SEARCH), EM_SETCUEBANNER, TRUE, (LPARAM)TR(L"Search"));
         rv_create(CH);
         cm_ctl(L"STATIC", L"", SS_ENDELLIPSIS, 0, 0, 0, 0, IDR_TITLE, theme_f_bold);
         cm_ctl(L"STATIC", L"", 0, 412, 136, 700, 52, IDR_PINFO);
         cm_ctl(L"BUTTON", L"<", BS_OWNERDRAW | WS_TABSTOP, 1136, 132, 26, 28, IDR_PCPREV);
-        cm_ctl(L"STATIC", L"All colors", SS_CENTER | SS_CENTERIMAGE, 1164, 132, 72, 28, IDR_PCNAME, theme_f_bold);
+        cm_ctl(L"STATIC", TR(L"All colors"), SS_CENTER | SS_CENTERIMAGE, 1164, 132, 72, 28, IDR_PCNAME, theme_f_bold);
         cm_ctl(L"BUTTON", L">", BS_OWNERDRAW | WS_TABSTOP, 1238, 132, 26, 28, IDR_PCNEXT);
-        cm_ctl(L"BUTTON", L"Undo changes", BS_OWNERDRAW | WS_TABSTOP, 1136, 168, 128, 30, IDR_PUNDO);
+        cm_ctl(L"BUTTON", TR(L"Undo changes"), BS_OWNERDRAW | WS_TABSTOP, 1136, 168, 128, 30, IDR_PUNDO);
         for (int i = 0; i < 16; i++) cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 1136, 220 + 32 * i, 128, 28, IDR_PS0 + i);
         pe_view_create();
         cm_dx = RE_DX; cm_dy = RE_DY;
         cm_ctl(L"STATIC", L"", 0, 16, 156, 300, 34, IDR_SUB);
         cm_ctl(L"STATIC", L"ID", 0, 16, 200, 80, 18, IDR_ID_L);
         cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 104, 196, 208, 24, IDR_ID);
-        cm_ctl(L"STATIC", L"BT3 id", 0, 16, 230, 80, 18, IDR_SYS_L);
+        cm_ctl(L"STATIC", TR(L"BT3 id"), 0, 16, 230, 80, 18, IDR_SYS_L);
         theme_control(cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 100, 226, 216, 320, IDR_SYS), L"DarkMode_CFD");
-        cm_ctl(L"STATIC", L"SFX/Voices", 0, 16, 260, 84, 18, IDR_BASE_L);
+        cm_ctl(L"STATIC", TR(L"SFX/Voices"), 0, 16, 260, 84, 18, IDR_BASE_L);
         theme_control(cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 100, 256, 216, 320, IDR_BASE), L"DarkMode_CFD");
-        static const wchar_t* NL[2] = {L"Name EN", L"Name ES"};
+        const wchar_t* NL[2] = {TR(L"Name EN"), TR(L"Name ES")};
         for (int l = 0; l < 2; l++) {
             cm_ctl(L"STATIC", NL[l], 0, 16, 298 + 30 * l, 80, 18, IDR_N_L0 + l);
             cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 104, 294 + 30 * l, 208, 24, IDR_N0 + l);
@@ -881,21 +926,21 @@ static void cm_open() {
         cm_ctl(L"BUTTON", L"<", BS_OWNERDRAW | WS_TABSTOP, 16, 480, 28, 26, IDR_CPREV);
         cm_ctl(L"STATIC", L"Color 1", SS_CENTER | SS_CENTERIMAGE, 44, 480, 84, 26, IDR_CNAME, theme_f_bold);
         cm_ctl(L"BUTTON", L">", BS_OWNERDRAW | WS_TABSTOP, 128, 480, 28, 26, IDR_CNEXT);
-        cm_ctl(L"BUTTON", L"Color files", BS_OWNERDRAW | WS_TABSTOP, 162, 480, 152, 26, IDR_F0);
-        cm_ctl(L"BUTTON", L"Create", BS_OWNERDRAW | WS_TABSTOP, 16, 564, 76, 26, IDR_PCM);
+        cm_ctl(L"BUTTON", TR(L"Color files"), BS_OWNERDRAW | WS_TABSTOP, 162, 480, 152, 26, IDR_F0);
+        cm_ctl(L"BUTTON", TR(L"Create"), BS_OWNERDRAW | WS_TABSTOP, 16, 564, 76, 26, IDR_PCM);
         cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 16, 564, 34, 26, IDR_ULK);
         cm_ctl(L"STATIC", L"", 0, 16, 507, 1, 1, IDR_D_L);
-        cm_ctl(L"BUTTON", L"Damaged (model)", BS_OWNERDRAW | WS_TABSTOP, 16, 507, 146, 26, IDR_D0);
-        cm_ctl(L"BUTTON", L"Damaged (textures)", BS_OWNERDRAW | WS_TABSTOP, 168, 507, 146, 26, IDR_T0);
+        cm_ctl(L"BUTTON", TR(L"Damaged (model)"), BS_OWNERDRAW | WS_TABSTOP, 16, 507, 146, 26, IDR_D0);
+        cm_ctl(L"BUTTON", TR(L"Damaged (textures)"), BS_OWNERDRAW | WS_TABSTOP, 168, 507, 146, 26, IDR_T0);
         cm_ctl(L"BUTTON", L"SFX", BS_OWNERDRAW | WS_TABSTOP, 16, 534, 146, 26, IDR_F4);
-        cm_ctl(L"BUTTON", L"Voices", BS_OWNERDRAW | WS_TABSTOP, 168, 534, 146, 26, IDR_F5);
-        cm_ctl(L"BUTTON", L"Charge aura (P2)", BS_OWNERDRAW | WS_TABSTOP, 16, 561, 146, 26, IDR_F6);
-        cm_ctl(L"BUTTON", L"Charge anims (P1)", BS_OWNERDRAW | WS_TABSTOP, 168, 561, 146, 26, IDR_F7);
+        cm_ctl(L"BUTTON", TR(L"Voices"), BS_OWNERDRAW | WS_TABSTOP, 168, 534, 146, 26, IDR_F5);
+        cm_ctl(L"BUTTON", TR(L"Charge aura (P2)"), BS_OWNERDRAW | WS_TABSTOP, 16, 561, 146, 26, IDR_F6);
+        cm_ctl(L"BUTTON", TR(L"Charge anims (P1)"), BS_OWNERDRAW | WS_TABSTOP, 168, 561, 146, 26, IDR_F7);
         for (int k = 0; k < 4; k++) cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 16, 561, 70, 26, IDR_LANG0 + k);
         cm_ctl(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 16, 561, 380, 34, IDR_TKH);
-        for (int k = 0; k < 16; k++) cm_ctl(L"BUTTON", RE_TK_B[k % 4], BS_OWNERDRAW | WS_TABSTOP, 16, 561, 46, 26, IDR_TK0 + k);
+        for (int k = 0; k < 16; k++) cm_ctl(L"BUTTON", TR(RE_TK_B[k % 4]), BS_OWNERDRAW | WS_TABSTOP, 16, 561, 46, 26, IDR_TK0 + k);
         cm_ctl(L"STATIC", L"", SS_ENDELLIPSIS, 16, 591, 300, 18, IDR_INFO);
-        static const wchar_t* LN[2] = {L"EN", L"ES"}, *LT[3] = {L"Name", L"Transformation, right", L"Transformation, left"};
+        const wchar_t* LN[2] = {L"EN", L"ES"}, *LT[3] = {TR(L"Name"), TR(L"Transformation, right"), TR(L"Transformation, left")};
         for (int k = 0; k < 3; k++) {
             int y = 166 + 90 * k;
             cm_ctl(L"STATIC", LT[k], 0, 16, y, 300, 18, IDR_LT0 + k, theme_f_bold);
@@ -904,8 +949,8 @@ static void cm_open() {
                 cm_ctl(L"TTTRosterLbl", L"", 0, 48, y + 22 + 34 * l, 268, 30, IDR_LB0 + 3 * k + l);
             }
         }
-        cm_ctl(L"STATIC", L"Click: choose or import. Right click: default.", 0, 16, 540, 300, 18, IDR_LHELP);
-        cm_ctl(L"STATIC", L"Transformation", 0, 16, 256, 300, 18, IDR_FTL, theme_f_bold);
+        cm_ctl(L"STATIC", TR(L"Click: choose or import. Right click: default."), 0, 16, 540, 300, 18, IDR_LHELP);
+        cm_ctl(L"STATIC", TR(L"Transformation"), 0, 16, 256, 300, 18, IDR_FTL, theme_f_bold);
         theme_control(cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 16, 278, 300, 360, IDR_FTC), L"DarkMode_CFD");
         for (int l = 0; l < 2; l++) {
             cm_ctl(L"STATIC", LN[l], SS_CENTERIMAGE, 16, 312 + 34 * l, 28, 30, IDR_FTN0 + l);
@@ -915,7 +960,7 @@ static void cm_open() {
         re_grid_create(re_main, cm, 184, 64, 520, 592, IDR_GRID);
         cm_page[1].push_back(re_main.h);
         cm_ctl(L"STATIC", L"", SS_ENDELLIPSIS, 184, 662, 520, 18, IDR_SUM);
-        cm_ctl(L"STATIC", L"Transformations", SS_ENDELLIPSIS, 720, 64, 148, 18, IDR_FORMS_L);
+        cm_ctl(L"STATIC", TR(L"Transformations"), SS_ENDELLIPSIS, 720, 64, 148, 18, IDR_FORMS_L);
         re_forms = ReGrid(); re_forms.cols = 1; re_forms.mode = 1;
         re_grid_create(re_forms, cm, 720, 86, 148, 570, IDR_FORMS);
         cm_page[1].push_back(re_forms.h);
@@ -933,13 +978,13 @@ static void cm_open() {
         mt_controls(CH);
         cm_mk = -1;
 
-        cm_ctl(L"STATIC", L"Mod to edit", 0, 16, 50, 140, 18, IDR_MOD_L);
+        cm_ctl(L"STATIC", TR(L"Mod to edit"), 0, 16, 50, 140, 18, IDR_MOD_L);
         HWND mc = cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 12, 70, 144, 300, IDR_MOD);
         theme_control(mc, L"DarkMode_CFD");
         cm_notice = cm_ctl(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS, 16, CH - 42, 460, 28, IDC_NOTICE);
-        cm_ctl(L"BUTTON", L"Create .mkpak...", BS_OWNERDRAW | WS_TABSTOP, 12, CH - 92, 144, 32, IDC_CREATE);
-        cm_ctl(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, 12, CH - 54, 144, 32, IDC_CLOSE);
-        theme_primary.insert(cm_ctl(L"BUTTON", L"Install", BS_OWNERDRAW | WS_TABSTOP, 12, CH - 130, 144, 32, IDC_SAVE, theme_f_bold));
+        cm_ctl(L"BUTTON", TR(L"Create .mkpak..."), BS_OWNERDRAW | WS_TABSTOP, 12, CH - 92, 144, 32, IDC_CREATE);
+        cm_ctl(L"BUTTON", TR(L"Close"), BS_OWNERDRAW | WS_TABSTOP, 12, CH - 54, 144, 32, IDC_CLOSE);
+        theme_primary.insert(cm_ctl(L"BUTTON", TR(L"Install"), BS_OWNERDRAW | WS_TABSTOP, 12, CH - 130, 144, 32, IDC_SAVE, theme_f_bold));
         DragAcceptFiles(cm, TRUE);
         cm_content.clear(); cm_img.clear(); cm_extra.clear();
         cm_fill(); cm_image_set();

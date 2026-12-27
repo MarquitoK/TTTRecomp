@@ -33,14 +33,14 @@ static std::string sp_clean(const std::string& s) {
     return o.substr(i);
 }
 static std::wstring sp_name(int id) {
-    if (SpItem* s = sp_item(id)) if (id >= SP_END) return s->name.empty() ? L"New support" : mw_w(s->name);
-    return id >= SP_FIRST && id < SP_END ? mw_w(SP_NAMES[id - SP_FIRST]) : L"New support";
+    if (SpItem* s = sp_item(id)) if (id >= SP_END) return s->name.empty() ? TR(L"New support") : mw_w(s->name);
+    return id >= SP_FIRST && id < SP_END ? mw_w(SP_NAMES[id - SP_FIRST]) : TR(L"New support");
 }
 static int sp_state(int id) { SpItem* s = sp_item(id); return !s ? (sp_game_k(id) >= 0 ? 1 : 0) : s->src.empty() ? 0 : s->saved ? 2 : 3; }   // 0 no files, 1 game, 2 this mod, 3 new (not saved)
 static std::wstring sp_sub(int id) {
     SpItem* s = sp_item(id);
-    std::wstring t = !s ? L"Game" : sp_game_k(id) >= 0 ? L"Replaced by this mod" : id < SP_END ? L"BT3 id" : L"New id";
-    if (s && s->src.empty()) t += L"  \x00B7  no files";
+    std::wstring t = !s ? TR(L"Game") : sp_game_k(id) >= 0 ? TR(L"Replaced by this mod") : id < SP_END ? TR(L"BT3 id") : TR(L"New id");
+    if (s && s->src.empty()) t += TR(L"  \x00B7  no files");
     auto c = sp_callers.find(id);
     if (c != sp_callers.end()) t += L"  \x00B7  " + mw_w(c->second);
     return t;
@@ -199,7 +199,7 @@ static void sp_paint_list(HDC dc, RECT cr) {
         int y = E(sp_row_y(r)) - sp_scroll, h = E(sp_row_h(r));
         if (y > cr.bottom || y + h < 0) continue;
         int id = sp_rows[r];
-        if (id <= -10) { RECT t = {E(10), y + E(8), cr.right - E(8), y + h}; rv_text(dc, id == -10 ? L"In this mod" : L"Game supports", t, THEME_TEXT2, theme_f_normal); continue; }
+        if (id <= -10) { RECT t = {E(10), y + E(8), cr.right - E(8), y + h}; rv_text(dc, id == -10 ? TR(L"In this mod") : TR(L"Game supports"), t, THEME_TEXT2, theme_f_normal); continue; }
         bool sel = id == sp_sel, hot = r == sp_hot;
         if (sel || hot) rv_round(dc, E(4), y + E(2), cr.right - E(8), h - E(4), E(10), sel ? RV_SELBG : RV_HOVER);
         sp_draw_thumb(dc, id, E(10), y + E(6), E(56), E(32));
@@ -285,7 +285,7 @@ static void sp_fill_ids() {
         sp_ids.push_back(id); SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)t.c_str());
     }
     int nw = sp_sel >= SP_END ? sp_sel : sp_new_id();
-    sp_ids.push_back(nw); SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)(sp_hex(nw) + L"  New id").c_str());
+    sp_ids.push_back(nw); SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)(sp_hex(nw) + TR(L"  New id")).c_str());
     for (size_t i = 0; i < sp_ids.size(); i++) if (sp_ids[i] == sp_sel) SendMessageW(cb, CB_SETCURSEL, i, 0);
 }
 static void sp_rebuild() {
@@ -308,7 +308,7 @@ static void sp_rebuild() {
     if (st == 1) theme_exists.insert(fb);
     if (st == 2) { theme_primary.insert(fb); theme_modded.insert(fb); }
     if (st == 3) theme_primary.insert(fb);
-    SetWindowTextW(fb, st == 0 ? L"Choose files" : L"Change files");
+    SetWindowTextW(fb, st == 0 ? TR(L"Choose files") : TR(L"Change files"));
     sp_filling = false;
     sp_scrollbar();
     InvalidateRect(fb, nullptr, TRUE);
@@ -342,18 +342,18 @@ static bool sp_set_files(int id, const std::string& p) {
     bool dir = std::filesystem::is_directory(std::filesystem::u8path(p), ec);
     std::string low = p; for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
     bool pak = !dir && low.size() > 4 && !low.compare(low.size() - 4, 4, ".pak");
-    if (!dir && !pak) { cm_notify(L"A support is an extra character folder or a .pak"); return false; }
+    if (!dir && !pak) { cm_notify(TR(L"A support is an extra character folder or a .pak")); return false; }
     SpItem* s = sp_item(id);
     if (!s) { SpItem n; n.id = id; sp_items.push_back(n); std::sort(sp_items.begin(), sp_items.end(), [](const SpItem& a, const SpItem& b) { return a.id < b.id; }); s = sp_item(id); }
     s->src = p; s->pak = pak; s->saved = false; s->bt3 = pak && sp_bt3_file(p);
     if (id >= SP_END && s->name.empty()) s->name = sp_base_name(p, pak);
-    cm_notify(s->bt3 ? L"BT3 support file: the game cannot use BT3 supports yet, only TTT ones" : L"");
+    cm_notify(s->bt3 ? TR(L"BT3 support file: the game cannot use BT3 supports yet, only TTT ones") : L"");
     return true;
 }
 static std::string sp_pick() {
-    int k = re_menu_pick({L"Folder...", L".pak file..."});
-    if (k == 0) return re_open_folder(L"Extra character folder");
-    if (k == 1) { auto f = re_open_files(L"Extra character pak", L"Pak (*.pak)\0*.pak\0", false); if (!f.empty()) return f[0]; }
+    int k = re_menu_pick({TR(L"Folder..."), TR(L".pak file...")});
+    if (k == 0) return re_open_folder(TR(L"Extra character folder"));
+    if (k == 1) { auto f = re_open_files(TR(L"Extra character pak"), L"Pak (*.pak)\0*.pak\0", false); if (!f.empty()) return f[0]; }
     return "";
 }
 static void sp_drop_files(HDROP hd) {
@@ -400,21 +400,21 @@ static void sp_controls(int H) {   // called by the mod creator while it builds 
         reg = true;
     }
     cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, 184, 16, SP_LW - 148, 28, IDU_SEARCH);
-    SendMessageW(GetDlgItem(cm, IDU_SEARCH), EM_SETCUEBANNER, TRUE, (LPARAM)L"Search");
-    theme_primary.insert(cm_ctl(L"BUTTON", L"+ New support", BS_OWNERDRAW | WS_TABSTOP, 184 + SP_LW - 140, 15, 140, 30, IDU_NEW, theme_f_bold));
+    SendMessageW(GetDlgItem(cm, IDU_SEARCH), EM_SETCUEBANNER, TRUE, (LPARAM)TR(L"Search"));
+    theme_primary.insert(cm_ctl(L"BUTTON", TR(L"+ New support"), BS_OWNERDRAW | WS_TABSTOP, 184 + SP_LW - 140, 15, 140, 30, IDU_NEW, theme_f_bold));
     sp_list = CreateWindowExW(0, L"TTTSupportList", L"", WS_CHILD | WS_VSCROLL | WS_TABSTOP, E(184), E(52), E(SP_LW), E(H - 72), cm, (HMENU)(INT_PTR)IDU_LIST, GetModuleHandle(nullptr), nullptr);
     theme_control(sp_list);
     cm_page[3].push_back(sp_list);
-    cm_ctl(L"BUTTON", L"Undo changes", BS_OWNERDRAW | WS_TABSTOP, 1136, 20, 128, 30, IDU_UNDO);
+    cm_ctl(L"BUTTON", TR(L"Undo changes"), BS_OWNERDRAW | WS_TABSTOP, 1136, 20, 128, 30, IDU_UNDO);
     theme_control(cm_ctl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, SP_X + 150, 143, 420, 400, IDU_ID), L"DarkMode_CFD");
     cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, SP_X + 150, 143, 300, 24, IDU_NAME);
-    cm_ctl(L"BUTTON", L"Choose files", BS_OWNERDRAW | WS_TABSTOP, SP_X + 150, 143, 180, 28, IDU_FILES);
+    cm_ctl(L"BUTTON", TR(L"Choose files"), BS_OWNERDRAW | WS_TABSTOP, SP_X + 150, 143, 180, 28, IDU_FILES);
 }
 static void sp_reset() { sp_items.clear(); sp_sel = -1; sp_scanned = false; sp_filter.clear(); sp_scroll = 0; }
 static void sp_close() { sp_thumbs_drop(); sp_list = nullptr; }
 static bool sp_has_content() { return !sp_items.empty(); }
 static bool sp_validate(std::wstring& err) {
-    for (auto& s : sp_items) if (s.src.empty()) { sp_sel = s.id; err = L"Choose the files of the support " + sp_hex(s.id) + L" or undo it"; return false; }
+    for (auto& s : sp_items) if (s.src.empty()) { sp_sel = s.id; err = TR(L"Choose the files of the support ") + sp_hex(s.id) + TR(L" or undo it"); return false; }
     return true;
 }
 static bool sp_export(const ReAdd& add, int& files, std::wstring& err) {
@@ -423,7 +423,7 @@ static bool sp_export(const ReAdd& add, int& files, std::wstring& err) {
         std::string nm = sp_clean(s.id >= SP_END ? s.name : std::string(SP_NAMES[s.id - SP_FIRST]));
         std::string dst = "Packfile/Extra_Characters/" + std::string(b) + (nm.empty() ? "support" : nm);
         bool ok = s.pak ? re_add_file(add, dst + ".pak", s.src, files) : re_add_dir(add, dst, s.src, files);
-        if (!ok) { err = L"Cannot read the files of the support " + sp_hex(s.id); return false; }
+        if (!ok) { err = TR(L"Cannot read the files of the support ") + sp_hex(s.id); return false; }
     }
     return true;
 }
@@ -449,14 +449,14 @@ static void sp_paint(HDC dc) {
     SetBkMode(dc, TRANSPARENT);
     if (sp_sel < 0) {
         RECT t = {E(SP_X), E(16), E(1120), E(100)};
-        rv_text(dc, L"Choose a support from the list, or add a new one", t, THEME_TEXT2, theme_f_normal);
+        rv_text(dc, TR(L"Choose a support from the list, or add a new one"), t, THEME_TEXT2, theme_f_normal);
         return;
     }
     SpItem* s = sp_item(sp_sel);
     sp_draw_thumb(dc, sp_sel, E(SP_X), E(16), E(150), E(84));
     RECT t = {E(SP_X + 168), E(22), E(1120), E(50)}, u = {E(SP_X + 168), E(52), E(1120), E(74)};
     rv_text(dc, sp_name(sp_sel) + L"   " + sp_hex(sp_sel), t, THEME_TEXT, theme_f_title);
-    rv_text(dc, !s ? L"Game support  \x00B7  your files replace it in this mod" : sp_game_k(sp_sel) >= 0 ? L"Game support replaced by this mod" : sp_sel < SP_END ? L"BT3 id added by this mod" : L"New id  \x00B7  set it in the blast param of the attack", u, THEME_TEXT2, theme_f_normal);
+    rv_text(dc, !s ? TR(L"Game support  \x00B7  your files replace it in this mod") : sp_game_k(sp_sel) >= 0 ? TR(L"Game support replaced by this mod") : sp_sel < SP_END ? TR(L"BT3 id added by this mod") : TR(L"New id  \x00B7  set it in the blast param of the attack"), u, THEME_TEXT2, theme_f_normal);
     HPEN line = CreatePen(PS_SOLID, 1, THEME_BORDER), sep = CreatePen(PS_SOLID, 1, RGB(42, 48, 59));
     HGDIOBJ op = SelectObject(dc, line);
     MoveToEx(dc, E(SP_X), E(124), nullptr); LineTo(dc, E(1264), E(124));
@@ -470,15 +470,15 @@ static void sp_paint(HDC dc) {
         y += 42;
     };
     if (sp_row_ids(0) >= 0) row(L"ID", L"", 0);
-    if (sp_row_ids(1) >= 0) row(L"Name", L"", 0);
+    if (sp_row_ids(1) >= 0) row(TR(L"Name"), L"", 0);
     std::string src = sp_src(sp_sel);
     std::wstring fv = src.empty() ? L"" : mw_w(std::filesystem::u8path(src).filename().u8string());
-    if (s && s->bt3) fv += L"  \x00B7  BT3 file, not usable in game yet";
-    row(L"Files", fv, SP_X + 344);
+    if (s && s->bt3) fv += TR(L"  \x00B7  BT3 file, not usable in game yet");
+    row(TR(L"Files"), fv, SP_X + 344);
     auto c = sp_callers.find(sp_sel);
-    row(L"Called by", c != sp_callers.end() ? mw_w(c->second) : L"No installed character", SP_X + 150);
+    row(TR(L"Called by"), c != sp_callers.end() ? mw_w(c->second) : TR(L"No installed character"), SP_X + 150);
     auto o = sp_others.find(sp_sel);
-    if (o != sp_others.end()) row(L"Also in", mw_w(o->second) + L" (the mod with higher priority wins)", SP_X + 150);
+    if (o != sp_others.end()) row(TR(L"Also in"), mw_w(o->second) + TR(L" (the mod with higher priority wins)"), SP_X + 150);
     SelectObject(dc, op); DeleteObject(line); DeleteObject(sep);
 }
 // the parameters editor's partner lists: the supports of this mod and of the installed mods, by id
@@ -487,9 +487,9 @@ static void sp_extra_opts(std::vector<std::pair<int, std::wstring>>& out) {
     std::map<int, std::wstring> m;
     for (auto& o : sp_others) {
         auto n = sp_other_names.find(o.first);
-        std::wstring t = n != sp_other_names.end() && !n->second.empty() ? mw_w(n->second) : o.first < SP_END ? mw_w(SP_NAMES[o.first - SP_FIRST]) : L"Support";
+        std::wstring t = n != sp_other_names.end() && !n->second.empty() ? mw_w(n->second) : o.first < SP_END ? mw_w(SP_NAMES[o.first - SP_FIRST]) : TR(L"Support");
         m[o.first] = t + L"  (" + sp_hex(o.first) + L", " + mw_w(o.second) + L")";
     }
-    for (auto& s : sp_items) m[s.id] = sp_name(s.id) + L"  (" + sp_hex(s.id) + L", this mod)";
+    for (auto& s : sp_items) m[s.id] = sp_name(s.id) + L"  (" + sp_hex(s.id) + TR(L", this mod)");
     for (auto& e : m) out.push_back(e);
 }

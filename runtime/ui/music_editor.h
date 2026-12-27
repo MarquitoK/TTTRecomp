@@ -47,7 +47,7 @@ static std::wstring mu_name(int k) {
     if (!s) return L"";
     if (!s->en.empty()) return mw_w(s->en);
     if (k < 9) return mw_w(mu_game[k][0]);
-    return mw_w(s->stem.empty() ? std::string("New song") : s->stem);
+    return mw_w(s->stem.empty() ? std::string(TR8("New song")) : s->stem);
 }
 static int mu_state(int k) {   // 0 empty, 1 game, 2 this mod, 3 modified (not saved)
     MuSong* s = mu_song(k);
@@ -66,9 +66,9 @@ static int mu_audio_state(int k) {
 static std::wstring mu_sub(int k) {
     MuSong* s = mu_song(k);
     if (!s) return L"";
-    if (k >= 100) return s->src.empty() ? L"No audio" : mw_w(s->es.empty() ? s->en : s->es);
+    if (k >= 100) return s->src.empty() ? TR(L"No audio") : mw_w(s->es.empty() ? s->en : s->es);
     bool nm = !s->en.empty() || !s->es.empty(), au = !s->src.empty();
-    return nm && au ? L"New name and audio" : nm ? L"New name" : au ? L"New audio" : L"Game song";
+    return nm && au ? TR(L"New name and audio") : nm ? TR(L"New name") : au ? TR(L"New audio") : TR(L"Game song");
 }
 
 // audio import: WAV kept when it is PCM 16, everything else converted once to a PCM 16 WAV (the runtime reads any WAV)
@@ -127,7 +127,7 @@ static std::string mu_temp() {
 }
 static std::string mu_import(const std::string& path, std::wstring& err) {
     std::vector<uint8_t> d;
-    if (!cm_read(path, d) || d.empty()) { err = L"Cannot read the file"; return ""; }
+    if (!cm_read(path, d) || d.empty()) { err = TR(L"Cannot read the file"); return ""; }
     std::string low = path;
     for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
     std::string ext = low.substr(low.find_last_of('.') == std::string::npos ? low.size() : low.find_last_of('.'));
@@ -138,7 +138,7 @@ static std::string mu_import(const std::string& path, std::wstring& err) {
     if (riff && (w.fmt == 1 || w.fmt == 3)) {
         if (w.fmt == 1 && w.bits == 16) return path;
         int by = w.bits / 8;
-        if (by < 1 || by > 4 || (w.fmt == 3 && by != 4)) { err = L"Unsupported WAV format"; return ""; }
+        if (by < 1 || by > 4 || (w.fmt == 3 && by != 4)) { err = TR(L"Unsupported WAV format"); return ""; }
         size_t n = w.len / (size_t)by;
         pcm.resize(n);
         for (size_t i = 0; i < n; i++) {
@@ -152,7 +152,7 @@ static std::string mu_import(const std::string& path, std::wstring& err) {
         }
         ch = w.ch; rate = w.rate;
     } else if (riff && w.fmt == 0x270) {
-        if (!mu_at3(&d[w.data], w.len, w.ch, w.align, w.ch == 2 && w.align == 192 * 2 ? 1 : 0, pcm, false) && !mu_at3(&d[w.data], w.len, w.ch, w.align, w.ch == 2 ? 1 : 0, pcm, false)) { err = L"Cannot decode this AT3"; return ""; }
+        if (!mu_at3(&d[w.data], w.len, w.ch, w.align, w.ch == 2 && w.align == 192 * 2 ? 1 : 0, pcm, false) && !mu_at3(&d[w.data], w.len, w.ch, w.align, w.ch == 2 ? 1 : 0, pcm, false)) { err = TR(L"Cannot decode this AT3"); return ""; }
         ch = w.ch; rate = w.rate;
     } else if (ext == ".mp3") {
         size_t p = 0;
@@ -170,11 +170,11 @@ static std::string mu_import(const std::string& path, std::wstring& err) {
             if (fi.channels != ch) continue;
             pcm.insert(pcm.end(), fr.begin(), fr.begin() + (size_t)s * ch);
         }
-        if (pcm.empty()) { err = L"Cannot decode this MP3"; return ""; }
+        if (pcm.empty()) { err = TR(L"Cannot decode this MP3"); return ""; }
     } else if (ext == ".ogg") {
         short* out = nullptr;
         int n = stb_vorbis_decode_memory(d.data(), (int)d.size(), &ch, &rate, &out);
-        if (n <= 0 || !out) { err = L"Cannot decode this OGG"; return ""; }
+        if (n <= 0 || !out) { err = TR(L"Cannot decode this OGG"); return ""; }
         pcm.assign(out, out + (size_t)n * ch);
         free(out);
     } else if (ext == ".unk" || ext == ".at3") {   // TTT headerless AT3: the mode that decodes the first frames cleanly
@@ -182,17 +182,17 @@ static std::string mu_import(const std::string& path, std::wstring& err) {
         int m = -1;
         for (int k = 0; k < 4 && m < 0; k++) if (d.size() >= (size_t)M[k][1] * 4 && d.size() % (size_t)M[k][1] == 0 && mu_at3(d.data(), d.size(), M[k][0], M[k][1], M[k][2], pcm, true)) m = k;
         for (int k = 0; k < 4 && m < 0; k++) if (d.size() >= (size_t)M[k][1] * 4 && mu_at3(d.data(), d.size(), M[k][0], M[k][1], M[k][2], pcm, true)) m = k;
-        if (m < 0 || !mu_at3(d.data(), d.size(), M[m][0], M[m][1], M[m][2], pcm, false)) { err = L"Cannot decode this AT3"; return ""; }
+        if (m < 0 || !mu_at3(d.data(), d.size(), M[m][0], M[m][1], M[m][2], pcm, false)) { err = TR(L"Cannot decode this AT3"); return ""; }
         ch = M[m][0]; rate = 44100;
-    } else { err = L"Use a WAV, MP3, OGG or TTT AT3 (.unk) file"; return ""; }
-    if (ch < 1 || ch > 2 || rate <= 0 || pcm.empty()) { err = L"Only mono or stereo audio"; return ""; }
+    } else { err = TR(L"Use a WAV, MP3, OGG or TTT AT3 (.unk) file"); return ""; }
+    if (ch < 1 || ch > 2 || rate <= 0 || pcm.empty()) { err = TR(L"Only mono or stereo audio"); return ""; }
     std::vector<uint8_t> o = mu_wav_bytes(pcm.data(), pcm.size() / (size_t)ch, ch, rate);
     std::string t = mu_temp();
     FILE* f = mods_fopen(t, "wb");
-    if (!f) { err = L"Cannot write the converted audio"; return ""; }
+    if (!f) { err = TR(L"Cannot write the converted audio"); return ""; }
     bool ok = fwrite(o.data(), 1, o.size(), f) == o.size();
     fclose(f);
-    if (!ok) { err = L"Cannot write the converted audio"; return ""; }
+    if (!ok) { err = TR(L"Cannot write the converted audio"); return ""; }
     printf("mods: musica: %s convertido a wav (%d canales, %d Hz, %.1f s)\n", path.c_str(), ch, rate, (double)(pcm.size() / (size_t)ch) / rate);
     return t;
 }
@@ -209,7 +209,7 @@ static int mu_row_y(int r) { int y = 4; for (int i = 0; i < r; i++) y += mu_row_
 static int mu_total() { return mu_rows.empty() ? 0 : mu_row_y((int)mu_rows.size() - 1) + mu_row_h((int)mu_rows.size() - 1) + 4; }
 static const COLORREF MU_BG[4] = {RGB(42, 48, 59), RGB(29, 53, 80), RGB(58, 43, 85), RGB(74, 50, 21)}, MU_FG[4] = {THEME_TEXT2, RGB(156, 198, 240), RGB(205, 184, 242), RGB(255, 207, 143)};
 static void mu_pill(HDC dc, int st, int k, int right, int y) {
-    std::wstring t = st == 0 ? L"Empty" : st == 1 ? L"Game" : st == 2 ? L"This mod" : k >= 100 ? L"Added" : L"Modified";
+    std::wstring t = st == 0 ? TR(L"Empty") : st == 1 ? TR(L"Game") : st == 2 ? TR(L"This mod") : k >= 100 ? TR(L"Added") : TR(L"Modified");
     HGDIOBJ of = SelectObject(dc, theme_f_normal); SIZE sz; GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &sz); SelectObject(dc, of);
     int w = sz.cx + E(16), x = right - w;
     rv_round(dc, x, y, w, E(20), E(10), MU_BG[st]);
@@ -223,7 +223,7 @@ static void mu_paint_list(HDC dc, RECT cr) {
         int y = E(mu_row_y(r)) - mu_scroll, h = E(mu_row_h(r));
         if (y > cr.bottom || y + h < 0) continue;
         int k = mu_rows[r];
-        if (k <= -10) { RECT t = {E(10), y + E(8), cr.right - E(8), y + h}; rv_text(dc, k == -10 ? L"Stage select songs" : mu_new.empty() ? L"New songs  \x00B7  none yet" : L"New songs", t, THEME_TEXT2, theme_f_normal); continue; }
+        if (k <= -10) { RECT t = {E(10), y + E(8), cr.right - E(8), y + h}; rv_text(dc, k == -10 ? TR(L"Stage select songs") : mu_new.empty() ? TR(L"New songs  \x00B7  none yet") : TR(L"New songs"), t, THEME_TEXT2, theme_f_normal); continue; }
         bool sel = k == mu_sel, hot = r == mu_hot && !mu_dragging;
         if (mu_dragging && k == 100 + mu_drag) { rv_round(dc, E(4), y + E(2), cr.right - E(8), h - E(4), E(10), RV_HOVER); continue; }
         if (sel || hot) rv_round(dc, E(4), y + E(2), cr.right - E(8), h - E(4), E(10), sel ? RV_SELBG : RV_HOVER);
@@ -354,7 +354,7 @@ static void mu_stop() {
     if (mu_playing == -1000) return;
     PlaySoundW(nullptr, nullptr, 0);
     mu_playing = -1000;
-    if (cm) { KillTimer(cm, MU_TIMER); SetWindowTextW(GetDlgItem(cm, IDM_PLAY), L"Play"); }
+    if (cm) { KillTimer(cm, MU_TIMER); SetWindowTextW(GetDlgItem(cm, IDM_PLAY), TR(L"Play")); }
 }
 static void mu_timer() { if (mu_playing != -1000 && GetTickCount64() >= mu_play_end) mu_stop(); }
 static void mu_play() {
@@ -362,23 +362,23 @@ static void mu_play() {
     MuSong* s = mu_song(mu_sel);
     if (!s) return;
     std::string p = s->src.empty() && mu_sel < 9 ? psp_assets_dir() + "/Packfile/Music/ost_battle_" + std::to_string(mu_sel + 1) + ".wav" : s->src;
-    if (p.empty()) { cm_notify(L"This song has no audio yet"); return; }
+    if (p.empty()) { cm_notify(TR(L"This song has no audio yet")); return; }
     std::vector<uint8_t> d;
     MuWav w;
-    if (!cm_read(p, d) || !mu_riff(d, w)) { cm_notify(L"Cannot read the audio"); return; }
+    if (!cm_read(p, d) || !mu_riff(d, w)) { cm_notify(TR(L"Cannot read the audio")); return; }
     if (w.fmt != 1 || w.bits != 16) {
         std::wstring err;
         std::string t = mu_import(p, err);
         if (t.empty()) { cm_notify(err); return; }
         if (!s->src.empty() && !s->saved) s->src = t;
         p = t;
-        if (!cm_read(p, d) || !mu_riff(d, w)) { cm_notify(L"Cannot read the audio"); return; }
+        if (!cm_read(p, d) || !mu_riff(d, w)) { cm_notify(TR(L"Cannot read the audio")); return; }
     }
-    if (!PlaySoundW(mw_w(p).c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT)) { cm_notify(L"Cannot play this audio"); return; }
+    if (!PlaySoundW(mw_w(p).c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT)) { cm_notify(TR(L"Cannot play this audio")); return; }
     mu_playing = mu_sel;
     mu_play_end = GetTickCount64() + (ULONGLONG)(w.len * 1000.0 / ((double)w.rate * w.ch * 2)) + 300;
     SetTimer(cm, MU_TIMER, 250, nullptr);
-    SetWindowTextW(GetDlgItem(cm, IDM_PLAY), L"Stop");
+    SetWindowTextW(GetDlgItem(cm, IDM_PLAY), TR(L"Stop"));
 }
 
 static void mu_place(int id, int x, int row, int w) { MoveWindow(GetDlgItem(cm, id), E(x), E(136 + 42 * row + 7), E(w), E(28), TRUE); }
@@ -394,9 +394,9 @@ static void mu_rebuild() {
         mu_place(IDM_AUDIO, MU_X + 150, 2, 150); mu_place(IDM_PLAY, MU_X + 308, 2, 80);
         SetWindowTextW(GetDlgItem(cm, IDM_EN), mw_w(s->en).c_str());
         SetWindowTextW(GetDlgItem(cm, IDM_ES), mw_w(s->es).c_str());
-        SendMessageW(GetDlgItem(cm, IDM_EN), EM_SETCUEBANNER, TRUE, (LPARAM)(mu_sel < 9 ? mw_w(mu_game[mu_sel][0]) : std::wstring(L"Song name")).c_str());
-        SendMessageW(GetDlgItem(cm, IDM_ES), EM_SETCUEBANNER, TRUE, (LPARAM)(mu_sel < 9 ? mw_w(mu_game[mu_sel][1]) : std::wstring(L"Same as English")).c_str());
-        SetWindowTextW(GetDlgItem(cm, IDM_UNDO), nw ? L"Remove song" : L"Undo changes");
+        SendMessageW(GetDlgItem(cm, IDM_EN), EM_SETCUEBANNER, TRUE, (LPARAM)(mu_sel < 9 ? mw_w(mu_game[mu_sel][0]) : std::wstring(TR(L"Song name"))).c_str());
+        SendMessageW(GetDlgItem(cm, IDM_ES), EM_SETCUEBANNER, TRUE, (LPARAM)(mu_sel < 9 ? mw_w(mu_game[mu_sel][1]) : std::wstring(TR(L"Same as English"))).c_str());
+        SetWindowTextW(GetDlgItem(cm, IDM_UNDO), nw ? TR(L"Remove song") : TR(L"Undo changes"));
         EnableWindow(GetDlgItem(cm, IDM_UNDO), nw || mu_state(mu_sel) != 1);
     }
     HWND fb = GetDlgItem(cm, IDM_AUDIO);
@@ -405,8 +405,8 @@ static void mu_rebuild() {
     if (st == 1) theme_exists.insert(fb);
     if (st == 2) { theme_primary.insert(fb); theme_modded.insert(fb); }
     if (st == 3) theme_primary.insert(fb);
-    SetWindowTextW(fb, st == 0 ? L"Choose audio" : L"Change audio");
-    SetWindowTextW(GetDlgItem(cm, IDM_PLAY), mu_playing != -1000 && mu_playing == mu_sel ? L"Stop" : L"Play");
+    SetWindowTextW(fb, st == 0 ? TR(L"Choose audio") : TR(L"Change audio"));
+    SetWindowTextW(GetDlgItem(cm, IDM_PLAY), mu_playing != -1000 && mu_playing == mu_sel ? TR(L"Stop") : TR(L"Play"));
     mu_filling = false;
     mu_scrollbar();
     for (int id : {IDM_AUDIO, IDM_PLAY, IDM_UNDO}) InvalidateRect(GetDlgItem(cm, id), nullptr, TRUE);
@@ -449,7 +449,7 @@ static bool mu_set_audio(int k, const std::string& p) {
     return true;
 }
 static std::string mu_pick() {
-    auto f = re_open_files(L"Song audio", L"Audio (*.wav;*.mp3;*.ogg;*.unk;*.at3)\0*.wav;*.mp3;*.ogg;*.unk;*.at3\0", false);
+    auto f = re_open_files(TR(L"Song audio"), L"Audio (*.wav;*.mp3;*.ogg;*.unk;*.at3)\0*.wav;*.mp3;*.ogg;*.unk;*.at3\0", false);
     return f.empty() ? "" : f[0];
 }
 static void mu_drop_files(HDROP hd) {
@@ -460,14 +460,14 @@ static void mu_drop_files(HDROP hd) {
     for (UINT i = 0; i < n; i++) {
         if (!DragQueryFileW(hd, i, f, 4096)) continue;
         int t = n == 1 && mu_sel >= 0 ? mu_sel : (int)mu_new.size() < 64 ? mu_add() : -1;
-        if (t < 0) { cm_notify(L"A mod can add up to 64 songs"); break; }
+        if (t < 0) { cm_notify(TR(L"A mod can add up to 64 songs")); break; }
         if (mu_set_audio(t, mw_u8(f))) k = t; else if (t >= 100 && mu_new.back().src.empty() && n > 1) mu_new.pop_back();
     }
     if (k >= 0) mu_select(k); else mu_rebuild();
 }
 static void mu_command(int id, int code) {
     if (mu_filling) return;
-    if (id == IDM_NEW) { if ((int)mu_new.size() >= 64) { cm_notify(L"A mod can add up to 64 songs"); return; } mu_select(mu_add()); return; }
+    if (id == IDM_NEW) { if ((int)mu_new.size() >= 64) { cm_notify(TR(L"A mod can add up to 64 songs")); return; } mu_select(mu_add()); return; }
     MuSong* s = mu_song(mu_sel);
     if (!s) return;
     if (id == IDM_EN || id == IDM_ES) {
@@ -500,15 +500,15 @@ static void mu_controls(int H) {   // called by the mod creator while it builds 
         wc.lpfnWndProc = mu_list_proc; wc.lpszClassName = L"TTTMusicList"; RegisterClassW(&wc);
         reg = true;
     }
-    theme_primary.insert(cm_ctl(L"BUTTON", L"+ New song", BS_OWNERDRAW | WS_TABSTOP, 184 + MU_LW - 140, 15, 140, 30, IDM_NEW, theme_f_bold));
+    theme_primary.insert(cm_ctl(L"BUTTON", TR(L"+ New song"), BS_OWNERDRAW | WS_TABSTOP, 184 + MU_LW - 140, 15, 140, 30, IDM_NEW, theme_f_bold));
     mu_list = CreateWindowExW(0, L"TTTMusicList", L"", WS_CHILD | WS_VSCROLL | WS_TABSTOP, E(184), E(52), E(MU_LW), E(H - 72), cm, (HMENU)(INT_PTR)IDM_LIST, GetModuleHandle(nullptr), nullptr);
     theme_control(mu_list);
     cm_page[4].push_back(mu_list);
-    cm_ctl(L"BUTTON", L"Undo changes", BS_OWNERDRAW | WS_TABSTOP, 1136, 20, 128, 30, IDM_UNDO);
+    cm_ctl(L"BUTTON", TR(L"Undo changes"), BS_OWNERDRAW | WS_TABSTOP, 1136, 20, 128, 30, IDM_UNDO);
     cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, MU_X + 150, 143, 360, 24, IDM_EN);
     cm_ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, MU_X + 150, 185, 360, 24, IDM_ES);
-    cm_ctl(L"BUTTON", L"Choose audio", BS_OWNERDRAW | WS_TABSTOP, MU_X + 150, 227, 150, 28, IDM_AUDIO);
-    cm_ctl(L"BUTTON", L"Play", BS_OWNERDRAW | WS_TABSTOP, MU_X + 308, 227, 80, 28, IDM_PLAY);
+    cm_ctl(L"BUTTON", TR(L"Choose audio"), BS_OWNERDRAW | WS_TABSTOP, MU_X + 150, 227, 150, 28, IDM_AUDIO);
+    cm_ctl(L"BUTTON", TR(L"Play"), BS_OWNERDRAW | WS_TABSTOP, MU_X + 308, 227, 80, 28, IDM_PLAY);
 }
 static void mu_reset() {
     mu_stop();
@@ -530,14 +530,14 @@ static bool mu_has_content() {
 }
 static bool mu_adds() { return !mu_new.empty(); }
 static bool mu_validate(std::wstring& err) {
-    for (size_t k = 0; k < mu_new.size(); k++) if (mu_new[k].src.empty()) { mu_sel = 100 + (int)k; err = L"Choose the audio of " + mu_name(mu_sel) + L" or remove it"; return false; }
+    for (size_t k = 0; k < mu_new.size(); k++) if (mu_new[k].src.empty()) { mu_sel = 100 + (int)k; err = TR(L"Choose the audio of ") + mu_name(mu_sel) + TR(L" or remove it"); return false; }
     return true;
 }
 static bool mu_export(const ReAdd& add, int& files, std::wstring& err) {
     std::string txt;
     for (int i = 0; i < 9; i++) {
         MuSong& s = mu_old[i];
-        if (!s.src.empty() && !re_add_file(add, "Packfile/Music/ost_battle_" + std::to_string(i + 1) + ".wav", s.src, files)) { err = L"Cannot read the audio of song " + std::to_wstring(i + 1); return false; }
+        if (!s.src.empty() && !re_add_file(add, "Packfile/Music/ost_battle_" + std::to_string(i + 1) + ".wav", s.src, files)) { err = TR(L"Cannot read the audio of song ") + std::to_wstring(i + 1); return false; }
         if (!s.en.empty() || !s.es.empty()) txt += std::to_string(i + 1) + "||" + (s.en.empty() ? s.es : s.en) + "|" + s.es + "\n";
     }
     std::set<std::string> used;
@@ -550,7 +550,7 @@ static bool mu_export(const ReAdd& add, int& files, std::wstring& err) {
             for (int n = 2; used.count(t); n++) t = b + "_" + std::to_string(n);
             s.stem = t; used.insert(t);
         }
-        if (!re_add_file(add, "Music/" + s.stem + ".wav", s.src, files)) { err = L"Cannot read the audio of " + mw_w(s.en); return false; }
+        if (!re_add_file(add, "Music/" + s.stem + ".wav", s.src, files)) { err = TR(L"Cannot read the audio of ") + mw_w(s.en); return false; }
         txt += "+|" + s.stem + ".wav|" + (s.en.empty() ? s.stem : s.en) + "|" + s.es + "\n";
     }
     if (txt.empty()) return true;
@@ -602,7 +602,7 @@ static void mu_paint(HDC dc) {
     MuSong* s = mu_song(mu_sel);
     if (!s) {
         RECT t = {E(MU_X), E(16), E(1120), E(100)};
-        rv_text(dc, L"Choose a song from the list, or add a new one", t, THEME_TEXT2, theme_f_normal);
+        rv_text(dc, TR(L"Choose a song from the list, or add a new one"), t, THEME_TEXT2, theme_f_normal);
         return;
     }
     int st = mu_state(mu_sel);
@@ -612,9 +612,9 @@ static void mu_paint(HDC dc) {
     RECT g = {E(MU_X), E(16), E(MU_X + 84), E(100)};
     rv_text(dc, L"\xEC4F", g, MU_FG[st], ic, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     RECT t = {E(MU_X + 102), E(22), E(1120), E(50)}, u = {E(MU_X + 102), E(52), E(1120), E(74)};
-    std::wstring num = mu_sel < 9 ? L"Song " + std::to_wstring(mu_sel + 1) : L"New song " + std::to_wstring(mu_sel - 100 + 1);
+    std::wstring num = mu_sel < 9 ? TR(L"Song ") + std::to_wstring(mu_sel + 1) : TR(L"New song ") + std::to_wstring(mu_sel - 100 + 1);
     rv_text(dc, mu_name(mu_sel), t, THEME_TEXT, theme_f_title);
-    rv_text(dc, num + (mu_sel < 9 ? L"  \x00B7  stage select song" : L"  \x00B7  after the game songs"), u, THEME_TEXT2, theme_f_normal);
+    rv_text(dc, num + (mu_sel < 9 ? TR(L"  \x00B7  stage select song") : TR(L"  \x00B7  after the game songs")), u, THEME_TEXT2, theme_f_normal);
     HPEN line = CreatePen(PS_SOLID, 1, THEME_BORDER), sep = CreatePen(PS_SOLID, 1, RGB(42, 48, 59));
     HGDIOBJ op = SelectObject(dc, line);
     MoveToEx(dc, E(MU_X), E(124), nullptr); LineTo(dc, E(1264), E(124));
@@ -627,9 +627,9 @@ static void mu_paint(HDC dc) {
         MoveToEx(dc, E(MU_X), E(y + 42) - 1, nullptr); LineTo(dc, E(1264), E(y + 42) - 1);
         y += 42;
     };
-    row(L"Name", L"", 0);
-    row(L"Spanish name", L"", 0);
-    std::wstring fv = !s->file.empty() ? mw_w(std::filesystem::u8path(s->file).filename().u8string()) : !s->src.empty() ? mw_w(std::filesystem::u8path(s->src).filename().u8string()) : mu_sel < 9 ? L"Game audio" : L"";
+    row(TR(L"Name"), L"", 0);
+    row(TR(L"Spanish name"), L"", 0);
+    std::wstring fv = !s->file.empty() ? mw_w(std::filesystem::u8path(s->file).filename().u8string()) : !s->src.empty() ? mw_w(std::filesystem::u8path(s->src).filename().u8string()) : mu_sel < 9 ? TR(L"Game audio") : L"";
     row(L"Audio", fv, MU_X + 400);
     SelectObject(dc, op); DeleteObject(line); DeleteObject(sep);
 }

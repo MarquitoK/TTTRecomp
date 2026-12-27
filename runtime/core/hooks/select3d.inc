@@ -791,7 +791,7 @@ static void tp_draw(Ctx& c) {
 static int sv_on() { static int v = -1, n = 0; if ((n++ & 255) == 0 || v < 0) { const char* e = getenv("TTT_SEL_VOICE"); v = e && *e ? atoi(e) : 1; } return v; }
 static int sv_sample_id(int s) {   // the list id of the Character Reference samples: a renamed original keeps its new id
     for (auto& r : roster::defs().renames) if (r.sysid == s && r.newid >= 0 && r.newid != s) return r.newid < 161 ? r.newid : -1;
-    return s >= 0 && s < 161 ? s : -1;
+    return s >= 0 && s < roster::ALL ? s : -1;
 }
 static void sv_tick(const Ctx& c) {
     if (sv_req >= 0) {
