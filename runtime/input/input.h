@@ -18,6 +18,7 @@ int psp_input_switch(int k);
 int psp_input_pick(int k, int dir);
 int psp_input_pd_panel(int k, int held, int dev);
 int psp_input_pd_slot(int k, int j);
+int psp_input_pd_mode(int k);
 static int local_players();
 static int input_log = -1;
 static bool input_log_on() { if (input_log < 0) { const char* e = getenv("TTT_INPUT_LOG"); input_log = e ? atoi(e) : 0; } return input_log > 0; }
@@ -699,37 +700,75 @@ static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) 
     if (ok) macro_start(act, dev, ACT[act].dir, ACT[act].mk == MK_TAP);
 }
 
-// PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the left stick pick the bench slot left, up, right, down
+// PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the face buttons (as in SZ) pick the bench slot left, up, right, down
 static int pd_pan_dev[4] = {-1, -1, -1, -1}, pd_pan_last[4] = {0, 0, 0, 0};
 uint32_t input_pd_code(int pos, int k) {
-    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
+    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_WEST), C_PAD(P_NORTH), C_PAD(P_EAST), C_PAD(P_SOUTH)};
     return pos < 0 || pos > 3 ? 0 : pd_pan_last[k & 3] ? K[pos] : P[pos];
 }
 static bool pd_pan_skip(int a, int d, int dev) {
-    if (dev == 1) return d == 1 && (a == A_B_HIT || a == A_B_GRAB || a == A_B_PLEFT || a == A_B_PRIGHT);
-    return d == 0 && (a == A_B_UP || a == A_B_DOWN || a == A_B_LEFT || a == A_B_RIGHT || a == A_B_TARGET || a == A_B_RISE || a == A_B_RISEF || a == A_B_FALL || a == A_B_FALLF);
+    return dev == 1 && d == 1 && (a == A_B_HIT || a == A_B_GRAB || a == A_B_PLEFT || a == A_B_PRIGHT);
+}
+// pad side of the PD switch, before the actions read the pad. SZ bars: the control of partner mode left (d-pad left), held, opens the
+// panel; the face buttons pressed meanwhile only pick and stay out of the game until released. BT3 bars: L3 or R3 alone waits a moment
+// for the other one, and after L3+R3 neither answers until both are released
+struct PdPad { bool mute[N_PADCODES], pass[N_PADCODES], face[4], pan, both, wait; int code; double t, pulse; };
+static PdPad pd_pads[4];
+static const int PD_FACE[4] = {P_WEST, P_NORTH, P_EAST, P_SOUTH};
+static void pd_pad_filter(int pl, int mode, bool clash, double now) {
+    PdPad& P = pd_pads[pl];
+    for (int i = 0; i < 4; i++) P.face[i] = padv[PD_FACE[i]] >= 0.5f;
+    bool pan = mode == 2 && (P.pan || !clash) && binds_strength(binds_of(A_B_PLEFT, true), true, true, true, nullptr) >= 0.5f;
+    bool L = padv[P_L3] >= 0.5f, R = padv[P_R3] >= 0.5f;
+    for (int i = 0; i < N_PADCODES; i++) if (P.mute[i]) { if (padv[i] < 0.25f) P.mute[i] = false; else padv[i] = 0; }
+    if (pan) {
+        bool zone[N_PADCODES] = {};
+        for (int c : {P_WEST, P_NORTH, P_EAST, P_SOUTH, P_DUP, P_DDOWN, P_DLEFT, P_DRIGHT}) zone[c] = true;
+        for (int i = 0; i < N_PADCODES; i++) {
+            bool held = padv[i] >= 0.25f;
+            if (!P.pan) P.pass[i] = held && i <= P_NORTH;   // a guard or a charged hit already held goes on
+            else if (!held) P.pass[i] = false;
+            if (zone[i] && held && !P.pass[i]) { P.mute[i] = true; padv[i] = 0; }
+        }
+        const uint32_t* l = binds_of(A_B_PLEFT, true);
+        for (int k = 0; k < N_BINDS; k++) if ((l[k] >> 24) == 5 && (l[k] & 0xFFFFFF) < N_PADCODES) { P.mute[l[k] & 0xFFFFFF] = true; padv[l[k] & 0xFFFFFF] = 0; }
+    }
+    P.pan = pan;
+    if (mode != 1) { P.both = P.wait = false; P.pulse = 0; return; }
+    if (L && R) { P.both = true; P.wait = false; P.pulse = 0; }
+    else if (!L && !R) P.both = false;
+    if (P.both) { padv[P_L3] = padv[P_R3] = 0; return; }
+    int one = L ? P_L3 : R ? P_R3 : -1;
+    if (one < 0) {
+        if (P.wait) { P.wait = false; P.pulse = now + 50.0; }   // a quick tap still counts
+        P.t = 0;
+        if (now < P.pulse) padv[P.code] = 1.0f;
+        return;
+    }
+    if (!P.t) { P.t = now; P.code = one; P.wait = true; }
+    if (now - P.t >= 120.0 || (one == P_R3 && pl == 0 && psp_input_revenge(false))) P.wait = false;   // the Revenge Counter does not wait
+    if (P.wait) padv[one] = 0;
 }
 static void pd_pan_input(int pl, bool on, int dev, bool focused, bool mouse_ok) {
     static bool kps[4][4];
-    static int dps[4] = {D_NONE, D_NONE, D_NONE, D_NONE};
     bool* kp = kps[pl];
-    int& dp = dps[pl];
     const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
     bool k[4];
-    for (int i = 0; i < 4; i++) k[i] = code_strength(KEYS[i], focused, mouse_ok) >= 0.5f;
-    int dir = stick_dir(false);
-    if (on && pd_pan_dev[pl] < 0) { for (int i = 0; i < 4; i++) kp[i] = k[i]; dp = dir; }
+    for (int i = 0; i < 4; i++) k[i] = dev ? code_strength(KEYS[i], focused, mouse_ok) >= 0.5f : pd_pads[pl].face[i];
+    if (on && pd_pan_dev[pl] != dev) for (int i = 0; i < 4; i++) kp[i] = k[i];
     pd_pan_dev[pl] = on ? dev : -1;
     if (on) pd_pan_last[pl] = dev;
     int pick = -1;
-    if (on && dev) { for (int i = 0; i < 4; i++) if (k[i] && !kp[i]) pick = i; }
-    else if (on && dir != dp && dir != D_NONE) pick = dir == D_LEFT ? 0 : dir == D_UP ? 1 : dir == D_RIGHT ? 2 : 3;
+    if (on) for (int i = 0; i < 4; i++) if (k[i] && !kp[i]) pick = i;
     for (int i = 0; i < 4; i++) kp[i] = k[i];
-    dp = dir;
     if (pick >= 0) psp_input_pd_slot(pl, pick);
 }
 
 static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx, float* sy) {
+    int pl = (int)(eng - eng_st);
+    bool clash = ctx == CTX_BATTLE && psp_input_clash();
+    struct PadBack { float v[N_PADCODES]; float* p; PadBack() : p(padv) { memcpy(v, p, sizeof v); } ~PadBack() { memcpy(p, v, sizeof v); } } pad_back;
+    pd_pad_filter(pl, ctx == CTX_BATTLE ? psp_input_pd_mode(pl) : 0, clash, eng_ms());
     std::vector<uint32_t> consumed[2];
     for (int a = 0; a < N_ACTIONS; a++) {
         if (TAB_CTX[ACT[a].tab] != ctx) continue;
@@ -744,7 +783,6 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     uint32_t r = 0;
     float up = 0, down = 0, left = 0, right = 0;
     bool pad_charge = false, kb_active = false, pad_active = false, kb_combo_block = false;
-    bool clash = ctx == CTX_BATTLE && psp_input_clash();
     if (clash && !eng->clash_prev) { eng->clash_idx = 0; eng->clash_k = 0; }
     eng->clash_prev = clash;
     bool wheel = ctx == CTX_BATTLE && eng == eng_st && input_wheel_on() && tw_ready;
@@ -759,12 +797,11 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     else if (!rv_prev && psp_input_revenge(true)) { macro_start(A_B_TRANSF, rv_k ? 1 : 0, D_NONE, false); rv_fired = true; }
     if (rv_fired) tw_zk = tw_r3 = false;
     rv_prev = rv_held;
-    // PD battle member switch (BT3): L3+R3 on the pad or X; that press sends neither Emote nor Transform
+    // PD battle member switch: L3+R3 (BT3 bars) or the panel control (SZ bars) on the pad, X on the keyboard; that press sends neither Emote nor Transform
     static bool pd_prevs[4], pd_fireds[4];
-    int pl = (int)(eng - eng_st);
     bool &pd_prev = pd_prevs[pl], &pd_fired = pd_fireds[pl];
-    bool pd_held = ctx == CTX_BATTLE && ((padv[P_L3] >= 0.5f && padv[P_R3] >= 0.5f) || (focused && (GetAsyncKeyState('X') & 0x8000)));
-    bool pd_padh = padv[P_L3] >= 0.5f && padv[P_R3] >= 0.5f;
+    bool pd_padh = pd_pads[pl].pan || pd_pads[pl].both;
+    bool pd_held = ctx == CTX_BATTLE && (pd_padh || (focused && (GetAsyncKeyState('X') & 0x8000)));
     bool pd_pan = psp_input_pd_panel(pl, pd_held ? 1 : 0, pd_padh ? 0 : 1) != 0;
     pd_pan_input(pl, pd_pan, pd_padh ? 0 : 1, focused, mouse_ok);
     if (!pd_held) pd_fired = false;

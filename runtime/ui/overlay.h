@@ -313,7 +313,7 @@ static const OvActTxt OV_ACTS[] = {
     {"battle_transform", "Transform", "Transformación", "Transforms the fighter or opens the transformation wheel.", "Transforma al luchador o abre la rueda de transformación."},
     {"battle_fusion", "Fusion", "Fusión", "Fusion with the partner.", "Fusión con el compañero."},
     {"battle_pause", "Pause", "Pausa", "Pauses the battle.", "Pausa el combate."},
-    {"battle_partner_left", "Partner mode left", "Modo del compañero (izquierda)", "Changes how the partner fights.", "Cambia la forma de pelear del compañero."},
+    {"battle_partner_left", "Partner mode left", "Modo del compañero (izquierda)", "Changes how the partner fights. Hold: character switch (PD, Sparking bars).", "Cambia la forma de pelear del compañero. Mantener: cambio de personaje (PD, barras Sparking)."},
     {"battle_partner_right", "Partner mode right", "Modo del compañero (derecha)", "Changes how the partner fights.", "Cambia la forma de pelear del compañero."},
     {"special_skill1", "Skill 1", "Habilidad 1", "First special skill of the fighter.", "Primera habilidad especial del luchador."},
     {"special_skill2", "Skill 2", "Habilidad 2", "Second special skill of the fighter.", "Segunda habilidad especial del luchador."},

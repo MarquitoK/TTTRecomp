@@ -276,6 +276,9 @@ static int pd_team_of(int k, int min) {
     }
     return -1;
 }
+// how local player k switches with a pad: 0 no PD team, 1 L3+R3 (BT3 and Original bars), 2 the team panel (SZ bars)
+static bool pd_sz_bars();
+int psp_input_pd_mode(int k) { return pd_team_of(k, 2) < 0 ? 0 : pd_sz_bars() ? 2 : 1; }
 // L3+R3 or X pressed by local player k; 1 when a switch was asked
 int psp_input_switch(int k) {
     int t = pd_team_of(k, 2);
@@ -284,7 +287,6 @@ int psp_input_switch(int k) {
     return 1;
 }
 // right stick up / down (pad) or the mouse wheel moved the switch candidate (BT3 btl_char_action.c ~1082)
-static bool pd_sz_bars();
 int psp_input_pick(int k, int dir) {
     int t = pd_sz_bars() ? -1 : pd_team_of(k, 3);
     if (t < 0) return 0;
