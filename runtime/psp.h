@@ -40,11 +40,11 @@ void psp_bank(int packfile_index);
 int psp_bank_current();
 Fn psp_resolve(uint32_t dir);
 
-// per-function call census (TTT_FN_CENSUS=1) and coverage corpus (TTT_COVERAGE): off by default
-extern bool psp_fn_census;
+// gate at the entry of every translated function: bit 0 call census (TTT_FN_CENSUS=1) and coverage corpus (TTT_COVERAGE), bit 1 code mods
+extern uint8_t psp_fn_on;
+bool psp_fn_enter(uint32_t dir, Ctx& c, Fn self);
 extern bool psp_cov_on;
 void psp_fn_count_slow(uint32_t dir, uint32_t ra);
-static inline void psp_fn_count(uint32_t dir, uint32_t ra) { if (psp_fn_census) psp_fn_count_slow(dir, ra); }
 // main-image store sites: step census (TTT_STEPCENSUS) and 60 fps store rules; off = one flag test per store
 extern bool psp_st_on;
 uint32_t psp_st_slow(int size, uint32_t pc, uint32_t a, uint32_t v);

@@ -69,7 +69,6 @@ void psp_jalr_census_report(long cuadros) {
     for (int i = 0; i < 8192; i++) jalr_cens[i].n = 0;
 }
 
-bool psp_fn_census = false;
 static uint32_t cf_dir[32768];
 static uint64_t cf_n[32768];
 

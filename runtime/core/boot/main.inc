@@ -133,6 +133,7 @@ void psp_boot_mark(const char* what) {
 }
 
 void psp_link_queue(const char* s);
+void psp_mod_code_boot();
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     psp_boot_mark("main");
@@ -210,6 +211,9 @@ int main(int argc, char** argv) {
         if (psp_l32(0x08A785D0u) == 0x4F7Eu) { psp_s32(0x08A785D0u, kb); printf("game heap: %u KB\n", kb); }
         else printf("game heap: palabra 0x08A785D0 distinta de la esperada, sin cambiar\n");
     }
+
+    psp_mod_code_boot();
+    psp_boot_mark("mods de codigo");
 
     Ctx c;
     memset(&c, 0, sizeof(c));

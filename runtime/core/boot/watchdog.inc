@@ -114,7 +114,7 @@ static struct CensusInit { CensusInit() {
     const char* e = getenv("TTT_FN_CENSUS");
     const char* w = getenv("TTT_WINDOWS");
     psp_windows_on = w && atoi(w) > 0;
-    psp_fn_census = (e && atoi(e)) || psp_coverage_on() || psp_stall_on || psp_windows_on;
+    if ((e && atoi(e)) || psp_coverage_on() || psp_stall_on || psp_windows_on) psp_fn_on |= 1;
 } } census_init;
 void psp_window_repeat(int n);
 int psp_window_language();

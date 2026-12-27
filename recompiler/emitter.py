@@ -320,7 +320,7 @@ class Funcion:
             prev = self._avance(pc)
         out = ['void %s(Ctx& c) {' % self.nombre_fn(self.ini),
                '    c.fn = 0x%08Xu; c.llamadas++;' % self.ini,
-               '    psp_fn_count(0x%08Xu, c.r[31]);' % self.ini]
+               '    if (psp_fn_on && psp_fn_enter(0x%08Xu, c, @SELF@)) return;' % self.ini]   # @SELF@: the final name, set by the generator
         if VIGILAR_SP:
             out.append('    uint32_t sp0 = c.r[29];')
         if self.ini in self.ganchos:

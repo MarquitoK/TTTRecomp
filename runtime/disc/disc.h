@@ -1818,6 +1818,29 @@ int psp_voice_codes(std::vector<std::string>* codes) {
     return (int)voice_packs.size();
 }
 
+// code mods (core/mod_code.cpp): active mods with a Code folder, and the signature of its files for the network
+static bool mod_has_code(const std::string& id) { return is_file(mods_root_global + "/" + id + "/Code/main.lua"); }
+void psp_mod_code_list(std::vector<std::pair<std::string, std::string>>* out) {
+    for (auto& m : mod_active) if (mod_has_code(m.first)) out->push_back({m.first, mods_root_global + "/" + m.first + "/Code"});
+}
+FILE* psp_fopen_u8(const std::string& path, const char* mode) { return mods_fopen(path, mode); }
+static uint64_t mod_code_sig(const std::string& id) {
+    if (!mod_has_code(id)) return 0;
+    std::filesystem::path d = std::filesystem::u8path(mods_root_global + "/" + id + "/Code");
+    std::error_code ec;
+    std::map<std::string, std::string> fs;
+    for (auto it = std::filesystem::recursive_directory_iterator(d, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_regular_file(ec)) fs[lower(std::filesystem::relative(it->path(), d, ec).generic_u8string())] = it->path().u8string();
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const char* p, size_t n) { for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)p[i]) * 1099511628211ull; };
+    std::vector<char> b(65536);
+    for (auto& f : fs) {
+        mix(f.first.c_str(), f.first.size() + 1);
+        if (FILE* q = mods_fopen(f.second, "rb")) { for (size_t n; (n = fread(b.data(), 1, b.size(), q)) > 0;) mix(b.data(), n); fclose(q); }
+    }
+    return h ? h : 1;
+}
+
 static void mods_init() {
     mv_idx.clear();
     mod_active.clear();

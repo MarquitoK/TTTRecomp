@@ -137,6 +137,13 @@ static void net_mods_init() {
         gn++;
         owners.insert(d.mod);
     }
+    for (auto& m : mod_active)   // code mods: not ranked, the same files as the host in rooms and LAN
+        if (uint64_t s = mod_code_sig(m.first)) {
+            if (first.empty()) first = m.first + "/Code";
+            for (int i = 0; i < 8; i++) g = (g ^ (uint8_t)(s >> (8 * i))) * 1099511628211ull;
+            gn++;
+            owners.insert(m.first);
+        }
     net_rank_sig = gn ? (g ? g : 1) : 0;
     for (auto& m : mod_active) if (owners.count(m.first)) net_game_txt += m.first + "\t" + m.second + "\n";
     uint64_t c = g;
@@ -172,7 +179,7 @@ static void net_mods_refused(uint64_t host) {
     }
     if (net_online_ranked()) {
         printf("net: union rechazada en clasificatoria (propia %016llX)\n", (unsigned long long)net_rank_sig);
-        psp_net_notice("You can't play ranked with these mods.\n\nRanked only allows mods that change character textures. Mods that change or add characters, damaged costumes or maps are not allowed.\n\nTurn them off in F1 > Mods and restart the game.", "", "", "", 3);
+        psp_net_notice("You can't play ranked with these mods.\n\nRanked only allows mods that change character textures. Mods that change or add characters, damaged costumes or maps, and mods with code, are not allowed.\n\nTurn them off in F1 > Mods and restart the game.", "", "", "", 3);
         return;
     }
     uint64_t hs = net_peer_sig.count(host) ? net_peer_sig[host] : 0;

@@ -128,14 +128,18 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
             for f in ch:
                 lines = f.emitir()
                 nm, ent = nf(f.ini), 0
+                wrapped = (pref == 'f' and f.ini in WRAPPERS) or (name, f.ini) in g['ovl_wrappers']
                 if img30 and f.ini not in only30 and any(img30.u32(a) != img.u32(a) for a in f.instr):
                     l30 = emitter.Funcion(img30, f.ini, known, nf, hle, HOOKS, PROBES, halves, stores).emitir()
                     lines[0] = 'static void %s_60(Ctx& c) {' % nm
                     l30[0] = 'static void %s_30(Ctx& c) {' % nm
+                    lines[2] = lines[2].replace('@SELF@', nm + '_60')
+                    l30[2] = l30[2].replace('@SELF@', nm + '_30')
                     lines += [''] + l30 + ['void %s(Ctx& c) { if (psp_fps60()) %s_60(c); else %s_30(c); }' % (nm, nm, nm)]
                     ent = len(lines) - 1
                     dual += 1
-                if (pref == 'f' and f.ini in WRAPPERS) or (name, f.ini) in g['ovl_wrappers']:
+                lines[2] = lines[2].replace('@SELF@', nm + '_orig' if wrapped else nm)
+                if wrapped:
                     lines[ent] = lines[ent].replace('void %s(' % nm, 'static void %s_orig(' % nm, 1)
                     lines += ['void %s(Ctx& c) { psp_wrap(0x%08Xu, c, %s_orig); }' % (nm, f.ini, nm)]
                 body += lines
@@ -177,7 +181,7 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
     mk = ['CXX ?= g++',
           'LIBS ?= $(if $(filter Windows_NT,$(OS)),-lgdi32 -lwinmm -lcomdlg32 -lshell32 -lole32 -luuid -lws2_32 -lwinhttp -lbcrypt,)', 'CXXFLAGS ?= -O0 -std=c++17 -fno-strict-aliasing -w -I../../runtime -I.',
           'RTFLAGS ?= -O2 -std=c++17 -fno-strict-aliasing -w -I../../runtime -I.',
-          'BASE = ' + ' '.join(u[:-4] + '.o' for u in units) + ' hooks.o vfpu.o threads.o ge.o gpu.o window.o udp.o online.o $(JUICE)',
+          'BASE = ' + ' '.join(u[:-4] + '.o' for u in units) + ' hooks.o vfpu.o threads.o ge.o gpu.o window.o udp.o online.o mod_code.o lua.o $(JUICE)',
           'JUICE = $(patsubst ../../runtime/net/juice/%.c,j_%.o,$(wildcard ../../runtime/net/juice/*.c))',
           'OBJS = $(BASE) main.o',
           '', 'all: ttt tttrecomp', '', 'ttt: $(OBJS)', '\t$(CXX) $(OBJS) -o ttt $(LIBS)',
@@ -193,6 +197,8 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
           '', 'udp.o: ../../runtime/net/udp.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'online.o: ../../runtime/net/online.cpp $(wildcard ../../runtime/net/juice/*.h)', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'j_%.o: ../../runtime/net/juice/%.c $(wildcard ../../runtime/net/juice/*.h)', '\t$(CXX) -x c -O2 -w -DJUICE_STATIC -DNO_SERVER -I../../runtime/net/juice -c $< -o $@',
+          '', 'mod_code.o: ../../runtime/core/mod_code.cpp ../../runtime/psp.h', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
+          '', 'lua.o: ../../runtime/third_party/lua/lua.c', '\t$(CXX) -x c -O2 -w -c $< -o $@',
           '', 'vfpu.o: ../../runtime/cpu/vfpu.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'main.o: ../../runtime/core/main.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
           '', 'boot.o: ../../runtime/core/boot.cpp', '\t$(CXX) $(RTFLAGS) -c $< -o $@',
