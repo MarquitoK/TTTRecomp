@@ -723,7 +723,6 @@ static std::vector<OvRow> ov_page() {
         auto lvl = lv({{"Very low", "Muy baja"}, {"Low", "Baja"}, {"Medium", "Media"}, {"High", "Alta"}, {"Very high", "Muy alta"}});
         r.push_back(ov_head("Light", "Luz"));
         r.push_back(ov_gw("Bloom", "Resplandor", &g.bloom, lv({{"Off", "No"}, {"Classic", "Clásico"}, {"Soft", "Suave"}})));
-        r.push_back(ov_gw("Effects", "Efectos", &g.vfxbt3, lv({{"Original", "Original"}, {"BT3", "BT3"}})));
         r.push_back(ov_gw("Effects light", "Luz de los efectos", &g.vfxmap, lvl, false, g.bloom != 0));
         r.push_back(ov_gw("VFX light on Cel BT3", "Luz de VFX en Cel BT3", &g.bt3fx, OFF()));
         r.push_back(ov_gw("Storm flashes", "Destellos de tormenta", &g.bolts, OFF()));

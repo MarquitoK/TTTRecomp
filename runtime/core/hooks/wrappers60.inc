@@ -119,18 +119,13 @@ static void hs_census(const char* why) {
 // E6: BT3's effects on TTT's twin system. Same data, but the PS2 modulates alpha over 128 (0x80 x 0x80 = opaque) and the PSP over 255, so
 // TTT drew every effect at half strength; blend 3 is Cd * As + Cd on the PS2 and TTT fell back to additive. The texture function word
 // carries it to the GPU (bit 17 = PS2 alpha, bit 18 = blend 3): the next texture function of the game clears it
-static bool fxb_on() {
-    static int n = 0, on = 1;
-    if (n++ % 256 == 0) { const char* e = getenv("TTT_VFX_BT3"); on = !(e && *e == '0'); }
-    return on != 0;
-}
 static void fxb_state(Ctx& c, void (*orig)(Ctx&)) {
     int mode = (int)c.r[4];
     uint32_t p0 = lmp_gu_ptr(), ra = c.r[31] - 8, sh = c.r[16];
     // bit 19: BT3 files the piece at twice its depth slot (particles along their axis, 3D quads, ring and link particles)
     bool twice = (ra == 0x088DA1D0u && guest_ptr(sh) && psp_l8(sh + 5) == 0 && (psp_l32(sh) & 2)) || (ra >= 0x088E4E00u && ra < 0x088E7000u) || ra == 0x088E37A8u || ra == 0x088DF860u;
     orig(c);
-    if (mode < 0 || mode > 3 || !p0 || !fxb_on()) return;
+    if (mode < 0 || mode > 3 || !p0) return;
     uint32_t p1 = lmp_gu_ptr(), tf = 0;
     if (p1 <= p0 || p1 - p0 > 0x400u) return;
     for (uint32_t p = p0; p < p1; p += 4) if (psp_l32(p) >> 24 == 0xC9u) tf = psp_l32(p);
@@ -2315,7 +2310,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0883EE74u && lan_text(c)) return;
     if ((dir == 0x08AB2DB4u || dir == 0x08AB26ACu || dir == 0x08AB0DDCu || dir == 0x08AA9124u) && lan_wrap(dir, c, orig)) return;
     if (dir == 0x0882FFA4u || dir == 0x08830274u || dir == 0x089D2828u) mpm_pak(dir, c);
-    if (dir == 0x088404D8u && !tn_w && (c.r[6] == 67 || c.r[6] == 69 || c.r[6] == 71) && c.r[7] == c.r[6] + 1 && guest_ptr(c.r[5]) && __builtin_bswap32(psp_l32(c.r[5])) >= 206) {   // multiplayer menu: new background, entries 201..206
+    if (dir == 0x088404D8u && !tn_w && (c.r[31] < 0x08800000u || c.r[31] >= 0x08A80000u) && (c.r[6] == 67 || c.r[6] == 69 || c.r[6] == 71) && c.r[7] == c.r[6] + 1 && guest_ptr(c.r[5]) && __builtin_bswap32(psp_l32(c.r[5])) >= 206) {   // multiplayer menu (its overlay or the port): new background, entries 201..206; the battle HUD loads 67..72 of its own pak from the main program
         c.r[6] += 134; c.r[7] += 134;
     }
     if (dir == 0x088404D8u && ro_bind(c, orig)) return;

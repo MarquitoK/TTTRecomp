@@ -1133,14 +1133,40 @@ bool psp_sel_small(int menu, std::vector<uint32_t>& px, int* w, int* h) {
     px = c.px; *w = c.w; *h = c.h;
     return true;
 }
-// PD bench piece (Original bars): the generated HUD portrait (64x32 x quality, masked) of a menu number and colour, as the bar shows it
+// the character's own HUD 1 portrait (045_hud_1.rhg of a colour, already cut to the bar's window)
+static TexPng* hud1_orig(int s, int col) {
+    static std::mutex m;
+    static std::map<int, uint32_t> ids;
+    static bool ready = false;
+    uint32_t id = 0;
+    {
+        std::lock_guard<std::mutex> g(m);
+        if (!ready) {
+            ready = true;
+            for (uint32_t i = 1; i <= tex_reg.size(); i++) {
+                if (!ends_with(lower(tex_reg[i - 1].pak), "/1_p/045_hud_1.rhg")) continue;
+                gr::Ov o = gr::classify(i);
+                if (o.kind == 3 && o.s >= 0 && o.c < gr::DMG) ids.emplace(o.s * 64 + (o.c & 63), i);
+            }
+        }
+        for (int c : {col, 0}) { auto it = ids.find(s * 64 + (c & 63)); if (it != ids.end()) { id = it->second; break; } }
+    }
+    TexPng* t = id ? tex_load(id) : nullptr;
+    return t && t->w == 2 * t->h && t->px.size() >= (size_t)t->w * t->h ? t : nullptr;
+}
+// PD bench piece (Original bars): the generated HUD portrait (64x32 x quality, masked) of a menu number and colour, as the bar shows it; else the original one
 bool psp_hud1_face(int menu, int col, std::vector<uint32_t>& px, int* w, int* h) {
     int s = gr::sys_of_menu(menu), q = gr::on_q();
-    if (s < 0 || q <= 0) return false;
+    if (s < 0) return false;
     int c = col >= 0 && col < gr::DMG && gr::have(s, col, q) ? col : 0;
-    if (!gr::have(s, c, q)) return false;
-    auto g = gr::file_img(q, s, c, gr::K_HUD1, false);
-    if (!g || !g->w || !g->h) return false;
+    auto g = q > 0 && gr::have(s, c, q) ? gr::file_img(q, s, c, gr::K_HUD1, false) : nullptr;
+    if (!g || !g->w || !g->h) {
+        TexPng* t = hud1_orig(s, col);
+        if (!t) return false;
+        px = t->px; *w = t->w; *h = t->h;
+        if (t->psp) for (auto& p : px) { uint32_t a = (p >> 24) * 2; p = (p & 0x00FFFFFFu) | ((a > 255 ? 255 : a) << 24); }
+        return true;
+    }
     px = g->px; *w = g->w; *h = g->h;
     return true;
 }

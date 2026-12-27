@@ -330,14 +330,11 @@ static void walk_post(Ctx& c, uint32_t root) {
 
 // item 100: an event camera (0x089ACCC4: the one fighter with the highest +0x9A8) draws view 0, but the effects of its sequence are born in
 // that fighter's view (+0x30, 1 or 2) and the draw walk 0x08902134 skipped them all; BT3 has no views. s2 = the walk's mask
-static bool fxb_on();
 static bool ev_view_after(uint32_t pc, Ctx& c) {
     if (pc == 0x088EAFE0u) {   // dust particle step: TTT scales the velocity by a pointer read as a float (s1), BT3 by the particle's drag (+0xB0)
-        if (fxb_on()) {
-            c.f[13].u = psp_l32(c.r[16] + 0xB0);
-            static uint32_t n = 0;
-            if (n++ == 0) { float d; memcpy(&d, &c.f[13].u, 4); printf("vfx: polvo con el empuje de BT3, freno %.2f\n", d); }
-        }
+        c.f[13].u = psp_l32(c.r[16] + 0xB0);
+        static uint32_t n = 0;
+        if (n++ == 0) { float d; memcpy(&d, &c.f[13].u, 4); printf("vfx: polvo con el empuje de BT3, freno %.2f\n", d); }
         return true;
     }
     if (pc == 0x08971454u || pc == 0x08971464u) {   // compared with the action's tick (+0x9A0): at 60 the cut to the attacker came at half its time

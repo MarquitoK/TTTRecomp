@@ -1534,9 +1534,10 @@ static bool ot_ready() {
     for (int i = 0; i < 8; i++) if (!ot_t[i] && i != 1) { ot_t[0] = nullptr; break; }
     return ot_t[0] != nullptr;
 }
-// candidate's portrait: the bar's own generated HUD portrait (Graphics > Renders); without renders, the head of the select's small
+// candidate's portrait: the bar's own HUD portrait (generated or original); a character without one: the select's mid
 // render masked by hud_1_mask; decoded off the game thread
 bool psp_hud1_face(int menu, int col, std::vector<uint32_t>& px, int* w, int* h);
+bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h);
 static std::map<int, std::shared_ptr<BhPng>> ot_fh;
 static std::set<int> ot_ask;
 static std::shared_ptr<BhPng> ot_src(int mi, int co) {
@@ -1555,14 +1556,13 @@ static std::shared_ptr<BhPng> ot_src(int mi, int co) {
         auto p = std::make_shared<BhPng>();
         std::vector<uint32_t> px; int w = 0, h = 0;
         if (psp_hud1_face(mi, co, px, &w, &h) && w <= 512 && h <= 512) { p->px.swap(px); p->w = w; p->h = h; p->ok = true; }
-        else if (mw > 0 && psp_sel_small(mi, px, &w, &h) && w > 1 && h > 1 && px.size() >= (size_t)w * h) {
-            const int W = 128, H = 64;
-            float sp = (float)std::min(w, h), x0 = (w - sp) / 2, y0 = (h - sp) / 2;
+        else if (mw > 0 && psp_sel_mid(mi, px, &w, &h) && w > 1 && h > 1 && px.size() >= (size_t)w * h) {
+            const int W = 128, H = 64;   // the mask's window is x 9..60, y 6..30 of 64x32
             p->px.assign((size_t)W * H, 0); p->w = W; p->h = H; p->ok = true;
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
                 float a = (mp[(size_t)std::min(mh - 1, y * mh / H) * mw + std::min(mw - 1, x * mw / W)] >> 24) / 255.0f;
                 if (a <= 0) continue;
-                float su = x0 + (0.02f + 0.96f * (x + 0.5f) / W) * sp - 0.5f, sv = y0 + (0.04f + 0.48f * (y + 0.5f) / H) * sp - 0.5f, c[4] = {0, 0, 0, 0};
+                float su = (0.03f + 0.94f * ((x + 0.5f) / 2 - 9) / 51) * w - 0.5f, sv = 0.2f * h + 0.94f * ((y + 0.5f) / 2 - 6) / 51 * w - 0.5f, c[4] = {0, 0, 0, 0};
                 int jx = (int)std::floor(su), jy = (int)std::floor(sv); float gx = su - jx, gy = sv - jy;
                 for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
                     uint32_t q = px[(size_t)std::min(h - 1, std::max(0, jy + j)) * w + std::min(w - 1, std::max(0, jx + i))];
@@ -1573,7 +1573,7 @@ static std::shared_ptr<BhPng> ot_src(int mi, int co) {
             }
         }
         static std::atomic<int> logs{0};
-        if (logs++ < 6) printf("hud: pieza de banca, retrato del numero %d color %d: %s %dx%d\n", mi, co + 1, p->ok && p->w != 128 ? "render del HUD" : p->ok ? "render pequeno" : "sin imagen", p->w, p->h);
+        if (logs++ < 6) printf("hud: pieza de banca, retrato del numero %d color %d: %s %dx%d\n", mi, co + 1, p->ok && p->w != 128 ? "render del HUD" : p->ok ? "render mediano" : "sin imagen", p->w, p->h);
         std::lock_guard<std::mutex> g(bh_pf_mx);
         ot_fh[key] = p;
     }).detach();
