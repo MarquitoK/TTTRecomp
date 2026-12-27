@@ -2061,6 +2061,33 @@ static void tk_spawn(Ctx& c, void (*orig)(Ctx&)) {   // 0x0892A9A0(fighter): an 
     orig(c);
     psp_s32(f + 0x16F8, 0);
 }
+// charge aura in the transformation out (377), as the intro action 0x0894DD1C does in 384: VFX1 event (bit 9) on, VFX2 (bit 10) off, with the
+// same charge sounds. The animation block (entity +0xB60: ANM, +0x138 frame) is the new character's; several on / off pairs are allowed
+static bool to_on[8];
+static void to_aura(Ctx& c, void (*orig)(Ctx&)) {   // 0x0892B004(fighter): aura control, +0x1606 = charging
+    uint32_t f = c.r[4], slot = guest_ptr(f) ? psp_l32(f + 0x2C) : 99, act = slot < 8 ? psp_l32(f + 0x984) : 0;
+    if (slot >= 8) { pw_aura(c, orig); return; }
+    uint32_t e = act >= 0xFA && act <= 0xFE && psp_l32(f + 0x9B0) == 0x179 ? psp_l32(0x08B61178u + 4u * slot) : 0, a = guest_ptr(e) ? psp_l32(e + 0xB60) : 0;
+    if (!guest_ptr(a)) { to_on[slot] = false; pw_aura(c, orig); return; }
+    FReg t; t.u = psp_l32(e + 0xB60 + 0x138);
+    int on = -1, off = -1;
+    for (int i = 0, n = psp_l8(a + 1); i < n; i++) {
+        uint32_t ev = a + 0x94u + 16u * (uint32_t)i, fl = psp_l32(ev);
+        int k = psp_l16(ev + 8);
+        if ((fl & 0x200) && (float)k < t.f) on = std::max(on, k);
+        if ((fl & 0x400) && (float)k <= t.f) off = std::max(off, k);
+    }
+    bool now = on > off, was = to_on[slot];
+    if (!now && !was) { pw_aura(c, orig); return; }
+    to_on[slot] = now;
+    static int logs = 0;
+    if (now != was && logs++ < 20) printf("transformacion: luchador %u, aura de carga %s en el cuadro %.0f de la animacion 377\n", slot, now ? "encendida" : "apagada", t.f);
+    kai_guest(c, 0x0893D828u, f, kai_guest(c, now ? 0x089A01B8u : 0x089A0204u, f));
+    uint8_t keep = psp_l8(f + 0x1606);
+    if (now) psp_s8(f + 0x1606, 1);
+    orig(c);
+    psp_s8(f + 0x1606, keep);
+}
 static uint32_t tk_cam(uint32_t ent) {   // 0x089AAC48 (event camera 036): the kit's CMAN
     uint32_t k = 0; while (k < 8 && psp_l32(0x08B61178u + 4u * k) != ent) k++;
     return k < 8 ? tk_get(k, tk_form(tk_fighter(k)), 3) : 0;
@@ -2525,7 +2552,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x0892557Cu || dir == 0x08925D30u || dir == 0x089218A8u || dir == 0x08921BACu) { sp_blast(c, orig, dir); return; }
     if (dir == 0x0891C7ACu) { pw_throw(c, orig); return; }
     if (dir == 0x08938E10u) { pw_seq(c, orig); return; }
-    if (dir == 0x0892B004u) { pw_aura(c, orig); return; }   // SZ Power Impact (sz_mech.inc)
+    if (dir == 0x0892B004u) { to_aura(c, orig); return; }   // aura in the transformation out, SZ Power Impact (sz_mech.inc)
     if (!battle60()) { if (dir == 0x08901E10u) { nt_sample(c.r[4]); st_walk30(); nt_depth++; orig(c); nt_depth--; return; } orig(c); return; }
     if (dir == 0x08901E10u || dir == 0x08901ECCu) { tasks(c, dir); return; }
     if (dir == 0x089B1A58u) {                 // animation events: with animation at half a frame per tick, the tick that does not cross
