@@ -181,6 +181,7 @@
 0x08A07124 0x08A0714C 0x08A81B88 0x08A81BAC 0x08A81934 0x08A81954 0x08AB9FA0 0x08AB9FA8 0x08AB9FB8  # battle build Random (overlays)
 0x08971454 0x08971464  # camera start and end of a hit sequence (_22), in 30 Hz ticks (vfx_gate.inc ev_view_after, item 100)
 0x0890215C  # effect draw walk, view mask: event camera sequences (vfx_gate.inc ev_view_after, item 100)
+0x088EAFE0  # ground dust particle step: velocity times drag as BT3 (vfx_gate.inc ev_view_after, E6)
 0x089AB3E8  # demo camera (CMAN): TTT pulls it 10 units back along its view, BT3 does not (bt3_cam.inc cm_after)
 0x08983634 0x08983A00 0x089AAC48  # transformation type 2 (camera 2, cman): availability and setup refusals, Metamoru characters open with 039 (core/hooks/tr_wheel.inc)
 

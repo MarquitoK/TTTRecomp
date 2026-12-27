@@ -330,7 +330,16 @@ static void walk_post(Ctx& c, uint32_t root) {
 
 // item 100: an event camera (0x089ACCC4: the one fighter with the highest +0x9A8) draws view 0, but the effects of its sequence are born in
 // that fighter's view (+0x30, 1 or 2) and the draw walk 0x08902134 skipped them all; BT3 has no views. s2 = the walk's mask
+static bool fxb_on();
 static bool ev_view_after(uint32_t pc, Ctx& c) {
+    if (pc == 0x088EAFE0u) {   // dust particle step: TTT scales the velocity by a pointer read as a float (s1), BT3 by the particle's drag (+0xB0)
+        if (fxb_on()) {
+            c.f[13].u = psp_l32(c.r[16] + 0xB0);
+            static uint32_t n = 0;
+            if (n++ == 0) { float d; memcpy(&d, &c.f[13].u, 4); printf("vfx: polvo con el empuje de BT3, freno %.2f\n", d); }
+        }
+        return true;
+    }
     if (pc == 0x08971454u || pc == 0x08971464u) {   // compared with the action's tick (+0x9A0): at 60 the cut to the attacker came at half its time
         uint32_t& t = c.r[pc == 0x08971454u ? 16 : 17];
         if (battle60() && (int32_t)t > 0) t *= 2;
@@ -372,6 +381,22 @@ struct ObjBox {
     ~ObjBox() { if (a) for (int i = 0; i < 6; i++) psp_s32(a + 4 * i, k[i]); }
 };
 
+// peak use of the particle pools: sized for BT3's 2 fighters, TTT shares them between 4
+static void fx_pools() {
+    static uint32_t t = 0, top[5], told[5];
+    if (++t & 3) return;
+    static const uint32_t CAP[5] = {500, 200, 200, 500, 127};
+    uint32_t v[5] = {}, g;
+    if (guest_ptr(g = psp_l32(0x08A7CEB0u))) v[0] = psp_l32(g + 0x48);
+    if (guest_ptr(g = psp_l32(0x08A7D0D0u))) for (int i = 0; i < 200; i++) v[1] += psp_l32(g + 0x180 * i + 0x168) != 0;
+    if (guest_ptr(g = psp_l32(0x08A7CF40u))) for (int i = 0; i < 200; i++) v[2] += psp_l32(g + 0x10 + 0x150 * i + 0x140) != 0;
+    if (guest_ptr(g = psp_l32(0x08A7CCE0u)) && guest_ptr(g = psp_l32(g))) for (int i = 0; i < 500; i++) v[3] += psp_l32(g + 0x60 * i + 0x40) != 0;
+    if (guest_ptr(g = psp_l32(0x08A7D17Cu))) v[4] = psp_l32(g + 0x62B4);
+    for (int i = 0; i < 5; i++) if (v[i] <= CAP[i]) top[i] = std::max(top[i], v[i]);
+    if (t % 600 || !memcmp(top, told, sizeof top)) return;
+    memcpy(told, top, sizeof top);
+    printf("vfx: reservas, maximo usado: particulas %u/500, planos %u/200, haces %u/200, rayos %u/500, polvo %u/127\n", top[0], top[1], top[2], top[3], top[4]);
+}
 static void dc_battle_frame(const Ctx& c);
 static void tasks(Ctx& c, uint32_t dir) {
     uint32_t sp = c.r[29], ra = c.r[31], root = c.r[4];
@@ -393,6 +418,7 @@ static void tasks(Ctx& c, uint32_t dir) {
         battle_frame = psp_l32(0x08A78E14u);
         st_tick();
         dc_battle_frame(c);
+        fx_pools();
         if (ev && tick_odd) { ev_take(); band_take(); }
         in_update = true;
         in_tree = true;
