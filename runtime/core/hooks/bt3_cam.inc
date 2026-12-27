@@ -15,11 +15,14 @@ static uint32_t bc_scr = 0, bc_rng = 0x2545F491u;
 static const float BC_PI = 3.14159265f, BC_HPI = 1.5707963f;
 
 static void bc_read() {
-    static int n = 0;
+    static int n = 0, was = 0;
+    int local = lmp_n() >= 2;
+    if (local != was) { was = local; n = 0; }
     if (n++ % 30) return;
     auto ev = [](const char* k) { const char* e = getenv(k); return e && *e ? atoi(e) : -1; };
     int ty = ev("TTT_CAMERA");
     if (ty < 0) ty = ev("TTT_FIRST_PERSON") > 0 ? 3 : ev("TTT_BT3_CAM") > 0 ? 1 : 0;
+    if (local && ty != 2) ty = 1;   // split screen: TTT's camera frames for the whole screen, BT3's for the half
     int on = ty == 1 || ty == 2 ? ty : 0;
     if (on != bc_on) { bc_on = on; printf("cam: camara %s\n", on == 2 ? "SZ activa" : on ? "BT3 activa" : "BT3 apagada"); }
     on = ty == 3;
@@ -188,7 +191,9 @@ static void bc_save_byte(uint32_t pf, uint32_t off) {
     printf("cam: distancia guardada en %d partida(s)\n", done);
 }
 
-static bool bc_split() { return lmp_hsplit && lmp_hviews >= 2; }
+int psp_gpu_dual_on();
+// BT3's Battle_IsSplitScreen, constant all the battle: halves only (a quarter and a second monitor show the whole width)
+static bool bc_split() { return lmp_n() == 2 && !psp_gpu_dual_on(); }
 static void bc_lockon(ChrCamS& s, uint32_t cb, uint32_t op, float bottom, float* eye, float* rot, float* tgt) {
     float h = bc_h(cb), pos[3], o[3], to[3], dir[3] = {0, 0, 1}, O[3], a, b;
     bc_v(cb + 0x40, pos);
@@ -232,7 +237,7 @@ static void bc_free(ChrCamS& s, uint32_t cb, float* eye, float* rot, float* tgt)
 
 // SZ follow camera, measured on SZ: 54.4 degrees across at 16:9, 2.83 heights from the fighter and up to 35 degrees off the line to the
 // opponent, on the side the fighter moves to; it looks halfway between both. The body leads the camera (lag up to the caps, in heights)
-static const float SZ_M5 = 3.457f, SZ_DIST = 2.83f, SZ_SIDE = 0.61f, SZ_LAG = 0.13f;
+static const float SZ_M5 = 3.457f, SZ_M5H = 2.8f, SZ_DIST = 2.83f, SZ_SIDE = 0.61f, SZ_LAG = 0.13f;
 static void bc_sz(ChrCamS& s, uint32_t cb, uint32_t op, bool lock, float bottom, float* eye, float* rot, float* tgt) {
     float h = bc_h(cb), p[3], q[3], T = bc_k() / 30.0f;
     bc_v(cb + 0x40, p); bc_tpos(op, q);
@@ -482,7 +487,7 @@ static void bc_frame(const Ctx& c, uint32_t cb) {
     if (smooth) for (int i = 0; i < 3; i++) s.eye[i] = eye[i] * r + s.eye[i] * (1.0f - r);
     else { for (int i = 0; i < 3; i++) s.eye[i] = eye[i]; s.rate = bc_crate(h, eye, tgt); }
     if (why && why < 5) s.sz = false;
-    float mt = why >= 5 ? SZ_M5 : why ? CM_M5 : s.m5;
+    float mt = why >= 5 ? (bc_split() ? SZ_M5H : SZ_M5) : why ? CM_M5 : s.m5;
     s.m5 = smooth ? s.m5 + (mt - s.m5) * bc_rk(0.25f) : mt;
     for (int i = 0; i < 3; i++) s.tgt[i] = tgt[i];
     if (keep) bc_behind(cb, s.eye, rot);

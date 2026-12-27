@@ -98,8 +98,7 @@ static const BhTex* bh_put(const char* name, const BhPng& r) {
         while (W < r.w) W <<= 1;
         while (H < r.h) H <<= 1;
         t.a = psp_alloc((uint32_t)(W * H * 4)); t.w = W; t.h = H; t.ow = r.w; t.oh = r.h;
-        memset(psp_p(t.a), 0, (size_t)W * H * 4);
-        for (int y = 0; y < r.h; y++) memcpy(psp_p(t.a + (uint32_t)(y * W * 4)), r.px.data() + (size_t)y * r.w, (size_t)r.w * 4);
+        for (int y = 0; t.a && y < r.h; y++) memcpy(psp_p(t.a + (uint32_t)(y * W * 4)), r.px.data() + (size_t)y * r.w, (size_t)r.w * 4);
     } else printf("hud bt3: falta la textura %s\n", name);
     BhTex& e = bh_tex[name];
     e = t;

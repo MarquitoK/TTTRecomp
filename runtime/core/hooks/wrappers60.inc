@@ -9,7 +9,7 @@ static uint32_t hs_total = 0;
 uint32_t psp_map_buf_size();
 uint32_t psp_char_buf_size(std::string* who);
 uint32_t psp_reserve_left();
-uint32_t psp_alloc(uint32_t n);
+uint32_t psp_pool_alloc(uint32_t n);
 static bool hs_mine(uint32_t p) { for (auto& r : hs_regions) if (p - r.first < r.second) return true; return false; }
 static uint32_t hs_alloc(uint32_t size, uint32_t align) {
     size = (size + 63) & ~63u;
@@ -26,7 +26,7 @@ static uint32_t hs_alloc(uint32_t size, uint32_t align) {
             return a;
         }
         uint32_t chunk = std::max((size + align + 0xFFFF) & ~0xFFFFu, 0x400000u);   // from the port pool: memory the HUD gave back serves the game too
-        uint32_t r = size > 0x8000000u ? 0 : psp_alloc(chunk);
+        uint32_t r = size > 0x8000000u ? 0 : psp_pool_alloc(chunk);
         if (!r) { printf("memoria: sin reserva para %u bytes (alineacion %u), quedan %u KB\n", size, align, psp_reserve_left() / 1024); fflush(stdout); return 0; }
         hs_regions.push_back({r, chunk}); hs_free[r] = chunk;
         printf("memoria: bloque de reserva 0x%08X de %u KB para lo que el monton del juego no pudo dar\n", r, chunk / 1024);
@@ -95,6 +95,27 @@ static bool fg_bad(uint32_t p, const Ctx& c) {
     if (logs++ < 30) { printf("memoria: liberacion rechazada de 0x%08X (%s, tamano %u), desde %s0x%08X, hilo %d\n", p, why, sz, c.r[31] < 0x08800000u ? "el port, ra " : "", c.r[31] - 8, psp_thread_current()); fflush(stdout); }
     return true;
 }
+// what holds the game heap: free total, biggest free run and the blocks of 1 MB or more
+static void hs_census(const char* why) {
+    static int logs = 0;
+    uint32_t a, e, top = psp_l32(0x08A809A8u);   // newlib top chunk
+    if (logs >= 16 || !psp_heap_arena(&a, &e) || top < a || top + 16 > e) return;
+    logs++;
+    uint32_t p = a, n = 0, used = 0, fr = e - top, big = fr;
+    if ((psp_l32(p + 4) & ~7u) == 0 && (psp_l32(p + 12) & ~7u) >= 16) p = a + 8;
+    std::string l;
+    while (p < top && n++ < 400000) {
+        uint32_t sz = psp_l32(p + 4) & ~7u;
+        if (sz < 16 || p + sz > top) { l += " (roto)"; break; }
+        if (psp_l32(p + sz + 4) & 1) {
+            used += sz;
+            if (sz >= 0x100000u) { char b[40]; snprintf(b, sizeof b, " 0x%08X %u", p + 8, sz / 1024); l += b; }
+        } else { fr += sz; big = std::max(big, sz); }
+        p += sz;
+    }
+    printf("memoria: monton del juego (%s): en uso %u KB, libre %u KB, mayor hueco %u KB, bloques grandes (KB):%s\n", why, used / 1024, fr / 1024, big / 1024, l.c_str());
+    fflush(stdout);
+}
 static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089BFDB0u) {
         if (c.r[31] == 0x0890FA9Cu) pd_drop();   // battle teardown 0x0890FA6C
@@ -122,6 +143,7 @@ static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         static uint32_t told = 0;
         if (cb > size) { c.r[4] = size = cb; if (told != cb) { told = cb; printf("memoria: huecos de luchador de %u KB (original 4096 KB) por %s\n", cb / 1024, who.c_str()); fflush(stdout); } }
     }
+    if (ra == 0x089D2864u && size > 0x400000u) hs_census("carga de un menu");
     orig(c);
     if (mb > 0x400000u) {
         if (c.r[2]) psp_s32(c.r[17] + 0x34, mb);
@@ -129,6 +151,7 @@ static bool hs_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (c.r[2] || !size || !patch_heap_spill.val) return true;
     c.r[2] = hs_alloc(size, align);
+    if (!c.r[2]) hs_census("sin sitio");
     if (mb > 0x400000u && c.r[2]) { psp_s32(c.r[17] + 0x34, mb); printf("mapas: buffer de mapa de batalla servido desde la reserva en 0x%08X\n", c.r[2]); }
     static int logs = 0;
     if (!c.r[2] || logs++ < 40) printf("memoria: el monton del juego no dio %u bytes (desde 0x%08X), van a la reserva 0x%08X, en reserva %u KB\n", size, ra - 8, c.r[2], hs_total / 1024);

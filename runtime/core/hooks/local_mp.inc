@@ -297,44 +297,10 @@ static uint32_t lmp_vcam[4], lmp_vsel = 0;
 // each per-player node's list range goes to the GE, which measures the piece and has the GPU place it in its view
 void psp_ge_hud_node(int slot, uint32_t lo, uint32_t hi, int code);
 void psp_ge_icon_range(uint32_t lo, uint32_t hi, int k);
-static float lmp_crop[2] = {120.0f, 120.0f};
 static int lmp_hmode = 1;               // TTT_SPLIT_HUD: 0 off, 1 on, 2 copies without per-player passes, 3 passes without copies
 // TTT_SPLIT_HUD_MASK (hex): bits 0..7 copy of that container child, 8 ring copies, 9 container update replay, 10 ring camera, 11 enemy arrows
 static uint32_t lmp_hmask = 0xFFFFFFFFu;
 static uint32_t lmp_gu_ptr() { uint32_t g = psp_l32(0x08B478D0u); return g ? psp_l32(g + 8) : 0; }
-void psp_gpu_split_crop(int v, float start);
-
-// 2 views: each view shows 240 of the full render's 480 columns; the window follows its fighter when he nears an edge
-static uint32_t lmp_scr = 0;
-static void lmp_crop_update(const Ctx& c, int views, bool shared, const uint32_t* cams, const int* slots) {
-    static int calls = 0;
-    float fxs[2] = {-1, -1};
-    for (int v = 0; v < 2; v++) {
-        float target = 120.0f;
-        if (views == 2 && !shared) {
-            if (!lmp_scr) lmp_scr = psp_reserve(64);
-            uint32_t t = psp_l32(0x08A7DBC8u), base = t ? psp_l32(t + 4) : 0, ent = 0;
-            int n = t ? (int)psp_l32(t) : 0;
-            for (int i = 0; i < n && i < 8; i++) { uint32_t e = base + 0x1A90u * i; if (psp_l32(e + 0xC) && (int)psp_l32(e + 0x2C) == slots[v]) ent = entity_of(e); }
-            if (ent) {
-                FReg one; one.f = 1.0f;
-                for (int k = 0; k < 3; k++) psp_s32(lmp_scr + 4 * k, psp_l32(ent + 0x950 + 4 * k));
-                psp_s32(lmp_scr + 12, one.u);
-                if (cl_call(c, 0x089D3800u, lmp_scr + 0x20, cams[v] + 0x140u, lmp_scr, 1, 0, 0)) {
-                    FReg fx; fx.u = psp_l32(lmp_scr + 0x20);
-                    fxs[v] = fx.f;
-                    if (fx.f < 176.0f) target = fx.f - 56.0f;
-                    else if (fx.f > 304.0f) target = fx.f - 184.0f;
-                }
-            }
-            target = target < 0 ? 0 : target > 240.0f ? 240.0f : target;
-            lmp_crop[v] += (target - lmp_crop[v]) * 0.12f;
-        } else lmp_crop[v] = 120.0f;
-        psp_gpu_split_crop(v + 1, lmp_crop[v]);
-    }
-    if (views == 2 && !shared && ++calls % 300 == 0) printf("local: recorte v1 luchador x %.0f inicio %.0f | v2 luchador x %.0f inicio %.0f\n", fxs[0], lmp_crop[0], fxs[1], lmp_crop[1]);
-}
-
 // the copies reuse what the originals loaded (0x088404D8 by caller and entries): loading it again per player
 // filled guest memory with 4 players (effects gone, crashes)
 static struct { uint32_t ra, a2, a3, v; } lmp_res[512];
@@ -679,6 +645,28 @@ static bool lmp_hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
 }
 
 static bool pw_shared();
+// where each half holds its own fighter: tangent of his angle off the view's axis (BT3's lens shows +-0.39), sampled every 6 draws
+static void lmp_frame_log(const uint32_t* cams, const int* slots) {
+    static int calls = 0, logs = 0, ns[2];
+    static float lo[2] = {9, 9}, hi[2] = {-9, -9}, last[2], jump[2];
+    if (logs >= 40 || ++calls % 6) return;
+    uint32_t t = psp_l32(0x08A7DBC8u), base = t ? psp_l32(t + 4) : 0;
+    int n = t ? (int)psp_l32(t) : 0;
+    for (int v = 0; v < 2; v++) for (int i = 0; i < n && i < 8; i++) {
+        uint32_t e = base + 0x1A90u * i;
+        if (!psp_l32(e + 0xC) || (int)psp_l32(e + 0x2C) != slots[v]) continue;
+        float p[3] = {lmp_rf(e + 0x40), lmp_rf(e + 0x44), lmp_rf(e + 0x48)}, q[3];
+        lmp_view_pt(cams[v], p, q);
+        if (fabsf(q[2]) < 1.0f) continue;
+        float x = q[0] / fabsf(q[2]);
+        if (ns[v]++) jump[v] = std::max(jump[v], fabsf(x - last[v]));
+        last[v] = x; lo[v] = std::min(lo[v], x); hi[v] = std::max(hi[v], x);
+    }
+    if (calls % 600) return;
+    logs++;
+    printf("local: encuadre v1 %.2f a %.2f salto %.2f | v2 %.2f a %.2f salto %.2f\n", lo[0], hi[0], jump[0], lo[1], hi[1], jump[1]);
+    for (int v = 0; v < 2; v++) { lo[v] = 9; hi[v] = -9; jump[v] = 0; ns[v] = 0; }
+}
 static void lmp_draw(Ctx& c, void (*orig)(Ctx&)) {
     int n = lmp_n(), views = n == 2 ? 2 : 4;
     if (patch_split_packets.val) lmp_pk_grow();
@@ -716,7 +704,6 @@ static void lmp_draw(Ctx& c, void (*orig)(Ctx&)) {
         printf("\n");
     }
     static int alt_last = 0;
-    lmp_crop_update(c, views, shared, cams, slots);
     psp_gpu_battle_frame();
     lmp_hlive = true; lmp_hsplit = !shared; lmp_hviews = views; lmp_vsel = sel;
     for (int v = 0; v < 4; v++) lmp_vcam[v] = v ? cams[v] : cur;
@@ -728,6 +715,7 @@ static void lmp_draw(Ctx& c, void (*orig)(Ctx&)) {
         return;
     }
     psp_gpu_split_views(views);
+    if (views == 2) lmp_frame_log(cams, slots);
     uint32_t bb = psp_l32(0x08AF3200u + 4 * (uint32_t)slot);
     psp_ge_split_range(slot, 0, bb, bb + psp_l32(0x08AF320Cu));
     for (int v = views; v < 4; v++) psp_ge_split_range(slot, v + 1, 0, 0);

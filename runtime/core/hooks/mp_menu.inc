@@ -748,8 +748,8 @@ static void mpm_destroy(const Ctx& c) {
         uint32_t v = psp_l32(ch + 0x40) + 8;
         mpm_call(c, psp_l32(v + 4), ch + (uint32_t)(int32_t)(int16_t)psp_l16(v), 3);
     }
+    for (int k = 0; k < H_N; k++) if (mpm_hld[k]) mpm_call(c, 0x089D248Cu, mpm_hld[k], 3);   // every holder before any AGS: they share them
     for (int k = 0; k < H_N; k++) {
-        if (mpm_hld[k]) mpm_call(c, 0x089D248Cu, mpm_hld[k], 3);
         if (mpm_hnd[k] && mpm_owner(k)) mpm_call(c, 0x08840640u, 0x08B48200u, mpm_hnd[k]);
         mpm_hld[k] = mpm_hnd[k] = 0;
     }

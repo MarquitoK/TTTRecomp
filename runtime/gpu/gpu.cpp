@@ -83,9 +83,8 @@ static float asp_x = 1.0f, asp_y = 1.0f;
 // (3D scaled to half and shifted). Everything drawn in a view is clipped to it
 static int split_pass = 0, split_now = 0, split_views = 2, split_hud = 0;
 // per-player HUD passes (0xFB 5..8): clipped to the view; the guest already placed their 2D
-// 2 views: left edge of the part of the full render each view shows (120 = centred), follows its fighter
-static float sp_crop[3] = {120.0f, 120.0f, 120.0f};
-void psp_gpu_split_crop(int v, float start) { if (v >= 1 && v <= 2) sp_crop[v] = start; }
+// 2 views: left edge of the part of the full render each view shows: centred, as BT3
+static const float SP_CROP = 120.0f;
 // per-player HUD piece being drawn (0xFD view | ring << 3, box from 0xFE/0xFF). Pieces of the left half move as one
 // block to the view's left edge (right-column views: right edge), those of the right half the other way; the block
 // is the combo counter's span (48..107) so pieces keep their layout. Centred pieces: 2 views centred, shrunk to fit
@@ -241,6 +240,7 @@ static inline bool dual_full() { return dual2() && patch_dual_full.val && glr_en
 static inline uint32_t twin_dir(uint32_t d) { return d | 0x80000000u; }
 static inline bool is_twin(uint32_t d) { return (d & 0x80000000u) != 0; }
 void psp_gpu_dual(int on) { dual_on = on ? 1 : 0; dual_logged = 0; twin_n = 0; }
+int psp_gpu_dual_on() { return dual_on; }
 int psp_gpu_split2() { return alt_frame - split2_frame <= 1 ? 1 : 0; }
 static uint64_t alt_saves = 0, alt_pastes = 0;
 
@@ -257,7 +257,7 @@ void psp_gpu_split_views(int n) { split_views = n == 4 ? 4 : 2; }
 
 static void split_params(int p) {
     if (split_views == 2) {
-        sp_sx = sp_sy = 1; sp_oy = 0; sp_ox = ((p == 1 ? 0.0f : 240.0f) - sp_crop[p]) / 240.0f;
+        sp_sx = sp_sy = 1; sp_oy = 0; sp_ox = ((p == 1 ? 0.0f : 240.0f) - SP_CROP) / 240.0f;
         if (dual2()) { sp_sx = 0.5f; sp_ox = p == 1 ? -0.5f : 0.5f; }
         sp_x0 = p == 1 ? 0 : 240; sp_x1 = sp_x0 + 240; sp_y0 = 0; sp_y1 = 272;
         if (dual_full()) { sp_ox = 0; sp_sx = 1; sp_x0 = 0; sp_x1 = 480; }
@@ -3659,7 +3659,7 @@ static inline void hud_map(Vert& p) {
     int v = hud_code & 7;
     bool ring = (hud_code >> 3) & 1, right = ((v - 1) & 1) != 0;
     float X0 = right ? 240.0f : 0.0f, Y0 = split_views == 4 ? (float)(((v - 1) >> 1) * 136) : 0.0f;
-    if (ring && split_views == 2) { if (dual_full()) return; p.x = dual2() ? X0 + p.x * 0.5f : p.x + X0 - sp_crop[v <= 2 ? v : 1]; return; }
+    if (ring && split_views == 2) { if (dual_full()) return; p.x = dual2() ? X0 + p.x * 0.5f : p.x + X0 - SP_CROP; return; }
     float px = hud_flip ? 2.0f * hud_cx - p.x : p.x;
     float x = hud_cx + (px - hud_cx) * hud_sc + hud_dx, y = hud_cy + (p.y - hud_cy) * hud_sc;
     if (split_views == 4) { p.x = X0 + x * 0.5f; p.y = Y0 + y * 0.5f; }
@@ -3676,7 +3676,7 @@ static inline void view2d_map(Vert& p) {
     float X0 = right ? 240.0f : 0.0f, Y0 = (float)(((v - 1) >> 1) * 136);
     if (split_views == 4) { p.x = X0 + p.x * 0.5f; p.y = Y0 + p.y * 0.5f; }
     else if (dual_full()) return;
-    else p.x = dual2() ? X0 + p.x * 0.5f : p.x + X0 - sp_crop[v <= 2 ? v : 1];
+    else p.x = dual2() ? X0 + p.x * 0.5f : p.x + X0 - SP_CROP;
 }
 static inline void fit_2d(Vert& v, bool corr, float ke) {
     if ((hud_code & 7) == 7) v.x += hud_dx;

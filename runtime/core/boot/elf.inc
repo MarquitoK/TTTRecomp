@@ -120,15 +120,52 @@ uint32_t psp_reserve_left() {
     uint32_t hi = brk_free > VOL_HI ? brk_free : VOL_HI;
     return (brk_free < VOL_LO ? VOL_LO - brk_free : 0) + (hi < 0x10000000u ? 0x10000000u - hi : 0);
 }
+// the port's own textures live outside the game's memory: the holes of the 28-bit range the GE can address (118 MB)
+static const uint32_t TZ_A = 0x04800000u, TZ_AE = 0x08000000u, TZ_B = 0x00100000u, TZ_BE = 0x04000000u;
+static std::map<uint32_t, uint32_t> tz_free, tz_used;
+static uint32_t tz_total = 0;
+static uint32_t tz_take(uint32_t n) {
+    static bool init = false;
+    if (!init) { init = true; tz_free[TZ_B] = TZ_BE - TZ_B; tz_free[TZ_A] = TZ_AE - TZ_A; }
+    for (int part = 0; part < 2; part++) {
+        auto it = part ? tz_free.begin() : tz_free.lower_bound(TZ_A), end = part ? tz_free.lower_bound(TZ_A) : tz_free.end();
+        for (; it != end; ++it) {
+            if (it->second < n) continue;
+            uint32_t a = it->first, left = it->second - n;
+            tz_free.erase(it);
+            if (left) tz_free[a + n] = left;
+            tz_used[a] = n; tz_total += n;
+            memset(psp_p(a), 0, n);
+            return a;
+        }
+    }
+    return 0;
+}
+static bool tz_give(uint32_t a) {
+    auto it = tz_used.find(a);
+    if (it == tz_used.end()) return false;
+    uint32_t n = it->second;
+    tz_total -= n; tz_used.erase(it);
+    auto nx = tz_free.find(a + n);
+    if (nx != tz_free.end()) { n += nx->second; tz_free.erase(nx); }
+    auto pv = tz_free.lower_bound(a);
+    if (pv != tz_free.begin()) { --pv; if (pv->first + pv->second == a) { a = pv->first; n += pv->second; tz_free.erase(pv); } }
+    tz_free[a] = n;
+    return true;
+}
 uint32_t psp_reserve(uint32_t n) {
     static int logs = 0;
     pa_trim();
     if (n > psp_reserve_left() && pa_in && logs++ < 20) { printf("memoria: el fondo del port pide %u KB con solo %u KB libres (tope 0x%08X)\n", n / 1024, psp_reserve_left() / 1024, brk_free); fflush(stdout); }
     uint32_t rb = brk_free + n + 128 > VOL_LO && brk_free < VOL_HI ? VOL_HI : brk_free;
-    if ((uint64_t)rb + n + 128 > 0x10000000ull) { printf("memoria: reserva de %u KB imposible, no se da\n", n / 1024); fflush(stdout); return 0; }
+    if ((uint64_t)rb + n + 128 > 0x10000000ull) {
+        uint32_t t = pa_in ? 0 : tz_take((n + 63) & ~63u);   // never 0 for the port's fixed blocks: callers write there unchecked
+        printf("memoria: reserva de %u KB sin sitio%s\n", n / 1024, t ? ", va a la zona del port" : ", no se da"); fflush(stdout);
+        return t;
+    }
     uint32_t d = reserve_mem(n, 64); memset(psp_p(d), 0, n); return d;
 }
-uint32_t psp_alloc(uint32_t n) {
+uint32_t psp_pool_alloc(uint32_t n) {   // game memory: what the game's heap could not give
     n = (n + 63) & ~63u;
     bool low = false;
     for (int pass = 0; pass < 3; pass++) {
@@ -154,10 +191,18 @@ uint32_t psp_alloc(uint32_t n) {
     }
     return 0;
 }
+uint32_t psp_alloc(uint32_t n) {   // port textures
+    n = (n + 63) & ~63u;
+    uint32_t r = tz_take(n);
+    if (!r && psp_on_low) { psp_on_low(); r = tz_take(n); }
+    return r ? r : psp_pool_alloc(n);
+}
 // as psp_alloc, but 0 instead of growing past the limit (a cache can wait)
 uint32_t psp_alloc_try(uint32_t n) { pa_soft = true; uint32_t r = psp_alloc(n); pa_soft = false; return r; }
 void psp_gpu_tex_forget(uint32_t a, uint32_t n);
 void psp_free(uint32_t a) {
+    auto tz = tz_used.find(a);
+    if (tz != tz_used.end()) { psp_gpu_tex_forget(a, tz->second); tz_give(a); return; }
     auto it = pa_used.find(a);
     if (it == pa_used.end()) return;
     uint32_t b = a, n = it->second;
@@ -169,8 +214,8 @@ void psp_free(uint32_t a) {
     if (pv != pa_free.begin()) { --pv; if (pv->first + pv->second == b) { b = pv->first; n += pv->second; pa_free.erase(pv); } }
     pa_free[b] = n;
 }
-uint32_t psp_alloc_used() { return pa_total; }
-uint32_t psp_alloc_free() { uint32_t t = 0; for (auto& e : pa_free) t += e.second; return t; }
+uint32_t psp_alloc_used() { return pa_total + tz_total; }
+uint32_t psp_alloc_free() { uint32_t t = 0; for (auto& e : pa_free) t += e.second; for (auto& e : tz_free) t += e.second; return t; }
 // the game heap arena (the partition block whose size is the KB word 0x08A785D0)
 bool psp_heap_arena(uint32_t* a, uint32_t* e) {
     uint32_t want = psp_l32(0x08A785D0u) * 1024u;
