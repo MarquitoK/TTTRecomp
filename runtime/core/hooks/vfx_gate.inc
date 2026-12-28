@@ -404,19 +404,19 @@ static void tasks(Ctx& c, uint32_t dir) {
         nt_sample(root);
         if (psp_l32(0x08A78E14u) - battle_frame > 90u) { rand_n = 0; rand_pos = 0; tick_local = 0; }
         else rand_close();
-        tick_local++;
+        if (!sess_wait) tick_local++;
         tick_odd = !tick_odd;
         {   // in the WLAN session (phases 13/14) parity comes from the session frame, identical in every instance
-            static uint32_t last_v = 0xFFFFFFFFu;
             uint32_t o = psp_l32(0x08A78A28u), f = o ? psp_l32(o + 0x2950) : 0;
-            if (o && (f == 13 || f == 14)) { uint32_t q = psp_l32(o + 0x10); if (q != last_v) tick_odd = q & 1; last_v = q; }
+            if (o && (f == 13 || f == 14)) tick_odd = sess_frame & 1;
         }
-        battle_tick++;
+        t60_set();
+        if (!sess_wait) battle_tick++;
         battle_frame = psp_l32(0x08A78E14u);
         st_tick();
         dc_battle_frame(c);
         fx_pools();
-        if (ev && tick_odd) { ev_take(); band_take(); }
+        if (ev && tick_odd && !sess_wait) { ev_take(); band_take(); }
         in_update = true;
         in_tree = true;
         walk_update(c, root);
@@ -428,7 +428,7 @@ static void tasks(Ctx& c, uint32_t dir) {
         walk_post(c, root);
         in_tree = false;
         blend_events(false);
-        if (ev && !tick_odd) ev_close();
+        if (ev && !tick_odd && !sess_wait) ev_close();
     }
     c.r[29] = sp; c.r[31] = ra;
 }

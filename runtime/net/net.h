@@ -59,6 +59,7 @@ struct NetChannel {
     int ack_dups = 0;
     long resends = 0, duplicates = 0, out_of_order = 0;
     uint64_t last_rtt = 0, last_tx = 0, last_ping = 0;
+    bool fps60 = false;   // its PONG: battles at 60 fps on
 };
 static std::map<uint64_t, NetChannel> net_channels;
 static std::recursive_mutex net_mtx;
@@ -77,6 +78,7 @@ static int net_input_copy() { static int v = -1; if (v < 0) v = net_env("TTT_NET
 static uint64_t net_rto_base() { static int v = -1; if (v < 0) v = net_env("TTT_NET_RTO", "TTT_RED_RTO", 12); return (uint64_t)v; }
 
 // mods rule: every packet carries the sender's mods signature (0 = no mods); a room with other mods cannot be joined
+int psp_fps60_want();
 void psp_net_notice(const char* full, const char* missing, const char* extra, const char* version, int kind);
 void psp_net_state_rx(const uint8_t* d, int n);
 void psp_net_quit_rx(const uint8_t* d, int n);
@@ -91,7 +93,7 @@ static std::atomic<int> net_lan_pd{0}, net_room_pd{0};   // host rule of Crear n
 
 static uint64_t net_rank_sig = 0, net_game_sig = 0;
 // network rules: mixed into the header signature so builds with other gameplay rules never meet; bump on every rule change
-static const uint64_t NET_RULES = 0x52554C4553000010ull;
+static const uint64_t NET_RULES = 0x52554C4553000011ull;
 static std::string net_game_txt;
 // rooms and LAN: the same character and map mods as the host (cosmetic ones are free); ranked: nobody with character or map mods
 static uint64_t net_sig() { return net_online_ranked() ? net_rank_sig : net_game_sig; }
@@ -424,11 +426,12 @@ static void net_process(const uint8_t* p, int n) {
     }
     static const uint8_t all_macs[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     if (memcmp(p + 14, all_macs, 6) && memcmp(p + 14, net_mac, 6)) return;
-    if (type == P_PING && len >= 8) { std::vector<uint8_t> a; net_build(a, P_PONG, src, 0, 0, p + 48, 8, 0, 0, 0); net_udp_send(a.data(), (int)a.size()); return; }
+    if (type == P_PING && len >= 8) { uint8_t r[9]; memcpy(r, p + 48, 8); r[8] = (uint8_t)psp_fps60_want(); std::vector<uint8_t> a; net_build(a, P_PONG, src, 0, 0, r, 9, 0, 0, 0); net_udp_send(a.data(), (int)a.size()); return; }
     if (type == P_PONG && len >= 8) {
         uint64_t s = 0;
         for (int i = 7; i >= 0; i--) s = s << 8 | p[48 + i];
         uint64_t now = net_ms();
+        net_channels[k].fps60 = len >= 9 && p[56];
         if (now >= s && now - s < 5000) net_rtt_sample(net_channels[k], (double)(now - s));
         return;
     }
@@ -833,6 +836,14 @@ void psp_net_extra(int type, const uint8_t* d, int n) {
 uint32_t psp_net_intro(uint32_t* id) { *id = net_intro_id.load(); return net_intro_cnt.load(); }
 uint32_t psp_net_delay(uint32_t* epoch) { uint64_t v = net_delay_pack.load(); *epoch = (uint32_t)(v >> 32); return (uint32_t)v; }
 void psp_net_delay_reset() { net_delay_pack = 0; }
+// host: every peer in contact runs battles at 60 fps
+bool psp_net_all60() {
+    if (!psp_fps60_want()) return false;
+    std::lock_guard<std::recursive_mutex> lock(net_mtx);
+    uint64_t t = net_ms(); int n = 0;
+    for (auto& x : net_channels) if (x.second.last_rtt && t - x.second.last_rtt < 5000) { if (!x.second.fps60) return false; n++; }
+    return n > 0;
+}
 // item 90: the LAN host's rule (Crear nueva sala) and the rule of a room by its host's MAC (own room: own rule)
 void psp_net_lan_rule(int pd) { net_lan_pd = pd ? 1 : 0; net_room_pd = pd ? 1 : 0; }
 int psp_net_rule_of(const uint8_t* mac) {

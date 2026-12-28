@@ -3,7 +3,12 @@
 #include "psp.h"
 #include <cstdio>
 
-enum { IN_AFTER = 1, IN_HALF = 2, IN_PROBE = 4, IN_HOOK = 8 };
+enum { IN_AFTER = 1, IN_HALF = 2, IN_PROBE = 4, IN_HOOK = 8, IN_HOLD60 = 16, IN_HALF60 = 32 };
+static inline void in_tick60(Ctx& c, uint32_t w, uint8_t st) {
+    uint32_t& r = c.r[(w >> 16) & 31];
+    if ((st & IN_HOLD60) && (psp_t60 & 2)) { if (w >> 26) r -= (uint32_t)(int32_t)(int16_t)w; else c.r[(w >> 11) & 31] -= r; }
+    if ((st & IN_HALF60) && (psp_t60 & 1)) r = (uint32_t)((int32_t)r >> 1);
+}
 struct InCode {   // words of [lo, hi); site: port points of each word (null in a mod's own code); st: main image, its stores go through PSP_ST
     const uint32_t* w = nullptr;
     const uint8_t* site = nullptr;
@@ -200,6 +205,7 @@ static void in_run(Ctx& c, uint32_t start, const InCode& k) {
         if (!jump) {
             if (!in_exec(c, k, pc, w, st)) { in_bad(pc, w, "unknown instruction"); if (!k.site) return; }
             if (st & IN_AFTER) psp_after(pc, c);
+            if (st & (IN_HOLD60 | IN_HALF60)) in_tick60(c, w, st);
             pc += 4;
             continue;
         }
@@ -214,6 +220,7 @@ static void in_run(Ctx& c, uint32_t start, const InCode& k) {
             uint8_t ds = d < k.hi ? site(d) : 0;
             if (!in_exec(c, k, d, dw, ds)) { in_bad(d, dw, "unknown instruction"); if (!k.site) return; }
             if (ds & IN_AFTER) psp_after(d, c);
+            if (ds & (IN_HOLD60 | IN_HALF60)) in_tick60(c, dw, ds);
         }
         if (kind == JAL || kind == JALR) { psp_call(c, tgt); pc = next; continue; }
         if (kind == BR) { pc = take ? tgt : next; continue; }
