@@ -27,7 +27,9 @@ static double fd_span[32];
 static int fd_i = 0;
 static double fd_read = -1;
 
+bool psp_swap_hidden();
 static double read_delay() {
+    if (psp_swap_hidden()) return 0;
     static int mode = -1;
     static double margin = 3.0;
     if (mode < 0) {

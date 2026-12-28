@@ -638,6 +638,7 @@ static bool mpm_shown(int k) {
 }
 
 // the multiplayer screens of the port have no music of their own: like the WLAN lobby they play 0x112B (ost_sm_1) when none plays
+void psp_swap_sound_on();
 static void mpm_bgm(const Ctx& c) {
     static int wait = 0;
     uint32_t snd = psp_l32(0x08A78EE8u);
@@ -647,10 +648,13 @@ static void mpm_bgm(const Ctx& c) {
     wait = 0;
     Ctx c2 = c; c2.r[4] = snd; c2.r[5] = 0; c2.r[6] = 0; c2.r[7] = 0x112B; c2.r[8] = 0; c2.r[9] = 0; c2.f[12].f = 0.0f; c2.r[31] = 0;
     psp_call(c2, 0x0883A430u);
+    psp_swap_sound_on();
     printf("menu: multijugador sin musica: suena la del lobby (0x112B)\n");
 }
 
+static void sw_tick(Ctx& c);   // ranked_swap.inc
 static void mpm_w_anim(Ctx& c) {
+    sw_tick(c);   // in this scene the main loop skips 0x0881A1A0
     if (mpm_phase == PH_LOAD || !mpm_hld[H_ROOT]) return;
     mpm_bgm(c);
     uint32_t root = mpm_hld[mpm_rootk()];
@@ -783,6 +787,7 @@ static void mpm_pg_enter(Ctx& c) {
 }
 
 static void mpm_probe();
+static bool sw_leave(int to);   // ranked_swap.inc
 static void mpm_pg_update(Ctx& c) {
     uint32_t page = c.r[4];
     mpm_probe();
@@ -846,6 +851,7 @@ static void mpm_pg_update(Ctx& c) {
     psp_call(c2, 0x089BFA48u);
     psp_s32(page + 8, 2);
     printf("menu: atras, salida de la escena multijugador\n");
+    if (act == MA_BACK) sw_leave(0);
 }
 
 static void mpm_pg_exit(Ctx& c) {

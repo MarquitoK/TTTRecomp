@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
     {   // .mkpak opened with the port (double click) or a tttrecomp:// link; a .mkpak is installed before the mods are read
         int wn = 0;
         LPWSTR* wa = CommandLineToArgvW(GetCommandLineW(), &wn);
-        for (int i = 2; wa && i < wn; i++) {
+        for (int i = 2; wa && i < wn && !getenv("TTT_SWAP"); i++) {
             int n = WideCharToMultiByte(CP_UTF8, 0, wa[i], -1, nullptr, 0, nullptr, nullptr);
             std::string a(n > 0 ? n - 1 : 0, 0);
             if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wa[i], -1, &a[0], n, nullptr, nullptr);

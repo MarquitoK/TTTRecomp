@@ -901,6 +901,7 @@ void psp_gpu_mt_toggle();
 #include "input/icons.h"
 #include "ui/menu.h"
 #include "ui/overlay.h"
+#include "ui/session_swap.h"
 static bool txt_kb() { return txt_cap && input_mode == 0; }
 
 static bool enfocada();
@@ -1138,6 +1139,7 @@ static void leer_teclado() {
 void psp_boot_mark(const char* what);
 bool psp_window_init(int esc) {
     escala = esc < 1 ? 1 : esc;
+    sw_boot();
     WNDCLASSA wc;
     memset(&wc, 0, sizeof(wc));
     wc.style = CS_OWNDC;                  // el contexto GL necesita un DC estable
@@ -1193,8 +1195,11 @@ bool psp_window_init(int esc) {
                                                  : L"Your graphics card does not support OpenGL 3.3, which the game needs.\n\nThe game will open but run very slowly. Update your graphics driver; if it is already up to date, your PC does not meet the minimum requirements.",
                         L"TTTRecomp", MB_OK | MB_ICONWARNING);
     }
-    ShowWindow(ventana, SW_SHOW);
-    if (saved_fullscreen) alternar_completa();
+    if (sw_hidden) sw_place();
+    else {
+        ShowWindow(ventana, SW_SHOW);
+        if (saved_fullscreen) alternar_completa();
+    }
     input_init();
     rumble_level = cfg.rumble;
     abierta = true;
@@ -1335,6 +1340,8 @@ void psp_window_paint() {
     hp.mark();
     if (!abierta) return;
     notice_show();
+    if (sw_reveal) sw_show();
+    if (sw_req) { sw_run(); if (!abierta) return; }
     if (restart_requested) { restart_requested = false; restart(); return; }
     if (psp_render_editor_take()) { render_editor(); if (!abierta) return; }
     if (psp_map_chooser_take()) { map_chooser(); if (!abierta) return; }
@@ -1487,6 +1494,14 @@ bool psp_window_rate_requested() { return false; }
 bool psp_window_pos_requested() { return false; }
 void psp_window_sleep(int ms) { (void)ms; }
 void psp_window_bm_end(const char*) { abierta = false; }
+bool psp_swap_hidden() { return false; }
+int psp_swap_gain() { return 256; }
+bool psp_swap_cut() { return false; }
+void psp_swap_sound_on() {}
+bool psp_swap_failed() { return false; }
+bool psp_swap_args(int*, int*, int*, int*) { return false; }
+void psp_swap_request(bool, int, int, int) {}
+void psp_swap_ready() {}
 uint32_t psp_window_ram_mb() { return 0; }
 unsigned psp_window_ms() { return 0; }
 double psp_window_clock() {

@@ -579,6 +579,7 @@ static void mo_activate(const Ctx& c) {
 
 static void mo_deny(const Ctx& c, int msg) { mpm_sfx(c, 1, 3); if (msg >= 0) mo_say(msg); }
 
+static bool sw_ranked(const Ctx& c), sw_leave(int to);   // ranked_swap.inc
 // Ranked tab: row 0 mode (1 vs 1, 2 vs 2, 5vs5, Supervivencia), row 1 partner (only for 2 vs 2 and Supervivencia), 2 the button
 static void mo_input_ranked(const Ctx& c, uint32_t e) {
     OnGroup g;
@@ -608,6 +609,7 @@ static void mo_input_ranked(const Ctx& c, uint32_t e) {
         if (in || mo_mm_wgrp) { if (mo_mm && !member) { mo_deny(c, -1); return; } mpm_sfx(c, 2, 0); mo_grp_leave("salida del jugador"); return; }
         if (busy) { mo_deny(c, -1); return; }
         if (mo_ogrp == 0) { mo_osel = 2; mo_mv(c); return; }
+        if (sw_ranked(c)) return;
         mpm_sfx(c, 1, 6);
         if (mo_ogrp == 1) mo_grp_new(); else mo_kopen(c, KB_GROUP, "");
         return;
@@ -615,6 +617,7 @@ static void mo_input_ranked(const Ctx& c, uint32_t e) {
     if (busy) { mpm_sfx(c, 2, 0); if (member) mo_grp_leave("cancelado por el jugador"); else mo_mm_stop("cancelado por el jugador"); return; }
     if (member) { mo_deny(c, MM_K_LEADER); return; }
     if (mo_mm_grp && (!in || g.n < 2)) { mo_deny(c, MM_K_WAIT); return; }
+    if (sw_ranked(c)) return;
     if (strcmp(net_online_rank_mods(), "0")) { mo_deny(c, MM_K_RMODS); printf("menu: en linea, clasificatoria bloqueada por mods de personajes o mapas\n"); return; }
     mo_mm_kind = mo_omode == 3 ? 1 : mo_omode == 2 ? 2 : 0; mo_mm_fmt = mo_oteam() ? 2 : 1;
     mpm_sfx(c, 1, 6);
@@ -641,7 +644,8 @@ static void mo_input_rooms(const Ctx& c, uint32_t e) {
         mpm_sfx(c, 2, 0);
         if (mo_mm || mo_mm_wgrp) { if (mo_grp_in(&g) && !g.lead) mo_grp_leave("cancelado por el jugador"); else mo_mm_stop("cancelado por el jugador"); return; }
         mo_grp_leave("sale de En linea");
-        net_online_stop(); mo_close_to(c, MA_TOSUB);
+        net_online_stop();
+        if (!sw_leave(1)) mo_close_to(c, MA_TOSUB);
         return;
     }
     if (mo_tab == TB_RANKED) { mo_input_ranked(c, e); return; }

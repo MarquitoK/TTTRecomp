@@ -3,7 +3,9 @@ static double clock_s() { return std::chrono::duration<double>(std::chrono::stea
 struct Load { bool active = false; double t0 = 0, ult = 0, read = 0, wait_for = 0; long c0 = 0; uint64_t bytes = 0, ms0 = 0, armed0 = 0; unsigned n = 0; int e0 = -1, e1 = -1; };
 static Load cg;
 // turbo: in a large load (8 reads or more) the wall clock is not awaited; the vcount follows the frames
+bool psp_swap_hidden();
 static bool load_turbo() {
+    if (psp_swap_hidden()) return true;   // the new session of a ranked change starts unseen: no frame waits
     static int v = -1;
     if (v < 0) { const char* e = getenv("TTT_LOAD_TURBO"); v = e ? atoi(e) : 1; }
     return v && cg.active && cg.n >= 8 && clock_s() - cg.ult < 0.15;

@@ -35,6 +35,7 @@
 #include "core/hooks/scene3d.inc"
 #include "core/hooks/map3d.inc"
 #include "core/hooks/tournament.inc"
+#include "core/hooks/ranked_swap.inc"
 #include "core/hooks/dragonballs.inc"
 #include "core/hooks/wish.inc"
 #include "core/hooks/bt3_cam.inc"

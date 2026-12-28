@@ -149,8 +149,11 @@ static long long snd_lag() {
     return a < 0 ? 0 : a;
 }
 
+int psp_swap_gain();
+bool psp_swap_cut();
 static void snd_pump() {
     if (!snd_enabled) return;
+    const int gain = psp_swap_gain();
     static int16_t tmp[4096 * 2];
     long long lim = snd_limit();
     while (lim - snd_dev_pos >= snd_block && snd_pending() < SND_NBUF) {
@@ -163,6 +166,7 @@ static void snd_pump() {
                 snd_phase += 6.283185307 * 440.0 / snd_rate;
             }
             if (snd_vol != 100) { l = l * snd_vol / 100; r = r * snd_vol / 100; }
+            if (gain != 256) { l = l * gain / 256; r = r * gain / 256; }
             tmp[i * 2] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
             tmp[i * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
         }
@@ -900,6 +904,7 @@ static bool snd_hle(Ctx& c, const char* n, uint32_t* out) {
             int vl = (int)a2, vr = (int)a3;
             if (vl < 0) vl = -vl;
             if (vr < 0) vr = -vr;
+            if (psp_swap_cut()) for (auto& q : sas_n) for (auto& w : q.v) { w.on = 0; w.end = 1; w.env_state = 0; w.height = 0; }   // sounds started while the session was hidden
             sas_core(s, s->grain);
             sas_output(a1, s->grain, vl, vr, 1);
         }

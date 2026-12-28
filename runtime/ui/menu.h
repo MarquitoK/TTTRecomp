@@ -83,6 +83,7 @@ static void fullscreen_switch() { alternar_completa(); settings_save(); }
 static bool restart_requested = false;
 
 static void restart() {
+    SetEnvironmentVariableA("TTT_RANKED_ENV", nullptr);   // a normal restart brings every mod back
     STARTUPINFOA si;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);

@@ -230,10 +230,12 @@ static void gw_save() {
     fclose(f);
 }
 
+bool psp_ranked_env();
+bool psp_mod_used(const std::string& id);
 static bool gw_hudmod(const char* rel) {   // an enabled mod carries this HUD file
     if (mods_root_global.empty()) return false;
     std::error_code ec;
-    for (auto& m : mods_list(mods_root_global)) if (m.enabled && std::filesystem::exists(std::filesystem::u8path(mods_root_global + "/" + m.id + "/" + rel), ec)) return true;
+    for (auto& m : mods_list(mods_root_global)) if (m.enabled && (!psp_ranked_env() || psp_mod_used(m.id)) && std::filesystem::exists(std::filesystem::u8path(mods_root_global + "/" + m.id + "/" + rel), ec)) return true;
     return false;
 }
 // "Life bars" entries: Original, Original (Full), then BT3 / SZ only with their mod installed

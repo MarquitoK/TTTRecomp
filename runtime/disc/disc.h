@@ -911,6 +911,7 @@ static bool mod_is_game(const std::string& pk) {
         std::string k = lower(std::filesystem::relative(it->path(), std::filesystem::u8path(pk), ec).generic_u8string());
         bool map = !k.compare(0, 5, "maps/");
         if (!map && (k.compare(0, 11, "characters/") || k.find("/color_") == std::string::npos)) continue;
+        if (k.find("/color_shader.txt") != std::string::npos) continue;   // only the look
         size_t d = k.find_last_of('.');
         std::string ext = d == std::string::npos ? "" : k.substr(d + 1);
         bool tex = ext == "png" || ext == "atex" || ext == "ctex" || ext == "dbt" || ext == "rhg" || ext == "dds" || ext == "tga" || ext == "bmp";
@@ -1848,6 +1849,36 @@ static uint64_t mod_code_sig(const std::string& id) {
     return h ? h : 1;
 }
 
+// ranked session (TTT_RANKED_ENV): the mods that block ranked (same rules as net_mods_init) are left out whole; mods.cfg is not touched
+bool psp_ranked_env() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_RANKED_ENV"); v = e && *e == '1'; } return v > 0; }
+static bool mod_blocks_rank(const std::string& dir) {
+    for (const char* f : {"main.lua", "patches.txt", "main.o"}) if (is_file(dir + "/Code/" + f)) return true;
+    if (FILE* f = mods_fopen(dir + "/Music/songs.txt", "rb")) {
+        char ln[1024];
+        bool nw = false;
+        while (!nw && fgets(ln, sizeof ln, f)) { const char* p = ln; while (*p == ' ' || *p == '\t') p++; nw = *p == '+'; }
+        fclose(f);
+        if (nw) return true;
+    }
+    return mod_is_game(dir + "/Packfile");
+}
+static std::vector<ModInfo> mods_use(const std::string& root_d) {
+    std::vector<ModInfo> l = mods_list(root_d);
+    if (!psp_ranked_env()) return l;
+    static std::map<std::string, bool> out;
+    for (auto& m : l) {
+        if (!m.enabled) continue;
+        auto it = out.find(m.id);
+        if (it == out.end()) {
+            it = out.emplace(m.id, mod_blocks_rank(root_d + "/" + m.id)).first;
+            if (it->second) printf("mods: %s fuera de la sesion clasificatoria\n", m.id.c_str());
+        }
+        if (it->second) m.enabled = false;
+    }
+    return l;
+}
+bool psp_mod_used(const std::string& id) { for (auto& m : mod_active) if (m.first == id) return true; return false; }
+
 static void mods_init() {
     mv_idx.clear();
     mod_active.clear();
@@ -1857,7 +1888,7 @@ static void mods_init() {
     const char* e = getenv("TTT_MODS");
     if (e && !strcmp(e, "0")) return;
     std::vector<ModInfo> list;
-    { DScope ds_(28); list = mods_list(root_d); }
+    { DScope ds_(28); list = mods_use(root_d); }
     mod_pk = lower(disc_dir + "/Packfile/");
     for (auto& x : disc_pk) {
         std::string r = lower(x.fpath);
@@ -6624,7 +6655,7 @@ static void roster_entries(uint8_t* header, uint32_t empty_sz, uint32_t* distinc
     std::string root_d = mods_root_of(disc_dir);
     std::vector<std::string> ids;
     const char* e = getenv("TTT_MODS");
-    if (!(e && !strcmp(e, "0"))) { DScope d_(44); for (auto& m : mods_list(root_d)) if (m.enabled) ids.push_back(m.id); }
+    if (!(e && !strcmp(e, "0"))) { DScope d_(44); for (auto& m : mods_use(root_d)) if (m.enabled) ids.push_back(m.id); }
     { DScope d_(42); roster::load(root_d, ids); }
     { DScope d_(43); stages::load(root_d, ids); }
     auto& d = roster::defs();
