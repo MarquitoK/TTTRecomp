@@ -1,18 +1,23 @@
 // TTT_BATTLE_FPS=60 uses the functions with the patch_60fps.py layers; 30 (default) the originals
-// in WLAN battles (mode 11..13) the original 30 Hz logic runs on every machine: the 60 fps half steps are not
-// deterministic against the lockstep (one instance lost a ki blast and its clash); TTT_NET_FPS60=1 keeps 60
+// in WLAN battles (mode 11..13) every machine runs the same logic: 60 only when the host and all the peers have it on. Each one
+// says so in its PONG, the host decides at phase 12 and sends it with the input delay (P_DELAY bit 16); TTT_NET_FPS60=0 never
 static int fps60_v = -1;
 static int fps60_env() { const char* e = getenv("TTT_BATTLE_FPS"); return e && atoi(e) == 60; }
+static bool net60_on = false;   // decided for this network session
+int psp_fps60_want() {
+    static int off = -1;
+    if (off < 0) { const char* e = getenv("TTT_NET_FPS60"); off = e && atoi(e) == 0; }
+    int v = fps60_v;
+    return !off && (v < 0 ? fps60_env() : v) ? 1 : 0;
+}
 int psp_fps60() {
-    static int net = -1;
     int& v = fps60_v;
-    if (net < 0) { const char* e = getenv("TTT_NET_FPS60"); net = e && atoi(e) == 1; }
     if (v < 0) v = fps60_env();
     if (!v) return 0;
     uint32_t m = psp_l32(0x08B48A28u);
-    if (m >= 11 && m <= 13 && !net) {
+    if (m >= 11 && m <= 13 && !net60_on) {
         static uint32_t told = 0;
-        if (told != m) { told = m; printf("net: combate en red con la logica original a 30 fps (modo %u; la opcion de 60 fps no se aplica en red)\n", m); }
+        if (told != m) { told = m; printf("net: combate en red a 30 fps (modo %u; algun jugador no tiene 60 fps)\n", m); }
         return 0;
     }
     return v;
@@ -42,6 +47,18 @@ static float wrap_angle(float a) { while (a > 3.14159265f) a -= 6.2831853f; whil
 // TTT_VFX: unset or 30 = 30 Hz gate, 60 = no gate
 static int vfx_mode() { return patch_vfx_gate.val; }
 static bool tick_odd = false;
+uint8_t psp_t60 = 0;
+static void t60_set() { psp_t60 = battle60() ? (tick_odd ? 3 : 1) : 0; }
+static uint32_t sess_frame = 0;   // lockstep frame of the network session (ws_state): the parity of every machine
+static bool sess_wait = false;    // the battle loop runs again without a new lockstep frame (a peer's input is missing): fighters are paused and
+                                  // nothing of the port may advance, each machine waits at different moments
+static void sess_step() {
+    static uint32_t last = 0xFFFFFFFFu;
+    uint32_t o = psp_l32(0x08A78A28u), f = o ? psp_l32(o + 0x2950) : 0;
+    bool in = o && (f == 13 || f == 14);
+    sess_wait = in && sess_frame == last;
+    last = in ? sess_frame : 0xFFFFFFFFu;
+}
 static uint32_t battle_tick = 0;
 static uint32_t battle_frame = 0xFFFFFF00u;
 static bool battle_active() { return psp_l32(0x08A78E14u) - battle_frame <= 2u; }

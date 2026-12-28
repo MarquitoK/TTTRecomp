@@ -326,6 +326,7 @@ static uint32_t ws_fighter(int k, uint8_t* slot) {
     return psp_l32(0x08B61178u + 4 * s);
 }
 static void ws_state(uint32_t f) {
+    sess_frame = f; tick_odd = f & 1; t60_set();
     static uint32_t last = 0;
     static bool shown = false;
     if (ws_newsc) { ws_newsc = false; if (last) last = 0xFFFFFFFFu; }
@@ -348,8 +349,10 @@ static void ws_state(uint32_t f) {
     ws_put(d, f); ws_put(d + 4, a.rng); ws_put(d + 108, a.scene);
     for (int k = 0; k < 4; k++) for (int i = 0; i < 6; i++) ws_put(d + 8 + 4 * (6 * k + i), a.v[k][i]);
     memcpy(d + 104, a.ent, 4);
-    psp_net_extra(WS_P_STATE, d, 112);
+    bool pose = bh_phase() >= 7;   // result screen: each machine places its fighters for the pose on its own, nothing to compare
+    if (!pose) psp_net_extra(WS_P_STATE, d, 112);
     if (ws_scene(0x14) == 2 && a.ent[0] != 0xFF) { uint32_t lf[4]; for (int k = 0; k < 4; k++) lf[k] = a.v[k][0]; rs_life(lf, a.ent, ld_me_now(), f); }
+    if (pose) return;
     std::lock_guard<std::mutex> l(ws_mtx);
     ws_mine[f & 511] = a;
     ws_compare(f);
@@ -583,6 +586,7 @@ static void ws_quit_tick(Ctx& c) {
 uint32_t psp_net_delay(uint32_t* epoch);
 void psp_net_dump();
 void psp_net_delay_reset();
+bool psp_net_all60();
 int psp_net_rtt_ms();
 void psp_net_rtt_parts(int* rtt, int* var);
 uint32_t psp_reserve(uint32_t n);
@@ -766,7 +770,9 @@ static void ld_end(bool wipe = true) {
     ld_own = -1;
 }
 static uint32_t ld_step() { uint32_t step = psp_l32(0x08A78E0Cu); return step < 1 || step > 4 ? 1 : step; }
+static void ld_net60(bool on) { if (on != net60_on) printf("net: combates de la sesion a %d fps\n", on ? 60 : 30); net60_on = on; }
 static void ld_pick() {
+    ld_net60(psp_net_all60());
     int m = patch_net_delay.val;
     static int kr = 0, kv = 0;
     int r = 0, v = 0;
@@ -845,10 +851,11 @@ static void ld_tick() {
     nc_test_tick();
     ld_drain();
     ld_stream();
+    if (!ld_on && !ld_next_d) { uint32_t ep = 0, d = psp_net_delay(&ep); if (ep && ep != ld_used) ld_net60(d >> 16 & 1); }
     if (!ld_next_d && !(ld_on && ld_host)) return;
     uint32_t vb = psp_l32(0x08A78E14u);
     if (vb - ld_sent < 3) return;
-    uint8_t d[8]; ws_put(d, ld_next_d ? ld_next_epoch : ld_epoch); ws_put(d + 4, ld_next_d ? ld_next_d : ld_d);
+    uint8_t d[8]; ws_put(d, ld_next_d ? ld_next_epoch : ld_epoch); ws_put(d + 4, (ld_next_d ? ld_next_d : ld_d) | (net60_on ? 0x10000u : 0));
     psp_net_extra(WS_P_DELAY, d, 8);
     ld_sent = vb;
 }
@@ -858,7 +865,9 @@ static bool ld_begin(bool host) {
         ld_d = ld_next_d; ld_epoch = ld_next_epoch; ld_next_d = 0;
     } else {
         uint32_t ep = 0, d = psp_net_delay(&ep);
+        bool six = d >> 16 & 1; d &= 0xFFFFu;
         if (!ep || ep == ld_used || !d || d > 12) return false;
+        ld_net60(six);
         int r = 0, v = 0; psp_net_rtt_parts(&r, &v);
         ld_d = d; ld_used = ep; ld_rtt = (uint32_t)r; ld_var = (uint32_t)v;
     }
@@ -1088,6 +1097,23 @@ static void ip_trace(const Ctx& c) {
 // item 51: fighter special camera smoothing 0x089167E0 (called by 0x08919674 each tick): returns the lerp factor of the camera angles
 // (0.2..0.5 per 30 Hz tick) and counts down +0x450+0x9C in ticks; at 60 the factor becomes 1-sqrt(1-k) and the countdown runs on even
 // ticks only. TTT_MCAM60=0 off
+// animation advance 0x08915E70 (fighter, wait for the blend; v0 = ended): blow enders 108-125 end 1 tick later and hit reactions 203-219 2,
+// the rounding and the extra tick of the 30 Hz step; without it a combo leaves the rival free for one vblank between two blows
+static bool t60_end(Ctx& c) {
+    static uint32_t key[4]; static uint8_t n[4];
+    uint32_t cb = c.r[4], act = psp_l32(cb + 0x984);
+    if (!(act >= 203u && act <= 219u) && !(act >= 108u && act <= 125u)) return false;
+    uint32_t k = psp_l32(cb), en = entity_of(cb);
+    if (k >= 4u || !en) return false;
+    uint32_t a = en + 0xB60u;
+    if ((c.r[5] & 1u) && lf(a + 0x144) > lf(a + 0x148)) return false;
+    if (lf(a + 0x138) + lf(a + 0x140) < lf(a + 4) - 0.1f) return false;
+    uint32_t id = act << 16 | (psp_l32(cb + 0x9B0) & 0xFFFFu);
+    if (key[k] != id) { key[k] = id; n[k] = 0; }
+    if (n[k] < (act >= 203u ? 2 : 1)) { n[k]++; return true; }
+    key[k] = 0;
+    return false;
+}
 static void mc_wrap(Ctx& c, void (*orig)(Ctx&)) {
     static int on = -1;
     if (on < 0) { const char* e = getenv("TTT_MCAM60"); on = !(e && *e == '0'); }
@@ -2386,7 +2412,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         if (dir == 0x088134ECu) { begin_v = (uint64_t)psp_l32(a0 + 4) << 32 | psp_l32(a0); ya = (uint64_t)psp_l32(a0 + 0xC) << 32 | psp_l32(a0 + 8); }
         orig(c);
         if (dir == 0x08817100u) { ws_phase = a1; if (a1 == 0 || a1 == 9 || a1 == 10) ws_sc = 0; if (a1 == 13 || a1 == 14) ws_newsc = true; }
-        if (dir == 0x08817100u && (a1 < 10 || a1 == 17 || a1 == 18)) { ld_end(); if (a1 < 10) { rs_run_end("fase de red"); rs_waves = 0; rs.both = false; rs.bdown = 0; } ld_used = 0; ld_next_d = 0; psp_net_delay_reset(); }
+        if (dir == 0x08817100u && (a1 < 10 || a1 == 17 || a1 == 18)) { ld_end(); if (a1 < 10) { rs_run_end("fase de red"); rs_waves = 0; rs.both = false; rs.bdown = 0; } ld_used = 0; ld_next_d = 0; psp_net_delay_reset(); if (a1 < 10) net60_on = false; }
         if (dir == 0x08817100u && a1 == 12 && patch_net_delay.val) ld_pick();
         static uint32_t ws_out = 0;
         if (dir == 0x08817100u && (a1 == 13 || a1 == 14) && ws_out) printf("net: lockstep tras %u vblanks fuera de el\n", psp_l32(0x08A78E14u) - ws_out);
@@ -2532,7 +2558,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         if (e && *e == '0' && !ws_wlan()) c.f[0].u = 0;
         return;
     }
-    if (dir == 0x08901E10u) { walker_vb = psp_l32(0x08A78E14u); prompt_pad_tick(); dbg_ko_tick(); if (nt_depth == 0) be_tick(c); }
+    if (dir == 0x08901E10u) { walker_vb = psp_l32(0x08A78E14u); prompt_pad_tick(); dbg_ko_tick(); if (nt_depth == 0) { sess_step(); if (!sess_wait) be_tick(c); } }
     if (dir == 0x0894A614u) { uint32_t pf = c.r[4], nx = psp_l32(pf + 0x988); rv_forced(c, orig); pd_forced(pf, nx); return; }   // SZ Revenge Counter (sz_mech.inc)
     if (dir == 0x0894DA3Cu) { uint32_t pf = c.r[4]; if (lv_update(c, orig)) return; rv_update(c, orig); pd_tick(pf); return; }
     if (dir == 0x08888C1Cu && psp_burst_leave.load() && !psp_l32(0x08B40848u)) {   // leaving the planet: only the frame counter of the burst, no explosion nor its sounds
@@ -2606,6 +2632,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089128B4u) { kai_sum(c, orig); return; }
     if (dir == 0x089B3168u) { kai_body(c, orig); return; }
     if (dir == 0x08863850u) { ai_scale(c, orig); return; }
+    if (dir == 0x0887227Cu) { if (psp_t60 & 2) return; orig(c); return; }   // CPU players: one decision per 30 Hz tick, its buttons stay held in between
     if (dir == 0x0887219Cu) { ai_side_tick(c, orig); return; }
     if (dir == 0x08871394u) { ai_setlv(c, orig); return; }
     if (dir == 0x08871430u) { ai_settype(c, orig); return; }
@@ -2652,12 +2679,18 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
         ef(cb + 0x54, wrap_angle(g + wrap_angle(lf(cb + 0x54) - g) * 0.5f));
         return;
     }
+    if (dir == 0x08915E70u) { if (psp_t60 && t60_end(c)) { c.r[2] = 0; return; } orig(c); return; }
+    if (dir == 0x089B0374u) {                 // animation blend (entity, seconds): the 30 Hz tick rounding makes every blow 2 vblanks longer, its chain window too
+        if (psp_t60 && c.f[12].f > 0.034f) c.f[12].f += 2.0f / 60.0f;
+        orig(c);
+        return;
+    }
     if (dir == 0x0894660Cu) {                 // gravity: vy += g, y += vy
         float vy0 = lf(cb + 0xDC), y0 = lf(cb + 0x44);
         orig(c);
-        float vy = vy0 + (lf(cb + 0xDC) - vy0) * 0.5f;
+        float full = lf(cb + 0xDC) - vy0, vy = vy0 + full * 0.5f;
         ef(cb + 0xDC, vy);
-        ef(cb + 0x44, y0 + vy * 0.5f);
+        ef(cb + 0x44, y0 + (vy0 == 0.0f ? full : vy * 0.5f));   // the first step covers a whole 30 Hz tick: a fighter just above the ground lands at once
         return;
     }
     if (dir == 0x08946658u) {                 // vertical flight: vy approaches f12 with step f13, y += vy

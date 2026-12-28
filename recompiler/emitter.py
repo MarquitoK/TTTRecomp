@@ -9,6 +9,8 @@ class EmisorError(Exception):
 
 VIGILAR_SP = True   # diagnostico: avisa si una funcion no restaura sp al volver
 AFTER = set()       # psp_after(pc) right after the instruction (also in a delay slot)
+HOLD = set()        # recomp.txt [tick60] hold: per-tick addiu that only counts on the even ticks of a 60 fps battle
+HALF60 = set()      # recomp.txt [tick60] half: loaded tick count read in 30 Hz ticks
 
 
 def R(n):
@@ -362,7 +364,16 @@ class Funcion:
         return self._medio(pc + 4, cuerpo_limpio(ins)) + self._after(pc + 4)
 
     def _after(self, pc):
-        return ['psp_after(0x%08Xu, c);' % pc] if pc in AFTER else []
+        out = ['psp_after(0x%08Xu, c);' % pc] if pc in AFTER else []
+        if pc in HOLD:
+            i = self.instr[pc]
+            if i is None or i.name not in ('addiu', 'addu') or i.name == 'addu' and (i.rd != i.rs or i.rt == i.rs): raise EmisorError('tick60 hold is not addiu 0x%08X' % pc)
+            out.append('if (psp_t60 & 2) c.r[%d] -= %s;' % ((i.rd, 'c.r[%d]' % i.rt) if i.name == 'addu' else (i.rt, '(uint32_t)(%d)' % i.simm)))
+        if pc in HALF60:
+            i = self.instr[pc]
+            if i is None or i.name != 'lw': raise EmisorError('tick60 half is not lw 0x%08X' % pc)
+            out.append('if (psp_t60 & 1) c.r[%d] = (uint32_t)((int32_t)c.r[%d] >> 1);' % (i.rt, i.rt))
+        return out
 
     # guardado a medio camino entre la memoria y el valor nuevo (acumuladores de efectos a 60)
     def _medio(self, pc, lineas):

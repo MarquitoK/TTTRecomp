@@ -54,6 +54,7 @@ def apply(layer, undo):
         w = words(d, o, len(old))
         src, dst = (new, old) if undo else (old, new)
         if w == dst: print('%s: already %s (%s)' % (layer, 'undone' if undo else 'applied', desc)); continue
+        if w != src and not undo and os.path.exists(path + '.60') and words(read(path + '.60'), o, len(old)) == old: w = src   # word left by an older version of the layer
         if w != src: raise SystemExit('%s: at %08X expected %s and found %s' % (os.path.basename(path), va, ' '.join('%08X' % x for x in src), ' '.join('%08X' % x for x in w)))
         if not os.path.exists(path + '.60'): shutil.copy2(path, path + '.60')
         for i, x in enumerate(dst): struct.pack_into('<I', d, o + 4 * i, x)

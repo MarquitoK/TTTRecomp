@@ -42,6 +42,7 @@ Fn psp_resolve(uint32_t dir);
 
 // gate at the entry of every translated function: bit 0 call census (TTT_FN_CENSUS=1) and coverage corpus (TTT_COVERAGE), bit 1 code mods
 extern uint8_t psp_fn_on;
+extern uint8_t psp_t60;     // battle at 60: bit 0 on, bit 1 odd tick (recomp.txt [tick60])
 bool psp_fn_enter(uint32_t dir, Ctx& c, Fn self);
 extern bool psp_cov_on;
 void psp_fn_count_slow(uint32_t dir, uint32_t ra);

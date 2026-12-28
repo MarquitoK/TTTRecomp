@@ -8,7 +8,7 @@
 
 # EBOOT functions wrapped by psp_wrap (core/hooks/wrappers60.inc)
 [wrappers]
-0x08946110 0x0894660C 0x08946658  # homing dash, gravity, vertical flight
+0x08946110 0x0894660C 0x08946658 0x089B0374 0x08915E70  # homing dash, gravity, vertical flight, animation blend and advance
 0x08901E10 0x08901ECC             # task-tree walkers
 0x089CFA54                        # phase timer
 0x089D839C                        # power-up prompt show (BT3 HUD message 4 replaces it)
@@ -48,7 +48,7 @@
 0x08981C7C 0x089A42B0 0x08949B78 0x0894AFE4  # Kaio-ken by levels: skill apply, skill cost, end, fighter tick (kaioken.inc)
 0x0899F598 0x0899F488 0x0899F510 0x08988404  # Kaio-ken: ki regen, ki charge rates, action check (charge input) (kaioken.inc)
 0x089151A8 0x08840BA4 0x089128B4 0x089B3168  # Kaio-ken: speed rate (row 8), AGS animated colour (red portrait, hud_bt3.inc), stat sum over its +-20 cap, red body fade
-0x08863850 0x0887219C 0x08871394 0x089CE9D4  # CPU level Maestro: AI ScaleByLevel, AI side tick, AI SetLevel, level mapper (ai_master.inc)
+0x08863850 0x0887227C 0x0887219C 0x08871394 0x089CE9D4  # CPU level Maestro: AI ScaleByLevel, AI side tick, AI SetLevel, level mapper (ai_master.inc)
 0x08A09BF4 0x08871C2C 0x089CEA44  # CPU level Maestro in the original menus: game room overview, AI GetLevel, level index (ai_master.inc)
 0x08A24EDC 0x08871430             # CPU level Maestro: training pause CPU submenu input, AI SetType (ai_master.inc; 7th row drawn in the 0x08834518 wrapper)
 0x0894A614 0x0894DA3C             # SZ Revenge Counter: forced-action check, action update (sz_mech.inc)
@@ -194,6 +194,21 @@
 [free_classes]
 0x088C3D24-0x088C3D24
 0x088C9EF8-0x088C9EF8
+
+# per-tick counters of a 60 fps battle: hold = this addiu counts on even ticks only, half = this lw reads 30 Hz ticks
+[tick60]
+hold 0x0894CC70 0x0894CD44 0x0894CD9C 0x0894CDC8 0x0894CE04 0x0894CEAC 0x0894CF6C 0x0894CFA8  # fighter tick 0x0894CB58: countdowns (stagger +0xCEC 15/30/45, reaction locks, move ages)
+hold 0x0894CFF0 0x0894D0BC 0x0894D0DC 0x0894D490 0x0894D52C 0x0894D5A4 0x0894D9F0  # fighter tick: hit chain 30, support, target change, guard time
+hold 0x08947AC0 0x08947B44 0x08947B98 0x08947BCC 0x08947BF0 0x08947C54 0x08947C7C 0x08947CF8  # reaction windows +0xDB8..+0xDD0 (vanish, perfect guard, counters) and their lockouts
+hold 0x08942E08 0x089366AC 0x0891847C 0x0893D2C4  # skill cooldowns, hit memory, fighter camera, sound fade
+hold 0x08981BBC 0x08981BDC 0x08981BF0 0x08981C28 0x08981C44  # skill timers
+hold 0x0895A408 0x0895C9FC 0x0895E818 0x08961FC0 0x0895879C  # knockback flights (226, 227/228/237), ki charge end, guard, KO replacement
+hold 0x08957D7C 0x0895829C 0x089582F8 0x08968B4C 0x0896AFA8 0x0896B928 0x0896C484  # action ticks: beams, rush blows, dashes
+hold 0x0896DC58 0x0896DE6C 0x08976BCC 0x08976BFC 0x0897FC20 0x0898073C 0x08975F70  # action ticks: throws, clash, transformations
+hold 0x08970628 0x08970B38 0x08973388 0x08973670 0x08973D1C 0x08974138 0x089746B4 0x0897481C 0x089748E8 0x08975A40  # 151-tick limits of the skill actions
+hold 0x0894BFE0 0x0894C070 0x0894C0A0  # combo meter decay, blast energy gain per tick
+half 0x08950C58 0x08957520 0x089593A8 0x08959884 0x08959904 0x0895AED8 0x0895CD98 0x08972224 0x0897269C 0x0897A4EC  # ticks in the action +0x9A0 against a limit
+half 0x0896969C 0x089696A4 0x089696B8 0x089696BC 0x0896972C 0x08969748 0x08969750  # the same, chase action
 
 # old environment variables and cfg keys mapped to the current names
 [legacy_env]

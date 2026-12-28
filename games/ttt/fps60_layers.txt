@@ -38,7 +38,6 @@ EBOOT.OLD 0x089555E4 28840008 > 28840010 | teleport 2: 8-tick vanish -> 16
 EBOOT.OLD 0x08955610 28840008 > 28840010 | teleport 2: 8-tick vanish -> 16
 
 [actions2 acciones2]
-EBOOT.OLD 0x0896772C 28840002 > 28840004 | action 0x0896764C: 2 ticks -> 4
 EBOOT.OLD 0x08967780 28840006 > 2884000C | action 0x0896764C: 6 ticks -> 12
 EBOOT.OLD 0x0897252C 28840006 > 2884000C | action 0x0897244C: 6 ticks -> 12
 EBOOT.OLD 0x08973DE4 28840007 > 2884000E | action 0x08973994: 7 ticks -> 14
@@ -79,14 +78,56 @@ EBOOT.OLD 0x08974CFC 00408025 > 00428021 | beam struggle: animation phase length
 EBOOT.OLD 0x089751FC 28840097 > 2884012E | beam struggle: main phase 151 -> 302 ticks
 
 [input]
-EBOOT.OLD 0x089313B0 298C0007 > 298C000E | input: double tap window < 7 ticks -> 14 (grab X+X, +0x6B1)
+EBOOT.OLD 0x089313B0 298C0007 > 298C000F | input: double tap window < 7 ticks -> 15 (grab X+X, +0x6B1)
 EBOOT.OLD 0x08931464 29080007 > 2908000E | input: repeat window < 7 ticks -> 14 (+0x673)
 EBOOT.OLD 0x08931494 340C0006 > 340C000C | input: tick == 6 -> 12 (+0x673)
 EBOOT.OLD 0x08932A14 28840007 > 2884000E | condition 0x7E: double tap window < 7 ticks -> 14 (+0x8EA)
 EBOOT.OLD 0x08932A48 28840007 > 2884000E | condition 0x7F: taunt L+L window < 7 ticks -> 14 (+0x8EA)
 EBOOT.OLD 0x08932340 28840006 > 2884000C | condition 6: window < 6 ticks -> 12 (+0x874)
+EBOOT.OLD 0x089335FC 2A310007 > 2A31000D | ki blast: tap released before 7 ticks -> 13 (+0x7F6)
+EBOOT.OLD 0x08933618 38910006 > 3891000C | ki blast: held 6 ticks -> 12
+EBOOT.OLD 0x0893365C 2A310007 > 2A31000D | ki blast (2): tap before 7 ticks -> 13
+EBOOT.OLD 0x08933690 38910006 > 3891000C | ki blast (2): held 6 ticks -> 12
+EBOOT.OLD 0x089338BC 2A31000D > 2A31001A | guard key: window 13 ticks -> 26 (+0x801)
+EBOOT.OLD 0x08933908 2A31000D > 2A31001A | guard key (2): window 13 ticks -> 26
 
 [debris escombros]
 EBOOT.OLD 0x089A52B4 3C053E2A > 3C053DAA | stage debris rigid bodies: sub-step limit 1/6 -> 1/12 (10 -> 5 sub-steps of the same dt per tick)
 EBOOT.OLD 0x089B8D00 3C044000 > 3C043F80 | broken object frame +2 -> +1 per tick (life 296 frames = 4.93 s)
 EBOOT.OLD 0x089A47D0 3C053F00 > 3C053F35 | stage debris past the stage radius: spin x0.5 -> x0.707 per tick
+
+[blend]
+EBOOT.OLD 0x089B039C 3C0441F0 > 3C044270 | animation blend: seconds x 30 -> x 60 ticks (chain window, return to the stance)
+EBOOT.OLD 0x089B0374 3C053D08 > 3C053C88 | animation blend: minimum 1/30 -> 1/60 s
+
+[combat]
+EBOOT.OLD 0x0897B3F8 0004202B 308400FF 10800006 > 8E450988 00852021 14800006 | throw victim: the release does not replace a flight already requested (was one 1/30 tick apart, now 1/60)
+EBOOT.OLD 0x08951F74 28850002 > 28850004 | hold blows 77-82: tick 2 -> 4
+EBOOT.OLD 0x08951F8C 28850002 > 28850004 | hold blows 77-82: tick 2 -> 4
+EBOOT.OLD 0x08951F94 28850007 > 2885000E | hold blows 77-82: tick 7 -> 14
+EBOOT.OLD 0x08951FF4 28850007 > 2885000E | hold blows 77-82: tick 7 -> 14
+EBOOT.OLD 0x08957D98 3C043F00 > 3C043F35 | beam end: speed x0.5 -> x0.707 per tick
+EBOOT.OLD 0x08966CDC 34040007 > 3404000D | action 38: 7 ticks -> 13
+EBOOT.OLD 0x0896774C 28840004 > 28840008 | action 45: tick 4 -> 8
+EBOOT.OLD 0x089686EC 34050004 > 34050008 | actions 51, 52: tick 4 -> 8
+EBOOT.OLD 0x089724F8 28840004 > 28840008 | action 276: tick 4 -> 8
+EBOOT.OLD 0x08973DB0 28850004 > 28850008 | actions 280-282: tick 4 -> 8
+EBOOT.OLD 0x08982A54 34050009 > 34050012 | actions 270, 271: tick 9 -> 18
+EBOOT.OLD 0x08982A64 34050007 > 3405000E | actions 270, 271: tick 7 -> 14
+EBOOT.OLD 0x08982A6C 34050006 > 3405000C | actions 270, 271: tick 6 -> 12
+EBOOT.OLD 0x08982A74 34050005 > 3405000A | actions 270, 271: tick 5 -> 10
+EBOOT.OLD 0x08982C18 28A60004 > 28A60008 | actions 270, 271: tick 4 -> 8
+EBOOT.OLD 0x08982C50 28C60009 > 28C60012 | actions 270, 271: tick 9 -> 18
+EBOOT.OLD 0x0896E238 3405001C > 34050038 | rapid blows: one every 28 ticks -> 56
+EBOOT.OLD 0x0896E2A8 34050009 > 34050012 | rapid blows: one every 9 ticks -> 18
+EBOOT.OLD 0x0896E374 3405000F > 3405001E | rapid blows: one every 15 ticks -> 30
+EBOOT.OLD 0x0896E3DC 34050006 > 3405000C | rapid blows: one every 6 ticks -> 12
+EBOOT.OLD 0x0896E44C 3405000C > 34050018 | rapid blows: one every 12 ticks -> 24
+EBOOT.OLD 0x0896E4BC 34050012 > 34050024 | rapid blows: one every 18 ticks -> 36
+EBOOT.OLD 0x0896E314 34050006 > 3405000C | rapid blows: one every 6 ticks -> 12
+EBOOT.OLD 0x0894F3BC 3C043D36 > 3C043CB6 | charged blow: level +1/22.5 -> +1/45 per tick
+EBOOT.OLD 0x0892B34C 3C043E2A > 3C043DAA | fade in +1/6 -> +1/12 per tick
+EBOOT.OLD 0x0892B394 3C043EAA > 3C043E2A | fade out -1/3 -> -1/6 per tick
+EBOOT.OLD 0x089586C8 3C043E08 > 3C043D88 | stagger 206-212: speed change 2/15 -> 1/15 per tick
+EBOOT.OLD 0x089650A0 3C043E88 > 3C043E08 | action 15: speed change 4/15 -> 2/15 per tick
+EBOOT.OLD 0x0896867C 3C043E80 > 3C043E00 | actions 51, 52: step of the move x0.25 -> x0.125 per tick

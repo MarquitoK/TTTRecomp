@@ -10,6 +10,9 @@ PER_UNIT = 350
 def load_game(game):
     g = {k: set(addresses(section('recomp.txt', k, game))) for k in ('hooks', 'wrappers', 'halves', 'probes', 'after')}
     g['conv60'] = addresses(section('recomp.txt', 'conv60', game))
+    t60 = [l.split() for l in section('recomp.txt', 'tick60', game)]
+    for k in ('hold', 'half'):
+        g['t60_' + k] = set(int(w, 16) for l in t60 if l[0] == k for w in l[1:])
     g['ovl_wrappers'] = set((l.split()[0], int(w, 16)) for l in section('recomp.txt', 'ovl_wrappers', game) for w in l.split()[1:])
     g['free_classes'] = [w for l in section('recomp.txt', 'free_classes', game) for w in l.split()]
     g['legacy_env'] = [tuple(l.split()) for l in section('recomp.txt', 'legacy_env', game)]
@@ -66,7 +69,7 @@ def game_data_cpp(g, only30=()):
          'extern const char* const GAME_LEGACY_ENV[][2] = {']
     t += ['    {"%s", "%s"},' % p for p in g['legacy_env'] or [('', '')]]
     t += ['};', 'extern const int GAME_LEGACY_ENV_N = %d;' % len(g['legacy_env'])]
-    sites = sorted([(x, k) for n, k in (('after', 1), ('halves', 2), ('probes', 4), ('hooks', 8)) for x in g[n]])   # port points inside the functions, for the interpreter (cpu/interp.h)
+    sites = sorted([(x, k) for n, k in (('after', 1), ('halves', 2), ('probes', 4), ('hooks', 8), ('t60_hold', 16), ('t60_half', 32)) for x in g[n]])   # port points inside the functions, for the interpreter (cpu/interp.h)
     t += ['extern const uint32_t GAME_SITES[][2] = {%s};' % ', '.join('{0x%08Xu, %d}' % s for s in sites), 'extern const int GAME_SITES_N = %d;' % len(sites)]
     t += ['extern const uint32_t GAME_ONLY30[] = {%s};' % ', '.join('0x%08Xu' % x for x in sorted(only30) or [0]), 'extern const int GAME_ONLY30_N = %d;' % len(only30)]
     return '\n'.join(t) + '\n'
@@ -76,7 +79,7 @@ def generate(eboot, overlays_dir, map_json, out, game=GAME, log=print):
     os.makedirs(out, exist_ok=True)
     g = load_game(game)
     HOOKS, WRAPPERS, HALVES, PROBES = g['hooks'], g['wrappers'], g['halves'], g['probes']
-    emitter.AFTER = g['after']
+    emitter.AFTER, emitter.HOLD, emitter.HALF60 = g['after'], g['t60_hold'], g['t60_half']
     doc = json.load(open(map_json))
     main_img = Imagen(eboot, 'principal')
     hle, hle_rows = hle_table(main_img)
