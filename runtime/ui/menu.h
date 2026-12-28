@@ -41,7 +41,7 @@ static const char* settings_path() {
 static void settings_save() {
     FILE* f = fopen(settings_path(), "w");
     if (!f) return;
-    fprintf(f, "language %d\nfullscreen %d\nfit %d\nsound_3d %d\n", language, completa ? 1 : 0, modo_vista(), snd_3d);
+    fprintf(f, "language %d\nfullscreen %d\nfit %d\nsound_3d %d\ncenter_window %d\n", language, completa ? 1 : 0, modo_vista(), snd_3d, window_centered ? 1 : 0);
     if (!voice_id.empty()) fprintf(f, "voices %s\n", voice_id.c_str());
     fclose(f);
 }
@@ -58,6 +58,7 @@ static void settings_load() {
             if (sscanf(l, "voices %99s", vs) == 1) { voice_id = vs; continue; }
             if ((sscanf(l, "language %d", &v) == 1 || sscanf(l, "idioma %d", &v) == 1) && v >= 1 && v <= 3) language = v;
             else if (sscanf(l, "fullscreen %d", &v) == 1 || sscanf(l, "pantalla_completa %d", &v) == 1) saved_fullscreen = v != 0;
+            else if (sscanf(l, "center_window %d", &v) == 1) window_centered = v != 0;
             else if ((sscanf(l, "fit %d", &v) == 1 || sscanf(l, "encaje %d", &v) == 1) && v >= 0 && v <= 2) fit = v;
             else if ((sscanf(l, "sound_3d %d", &v) == 1 || sscanf(l, "sonido_3d %d", &v) == 1) && v >= 0 && v <= 2 && !getenv("TTT_SFX_3D")) snd_3d = v;
         }

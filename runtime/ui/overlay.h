@@ -715,6 +715,7 @@ static std::vector<OvRow> ov_page() {
         for (int i = 1; i <= 10; i++) scales.push_back("x" + std::to_string(i) + " (" + std::to_string(480 * i) + " x " + std::to_string(272 * i) + ")");
         r.push_back(ov_head("Window", "Ventana"));
         r.push_back(ov_gw("Window size", "Tamaño de ventana", &g.size, sizes));
+        r.push_back(ov_val("Center window", "Centrar ventana", [] { return window_centered ? 1 : 0; }, [](int v) { window_centered = v != 0; if (window_centered) window_center(); settings_save(); }, OFF()));
         r.push_back(ov_val("Image fit", "Ajuste de imagen", [] { return modo_vista(); }, [](int v) { vista_var = v; limpiar_fondo = true; settings_save(); },
                            lv({{"Black bars", "Bandas negras"}, {"Stretch", "Estirar"}, {"Widen 3D view", "Ampliar vista 3D"}})));
         r.push_back(ov_val("Fullscreen", "Pantalla completa", [] { return completa ? 1 : 0; }, [](int v) { if ((v != 0) != completa) fullscreen_switch(); }, OFF()));
@@ -796,6 +797,7 @@ static const OvDesc OV_DESC[] = {
     {"Skip intro credits", "Skips the logos and credits shown when the game starts.", "Omite los logos y créditos que aparecen al iniciar el juego."},
     {"Quit game", "Closes the game.", "Cierra el juego."},
     {"Window size", "Size of the game window when it is not in fullscreen.", "Tamaño de la ventana del juego cuando no está en pantalla completa."},
+    {"Center window", "Keeps the window in the middle of the monitor when the game opens and when its size changes.", "Deja la ventana en el centro del monitor al abrir el juego y al cambiar su tamaño."},
     {"Image fit", "How the image fills the screen: black bars keep the original shape, stretch fills it and widen shows more of the 3D scene.", "Cómo llena la imagen la pantalla: bandas negras conserva la forma original, estirar la llena y ampliar muestra más de la escena 3D."},
     {"Fullscreen", "Switches between window and fullscreen.", "Alterna entre ventana y pantalla completa."},
     {"Hide cursor", "Hides the mouse cursor after it stays still for this time.", "Oculta el cursor del ratón cuando queda quieto durante este tiempo."},
