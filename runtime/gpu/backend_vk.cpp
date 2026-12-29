@@ -4,8 +4,12 @@
 #ifdef _WIN32
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 #include "gpu/spirv.h"
@@ -44,6 +48,7 @@ struct VkProg {
     std::vector<uint8_t> block; std::vector<int> unit;
     std::vector<std::pair<int, int>> loc;   // location -> uniform (or -1 - sampler), element
     uint32_t gen = 1;
+    uint64_t hash = 0; int busy = 0;   // hash of the sources; busy: draw states being prepared by the helper threads
     std::vector<std::string> cap; VkPipeline cs = VK_NULL_HANDLE;   // outputs captured into a buffer and the compute pipeline that does it
 };
 
@@ -546,6 +551,9 @@ static void __stdcall v_glAttachShader(GLuint p, GLuint i) {
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     VkShad* h = vt_sh.get(i); if (h && vt_prog.get(p)) vk_src[p].s[h->type == GL_VERTEX_SHADER ? 0 : 1] = h->src;
 }
+static uint64_t vk_text_hash(const std::string& s) { uint64_t h = 1469598103934665603ull; for (char c : s) h = (h ^ (uint8_t)c) * 1099511628211ull; return h; }
+static void vk_warm_prog(GLuint i, uint64_t h);
+static void vk_warm_wait(GLuint i, VkProg* p);
 static void __stdcall v_glLinkProgram(GLuint i) {
     VkProg* p = vt_prog.get(i); if (!p) return;
     VkSources src;
@@ -578,6 +586,7 @@ static void __stdcall v_glLinkProgram(GLuint i) {
     p->unit.assign(p->r.samplers.empty() ? 0 : (size_t)(p->r.samplers.back().first + p->r.samplers.back().count), 0);
     for (size_t k = 0; k < p->r.uniforms.size(); k++) for (int e = 0; e < p->r.uniforms[k].count; e++) p->loc.push_back({(int)k, e});
     for (size_t k = 0; k < p->r.samplers.size(); k++) for (int e = 0; e < p->r.samplers[k].count; e++) p->loc.push_back({-1 - (int)k, e});
+    if (!cs) { p->hash = vk_text_hash(src.s[0] + src.s[1]); vk_warm_prog(i, p->hash); }
 }
 static void __stdcall v_glGetProgramiv(GLuint i, GLenum, GLint* o) { VkProg* p = vt_prog.get(i); *o = p && p->ok; }
 static void __stdcall v_glGetProgramInfoLog(GLuint i, GLsizei n, GLsizei* l, GLchar* o) {
@@ -588,6 +597,7 @@ static void __stdcall v_glUseProgram(GLuint i) { vc->s.prog = i; }
 static void __stdcall v_glDeleteProgram(GLuint i) {
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     VkProg* p = vt_prog.take(i); if (!p) return;
+    vk_warm_wait(i, p);
     std::vector<VkPipeline> dead;
     for (auto it = vk_pipes.begin(); it != vk_pipes.end();) if (it->first.prog == i) { dead.push_back(it->second); it = vk_pipes.erase(it); } else ++it;
     for (VCtx* c : vk_ctxs) if (c->key.prog == i) c->key_ok = false;
@@ -709,6 +719,7 @@ static VkRenderPass vk_pass_of(uint32_t k, VkFormat cf, int samples, bool dep) {
     vkCreateRenderPass(vk_dev, &ri, nullptr, &r);
     return r;
 }
+static VkRenderPass vk_pass_key(uint32_t k) { return vk_pass_of(k, (k & 3) == 1 ? VK_FORMAT_R8G8B8A8_UNORM : (k & 3) == 2 ? VK_FORMAT_R16G16B16A16_SFLOAT : (k & 3) == 3 ? VK_FORMAT_R8_UNORM : VK_FORMAT_UNDEFINED, (int)(k >> 3), (k & 4) != 0); }
 static bool vk_pass_begin() {
     VCtx& c = *vc;
     GLuint id = vk_fb_id(c.s.dfb);
@@ -768,6 +779,7 @@ static VkFormat vk_vfmt(const VkAttr& a) {
     return a.norm ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_USCALED;
 }
 static VkPipeline vk_pipe_make(const VkPipeKey& k, const VkProg& p) {
+    const VkRenderPass rp = vk_pass_key(k.pass);
     VkPipelineShaderStageCreateInfo st[2]{};
     for (int i = 0; i < 2; i++) { st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st[i].module = i ? p.fs : p.vs; st[i].pName = "main"; }
     VkVertexInputBindingDescription vb[17]; VkVertexInputAttributeDescription va[16];
@@ -790,11 +802,106 @@ static VkPipeline vk_pipe_make(const VkPipeKey& k, const VkProg& p) {
     VkPipelineDynamicStateCreateInfo di{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; di.dynamicStateCount = 6; di.pDynamicStates = dy;
     VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     pi.stageCount = 2; pi.pStages = st; pi.pVertexInputState = &vi; pi.pInputAssemblyState = &ia; pi.pViewportState = &vs; pi.pRasterizationState = &rs; pi.pMultisampleState = &ms;
-    pi.pDepthStencilState = &ds; pi.pColorBlendState = &cb; pi.pDynamicState = &di; pi.layout = p.pl; pi.renderPass = vk_passes[k.pass];
+    pi.pDepthStencilState = &ds; pi.pColorBlendState = &cb; pi.pDynamicState = &di; pi.layout = p.pl; pi.renderPass = rp;
     VkPipeline r = VK_NULL_HANDLE;
     VkResult e = vkCreateGraphicsPipelines(vk_dev, vk_pcache, 1, &pi, nullptr, &r);
     if (e != VK_SUCCESS) printf("vk: no se pudo crear el estado de dibujo (%d)\n", (int)e);
     return r;
+}
+
+// ---- draw states seen in earlier sessions, prepared by helper threads as soon as their program exists (the driver needs 20 to 200 ms for each)
+struct VkSeen { uint64_t h; VkPipeKey k; };
+struct VkWarm {
+    std::mutex mx; std::condition_variable cv; std::deque<std::pair<GLuint, VkPipeKey>> q; bool save = false; int run = 0;
+    std::vector<VkSeen> seen; std::unordered_multimap<uint64_t, uint32_t> by; std::condition_variable_any idle;
+};
+static VkWarm& vk_warm = *new VkWarm;   // never destroyed: the threads may outlive the statics at exit
+static std::atomic<bool> vk_warm_dirty{false}; static std::atomic<int> vk_warm_done{0}; static long vk_warm_us = 0; static int vk_warm_late = 0;
+static const uint32_t VK_SEEN_MAGIC = 0x31534B56u, VK_BLOB_MAGIC = 0x31434B56u;
+static uint64_t vk_fnv(const void* d, size_t n, uint64_t h = 1469598103934665603ull) { const uint8_t* p = (const uint8_t*)d; for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull; return h; }
+static std::string vk_warm_file(const char* n) { const char* e = getenv("TTT_VK_CACHE"); return e && *e ? std::string(e) + "/" + n : n; }
+static bool vk_file_read(const std::string& f, uint32_t magic, std::vector<uint8_t>& o) {
+    FILE* q = fopen(f.c_str(), "rb"); if (!q) return false;
+    uint32_t hd[4]; bool ok = fread(hd, 4, 4, q) == 4 && hd[0] == magic && hd[1] && hd[1] < (256u << 20);
+    if (ok) { o.resize(hd[1]); ok = fread(o.data(), 1, o.size(), q) == o.size(); uint64_t h = vk_fnv(o.data(), o.size()); ok = ok && !memcmp(&h, hd + 2, 8); }
+    fclose(q); return ok;
+}
+static void vk_file_write(const std::string& f, uint32_t magic, const void* d, size_t n) {
+    std::string tmp = f + ".tmp"; FILE* q = fopen(tmp.c_str(), "wb"); if (!q) return;
+    uint32_t hd[4] = {magic, (uint32_t)n, 0, 0}; uint64_t h = vk_fnv(d, n); memcpy(hd + 2, &h, 8);
+    bool ok = fwrite(hd, 4, 4, q) == 4 && fwrite(d, 1, n, q) == n; ok = !fclose(q) && ok;
+    if (ok) MoveFileExA(tmp.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING); else remove(tmp.c_str());
+}
+static void vk_warm_new(uint64_t h, VkPipeKey k) {   // under vk_mx
+    k.prog = 0;
+    std::lock_guard<std::mutex> g(vk_warm.mx);
+    auto e = vk_warm.by.equal_range(h);
+    for (auto i = e.first; i != e.second; ++i) if (vk_warm.seen[i->second].k == k) return;
+    if (vk_warm.seen.size() >= 4096) return;
+    vk_warm.by.emplace(h, (uint32_t)vk_warm.seen.size()); vk_warm.seen.push_back({h, k}); vk_warm_dirty = true;
+}
+static void vk_warm_save() {
+    std::vector<VkSeen> s; { std::lock_guard<std::mutex> g(vk_warm.mx); s = vk_warm.seen; }
+    if (!s.empty()) vk_file_write(vk_warm_file("vk_estados.bin"), VK_SEEN_MAGIC, s.data(), s.size() * sizeof(VkSeen));
+    size_t n = 0; std::vector<uint8_t> d;
+    if (vkGetPipelineCacheData(vk_dev, vk_pcache, &n, nullptr) == VK_SUCCESS && n) { d.resize(n); if (vkGetPipelineCacheData(vk_dev, vk_pcache, &n, d.data()) == VK_SUCCESS && n) vk_file_write(vk_warm_file("vk_cache.bin"), VK_BLOB_MAGIC, d.data(), n); }
+    printf("vk: guardados %zu estados de dibujo y %zu KB del controlador\n", s.size(), n / 1024);
+}
+static void vk_warm_thread() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        std::pair<GLuint, VkPipeKey> j; bool save = false;
+        {
+            std::unique_lock<std::mutex> l(vk_warm.mx);
+            vk_warm.cv.wait(l, [] { return vk_warm.save || !vk_warm.q.empty(); });
+            if (vk_warm.q.empty()) { save = true; vk_warm.save = false; } else { j = vk_warm.q.front(); vk_warm.q.pop_front(); vk_warm.run++; }
+        }
+        if (save) { vk_warm_save(); continue; }
+        VkProg* p = nullptr;
+        { std::lock_guard<std::recursive_mutex> g(vk_mx); p = vt_prog.get(j.first); if (p && (!p->ok || vk_pipes.count(j.second))) p = nullptr; if (p) p->busy++; }
+        if (p) {
+            VkPipeline r = vk_pipe_make(j.second, *p);
+            { std::lock_guard<std::recursive_mutex> g(vk_mx); VkPipeline& q = vk_pipes[j.second]; if (!q) q = r; else if (r) vkDestroyPipeline(vk_dev, r, nullptr); p->busy--; vk_warm_done++; }
+            vk_warm.idle.notify_all();
+        }
+        bool last; { std::lock_guard<std::mutex> l(vk_warm.mx); last = --vk_warm.run == 0 && vk_warm.q.empty(); }
+        if (last && vk_warm_done) { printf("vk: %d estados de dibujo listos por adelantado\n", vk_warm_done.load()); fflush(stdout); }
+    }
+}
+static void vk_warm_prog(GLuint i, uint64_t h) {   // a program was linked: its known states go to the helpers
+    int n = 0;
+    {
+        std::lock_guard<std::mutex> g(vk_warm.mx);
+        auto e = vk_warm.by.equal_range(h);
+        for (auto q = e.first; q != e.second; ++q) { VkPipeKey k = vk_warm.seen[q->second].k; k.prog = i; vk_warm.q.push_back({i, k}); n++; }
+    }
+    if (n) vk_warm.cv.notify_all();
+}
+static void vk_warm_wait(GLuint i, VkProg* p) {   // under vk_mx: before a program goes away
+    { std::lock_guard<std::mutex> g(vk_warm.mx); for (auto q = vk_warm.q.begin(); q != vk_warm.q.end();) if (q->first == i) q = vk_warm.q.erase(q); else ++q; }
+    vk_warm.idle.wait(vk_mx, [p] { return p->busy == 0; });
+}
+static void vk_warm_open() {
+    std::vector<uint8_t> d;
+    if (vk_file_read(vk_warm_file("vk_cache.bin"), VK_BLOB_MAGIC, d)) {   // the driver rejects data of another card or version by itself
+        VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO}; ci.initialDataSize = d.size(); ci.pInitialData = d.data();
+        VkPipelineCache c; if (vkCreatePipelineCache(vk_dev, &ci, nullptr, &c) == VK_SUCCESS) { vkDestroyPipelineCache(vk_dev, vk_pcache, nullptr); vk_pcache = c; }
+    }
+    if (vk_file_read(vk_warm_file("vk_estados.bin"), VK_SEEN_MAGIC, d) && d.size() % sizeof(VkSeen) == 0)
+        for (size_t i = 0; i < d.size(); i += sizeof(VkSeen)) {
+            VkSeen s; memcpy(&s, d.data() + i, sizeof s); uint32_t m = s.k.pass >> 3;
+            if (s.k.prog || s.k.nb > 17 || s.k.na > 16 || !(s.k.pass & 7) || (m != 1 && !(m & vk_samples)) || (m & (m - 1)) || ((s.k.state & 16) && !vk_clamp)) continue;
+            vk_warm.by.emplace(s.h, (uint32_t)vk_warm.seen.size()); vk_warm.seen.push_back(s);
+        }
+    printf("vk: %zu estados de dibujo conocidos de otras partidas\n", vk_warm.seen.size());
+    int n = std::max(1, std::min(4, (int)std::thread::hardware_concurrency() / 4));
+    for (int i = 0; i < n; i++) std::thread(vk_warm_thread).detach();
+}
+static void vk_warm_tick() {   // per presented frame: a while after the last new state, everything goes to disk
+    static int calm = 0; static int late = 0;
+    if (vk_warm_late != late) { static int l = 0; if (l++ < 60) printf("vk: %d estados de dibujo creados al momento, %ld ms en total\n", vk_warm_late, vk_warm_us / 1000); late = vk_warm_late; }
+    if (vk_warm_dirty.exchange(false)) { calm = 1; return; }
+    if (calm && ++calm > 240) { calm = 0; { std::lock_guard<std::mutex> g(vk_warm.mx); vk_warm.save = true; } vk_warm.cv.notify_one(); }
 }
 static VkTex vk_none, vk_none_ms;
 static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd, const VkBuf* out = nullptr) {
@@ -884,7 +991,7 @@ static bool vk_ready(bool indexed) {
     VkCommandBuffer cmd = c.cur->cmd;
     if (!c.key_ok || !(k == c.key)) {
         VkPipeline q;
-        { std::lock_guard<std::recursive_mutex> g(vk_mx); VkPipeline& r = vk_pipes[k]; if (!r) r = vk_pipe_make(k, *p); q = r; }
+        { std::lock_guard<std::recursive_mutex> g(vk_mx); VkPipeline& r = vk_pipes[k]; if (!r) { auto t0 = std::chrono::steady_clock::now(); r = vk_pipe_make(k, *p); vk_warm_new(p->hash, k); vk_warm_us += (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(); vk_warm_late++; } q = r; }
         if (!q) return false;
         if (q != c.pipe) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, q); c.pipe = q; }
         c.key = k; c.key_ok = true;
@@ -1247,6 +1354,7 @@ static bool vkb_init(HWND h) {
     { VkClearColorValue k{}; k.float32[3] = 1.0f; VkImageSubresourceRange q{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}; vkCmdClearColorImage(vk_xfer(), vk_none.img, VK_IMAGE_LAYOUT_GENERAL, &k, 1, &q); vc->wrote = true; }
     vk_tex_make(vk_none_ms, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, vk_samples_for(4)); vk_none_ms.made = 1;
     if (!gfx_load(vkb_proc)) { vk_close(); return false; }
+    vk_warm_open();
     vk_clr_prog = gl_program("#version 330 core\nvoid main(){ vec2 p = vec2((gl_VertexID & 1) * 4.0 - 1.0, (gl_VertexID >> 1) * 4.0 - 1.0); gl_Position = vec4(p, 0.0, 1.0); }\n",
                              "#version 330 core\nuniform vec4 c; out vec4 o; void main(){ o = c; }\n");
     if (!vk_clr_prog) { vk_close(); return false; }
@@ -1257,6 +1365,7 @@ static bool vkb_init(HWND h) {
 }
 static bool vkb_here() { if (!vk_tls) { vk_tls = vk_ctx_new(); printf("vk: grabacion propia para el hilo %lu\n", (unsigned long)GetCurrentThreadId()); } return true; }
 static void vkb_swap() { if (vk_tls && vk_tls->view) vk_present(vk_main);
+    vk_warm_tick();
     static int n = 0, logs = 0;
     if (++n == 600) { n = 0; if (logs++ < 30) { std::lock_guard<std::recursive_mutex> g(vk_mx); size_t k = 0; for (VCtx* c : vk_ctxs) k += c->slots.size(); printf("vk: %zu estados de dibujo, %zu listas de comandos, %zu por liberar\n", vk_pipes.size(), k, vk_trash.size()); } }
 }

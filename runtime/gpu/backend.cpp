@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <atomic>
+#include <algorithm>
 
 #define X(ret, nombre, args) T_##nombre nombre = nullptr;
 TTT_GL_FUNCS
@@ -20,7 +21,8 @@ bool gfx_load(void* (*proc)(const char*)) {
 
 // OpenGL stays last: it is the engine every PC falls back to
 extern const GfxBackend GFX_VULKAN;
-static const GfxBackend* const GFX_ALL[] = {&GFX_VULKAN, &GFX_OPENGL};
+#include "gpu/backend_cmp.h"
+static const GfxBackend* const GFX_ALL[] = {&GFX_VULKAN, &GFX_COMPARE, &GFX_OPENGL};
 static const GfxBackend* gfx = nullptr;
 static int gfx_vsync_early = -1;
 

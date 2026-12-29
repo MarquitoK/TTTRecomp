@@ -2200,7 +2200,7 @@ static const char* WAT_FS =
     "#version 330 core\n"
     "uniform sampler2D src; uniform sampler2D glow; uniform vec4 wr; uniform vec4 wa; uniform vec4 fb; uniform vec4 rad; uniform vec4 dirb; uniform vec4 imp; uniform vec4 afc; uniform float bk; uniform vec4 gwt; uniform vec4 guv[30]; out vec4 o;\n"
     "vec2 gv(int i){ vec4 v = guv[i >> 1]; return (i & 1) == 0 ? v.xy : v.zw; }\n"
-    "float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+    "float h(vec2 q){ uvec2 u = floatBitsToUint(q); uint k = (u.x*1597334673u) ^ (u.y*3812015801u); k ^= k >> 15; k *= 2246822519u; k ^= k >> 13; k *= 3266489917u; k ^= k >> 16; return float(k >> 8)/16777216.0; }\n"
     "float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f); return mix(mix(h(i), h(i + vec2(1.0, 0.0)), f.x), mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
     "float fbm(vec2 p){ float s = 0.0, a = 0.5; for(int i = 0; i < 3; i++){ s += a*n(p); p = p*2.03 + vec2(17.0, 9.0); a *= 0.5; } return s; }\n"
     "vec3 at(vec2 s){ s = clamp(s, wa.zw + 0.5, wa.zw + wr.xy - 0.5); return texture(src, s / vec2(textureSize(src, 0))).rgb; }\n"
