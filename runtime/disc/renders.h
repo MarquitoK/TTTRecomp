@@ -408,6 +408,12 @@ static int sys_of_menu(int n) {
     for (int s = 0; s < roster::ALL; s++) if (!roster::vanilla(s) && roster::menu_of(s) == n && roster::find(s)) return s;
     return -1;
 }
+static const uint8_t STORY_SYS[85] = {3, 4, 5, 6, 13, 14, 15, 16, 17, 18, 19, 21, 23, 25, 26, 27, 28, 29, 34, 35, 36, 37, 39, 40, 41, 42, 44, 45, 46, 47, 49, 50, 52, 53, 56, 73, 77, 79, 80, 82, 83, 84, 85,
+                                    86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 111, 112, 114, 116, 117, 133, 34, 35, 79, 79, 79, 99, 99, 99, 109, 109, 109, 99, 99, 99, 99};   // map character (halfword table 0x08A7F294) -> roster number, same HUD portrait
+static const uint16_t STORY_PAK[85] = {1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1079, 1081, 1082, 1085, 1086, 1087, 1088, 1083, 1084,
+                                       1090, 1091, 1092, 1093, 1095, 1094, 1089, 1096, 1097, 1098, 1102, 1104, 1105, 1106, 1103, 1107, 1108, 1111, 1110, 1109, 1112, 1113, 1114, 1115, 1116, 1136, 1117, 1118, 1119,
+                                       1120, 1121, 1126, 1127, 1128, 1129, 1122, 1130, 1131, 1132, 1133, 1134, 1135, 1078, 1080, 1099, 1100, 1101, 1137, 1138, 1139, 1123, 1124, 1125, 1136, 1137, 1138, 1139};   // PACKFILE entry of its sm_obj container
+static std::map<std::string, int> storykeys;   // story map container -> sysid: its HUD portraits are the battle ones
 static void colkeys_make() {
     colkeys_ok = true;
     auto add = [&](int s, size_t first) {
@@ -425,7 +431,13 @@ static void colkeys_make() {
         if (k >= 0) add(s, COL_MODEL - 1 + 5 * (size_t)k);
         else if (ro_first != (size_t)-1 && roster::find(s) && roster::rank(s) >= 0) add(s, ro_first + (roster::model_entry(roster::rank(s)) - roster::MODEL_BASE));
     }
-    printf("render: %d contenedores de color conocidos para los HUD\n", (int)colkeys.size());
+    for (int i = 0; i < 85; i++) {
+        if (STORY_PAK[i] >= disc_pk.size()) continue;
+        const PkEntry& x = disc_pk[STORY_PAK[i]];
+        std::string ck = lower(x.folder || !ends_with(lower(x.fpath), ".pak") ? x.key : x.fpath.substr(0, x.fpath.size() - 4));
+        if (ck.find("sm_obj_") != std::string::npos) storykeys[ck] = STORY_SYS[i];
+    }
+    printf("render: %d contenedores de color y %d del mapa de historia conocidos para los HUD\n", (int)colkeys.size(), (int)storykeys.size());
 }
 static Ov classify(uint32_t id) {
     TexPng& t = tex_reg[id - 1];
@@ -455,8 +467,9 @@ static Ov classify(uint32_t id) {
         if (dp != std::string::npos) ck.erase(dp, 4);
         auto it = colkeys.find(ck);
         if (it != colkeys.end()) { o.s = it->second.first; o.c = it->second.second + (dp != std::string::npos ? DMG : 0); o.kind = ends(k, "045_hud_1.rhg") ? 3 : ends(k, "047_hud_2.rhg") ? 4 : 5; }
+        else if (!ends(k, "049_hud_clash.rhg")) { auto m = storykeys.find(ck); if (m != storykeys.end()) { o.s = m->second; o.page = 1; o.kind = ends(k, "045_hud_1.rhg") ? 3 : 4; } }
         static int logs = 0;
-        if (it == colkeys.end() && logs++ < 4) printf("render: HUD sin personaje conocido: %s\n", t.pak.c_str());
+        if (o.kind < 0 && it == colkeys.end() && logs++ < 4) printf("render: HUD sin personaje conocido: %s\n", t.pak.c_str());
     }
     static int hl = 0;
     if (k.find("/1_p") != std::string::npos && (k.find("hud") != std::string::npos || r.find("hud") != std::string::npos) && hl++ < 40)
@@ -1146,7 +1159,7 @@ static TexPng* hud1_orig(int s, int col) {
             for (uint32_t i = 1; i <= tex_reg.size(); i++) {
                 if (!ends_with(lower(tex_reg[i - 1].pak), "/1_p/045_hud_1.rhg")) continue;
                 gr::Ov o = gr::classify(i);
-                if (o.kind == 3 && o.s >= 0 && o.c < gr::DMG) ids.emplace(o.s * 64 + (o.c & 63), i);
+                if (o.kind == 3 && !o.page && o.s >= 0 && o.c < gr::DMG) ids.emplace(o.s * 64 + (o.c & 63), i);
             }
         }
         for (int c : {col, 0}) { auto it = ids.find(s * 64 + (c & 63)); if (it != ids.end()) { id = it->second; break; } }
@@ -1167,6 +1180,15 @@ bool psp_hud1_face(int menu, int col, std::vector<uint32_t>& px, int* w, int* h)
         if (t->psp) for (auto& p : px) { uint32_t a = (p >> 24) * 2; p = (p & 0x00FFFFFFu) | ((a > 255 ? 255 : a) << 24); }
         return true;
     }
+    px = g->px; *w = g->w; *h = g->h;
+    return true;
+}
+int psp_story_sys(int ch) { return ch < 0 || ch >= 85 ? -1 : gr::STORY_SYS[ch]; }
+// story map with the BT3 bars: the portrait of a character from its generated render, without TTT's shape
+bool psp_hud_face_raw(int s, std::vector<uint32_t>& px, int* w, int* h) {
+    int q = gr::on_q();
+    auto g = q > 0 && s >= 0 && gr::have(s, 0, q) ? hud_raw(q, s, 0, gr::K_HUD1, false) : nullptr;
+    if (!g || g->w < 2 || g->h < 2) return false;
     px = g->px; *w = g->w; *h = g->h;
     return true;
 }

@@ -2307,6 +2307,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A0A0A0u) { sm_cursor(c, orig); return; }
     if (dir == 0x08A05634u) { if (!mp_stage_draw(c)) orig(c); return; }
     if (dir == 0x089FA64Cu) { if (!mz_help(c)) orig(c); return; }
+    if (dir >= 0x08AD3C94u && dir <= 0x08AD6310u && shu_hud_wrap(dir, c, orig)) return;
     if (s60_wrap(dir, c, orig)) return;
     if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); bm_tick(c); sw_tick(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); db_tick(c); ip_trace(c); psp_mod_code_frame(c); }
     if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); db_draw(c); orig(c); return; }

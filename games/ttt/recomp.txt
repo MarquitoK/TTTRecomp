@@ -136,6 +136,7 @@
 [ovl_wrappers]
 7_7 0x08A82B1C                    # credits player update: skip the intro credits (option)
 13933_366D 0x08A87B54 0x08A87BAC 0x08A84694  # story field: update, draw, camera (story60.inc)
+13933_366D 0x08AD49C0 0x08AD4E74 0x08AD3C94 0x08AD6310  # story field HUD: load, delete, life bar draw, draw (story_hud.inc)
 17_11 0x08A81DC0 0x08A83508 0x08A83554 0x08A836F0  # main menu: input, wheel rotation, list load, list unload (Character Reference item)
 21_15 0x08A90930 0x08A8F1C4 0x08A8F450 0x08A8F7A0 0x08A8FB70 0x08A8FC08 0x08A8FE70 0x08A8FFC4  # Options audio page: init, selection, music bar, input, open, close, update, draw
 24_18 0x08A822E8 0x08A82578 0x08A82F74 0x08A83638  # Free battle mode menu (item 90): W update, setup, page callback, free

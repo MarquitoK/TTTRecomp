@@ -415,10 +415,14 @@ static void sz_face_make(int slot, int side, int key, int s, int c) {
 }
 static const BhTex* sz_face_tex(int slot, int side, uint32_t f, bool white) {
     SzFace& F = sz_face[slot];
-    uint32_t m = psp_l32(f + 0x9D0);
-    if (!guest_ptr(m)) return nullptr;
-    m += 0xA8u * psp_l32(f + 8);
-    int s = (int)psp_l32(m + 0xC), c = (int)psp_l32(m + 0x10) + (psp_l8(f + 0x1A58) ? 64 : 0), key = (s & 0xFFFF) << 8 | (c & 0xFF);   // + 64: damaged level 2 costume (renders.h)
+    int s = shu_v.s, c = 0;
+    if (!shu_v.on) {
+        uint32_t m = psp_l32(f + 0x9D0);
+        if (!guest_ptr(m)) return nullptr;
+        m += 0xA8u * psp_l32(f + 8);
+        s = (int)psp_l32(m + 0xC); c = (int)psp_l32(m + 0x10) + (psp_l8(f + 0x1A58) ? 64 : 0);
+    } else if (s < 0) return nullptr;
+    int key = (s & 0xFFFF) << 8 | (c & 0xFF);   // + 64: damaged level 2 costume (renders.h)
     if (key != F.key) { F.key = key; F.have = false; BH_LATE("hilo del retrato", "", std::thread(sz_face_make, slot, side, key, s, c).detach()); }
     if (!F.have) {
         std::unique_lock<std::mutex> g(sz_fmx, std::try_to_lock);
@@ -515,14 +519,18 @@ static void sz_team(const Ctx& c, uint32_t f, int side);
 static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
     HUD_COST("hud sz: panel");
     SzData d;
-    d.hp = std::max(0, (int)psp_l32(f + 0x1A34));
-    d.ki = std::max(0, (int)psp_l32(f + 0x1A40));
-    d.spark = psp_l8(f + 0xDDB) != 0;
-    d.energy = std::max(0, cl_energy(c, f));
-    d.senzu = sz_senzu[side];
+    const bool st = shu_v.on;
+    if (st) { d.hp = shu_v.hp; d.ki = shu_v.ki; d.energy = shu_v.en; d.senzu = shu_v.senzu; }
+    else {
+        d.hp = std::max(0, (int)psp_l32(f + 0x1A34));
+        d.ki = std::max(0, (int)psp_l32(f + 0x1A40));
+        d.spark = psp_l8(f + 0xDDB) != 0;
+        d.energy = std::max(0, cl_energy(c, f));
+        d.senzu = sz_senzu[side];
+        d.orange = std::max(0, (int)psp_l32(f + 0x1A54));
+        d.charging = psp_l32(f + 0x984) == 60;
+    }
     d.copy = dy != 0;
-    d.orange = std::max(0, (int)psp_l32(f + 0x1A54));
-    d.charging = psp_l32(f + 0x984) == 60;
     double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     SzSide& e = sz_sd[slot];
     int bars = (d.hp + 9999) / 10000, units = d.energy / 100000;
@@ -540,13 +548,13 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
     if (chg != e.chg) (chg ? e.con : e.coff) = now;
     if (units > e.units) { e.unit = now; if (units >= 5) e.mx = now; }
     for (int i = 0; i < 5; i++) { bool full = d.ki >= 20000 * (i + 1); if (full && e.cell[i] < 0) e.cell[i] = now; if (!full) e.cell[i] = -1; }
-    if (bh_phase() == 5) { if (e.hide < 0) e.hide = now; } else e.hide = -1;
+    if (!st && bh_phase() == 5) { if (e.hide < 0) e.hide = now; } else e.hide = -1;
     e.hp = d.hp; e.bars = bars; e.units = units; e.spk = d.spark; e.chg = chg;
     auto ago = [&](double t) { return t < 0 ? -1.0f : (float)(now - t); };
     d.now = (float)fmod(now, 3600.0); d.t_show = ago(e.t0); d.t_hit = ago(e.hit); d.t_spark = ago(e.son); d.t_unspark = ago(e.soff);
     d.t_charge = ago(e.con); d.t_uncharge = ago(e.coff); d.t_unit = ago(e.unit); d.t_max = ago(e.mx); d.t_break = ago(e.brk); d.t_hide = ago(e.hide);
     for (int i = 0; i < 5; i++) d.cell[i] = ago(e.cell[i]);
-    {   // status icons: TTT stat modifiers (BT3 BtlStat_GetMod), raised or lowered, packed left to right
+    if (!st) {   // status icons: TTT stat modifiers (BT3 BtlStat_GetMod), raised or lowered, packed left to right
         static const float BOUT = sz_alen("WBP_GRP_BuffIcon", "ANM_Out", 0.3667f);
         int v[4];
         for (int i = 0; i < 4; i++) v[i] = (int)hud_guest(c, 0x089128B4u, f, (uint32_t)i, 0xFFFFFFFFu);
@@ -568,15 +576,15 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
     d.trail = std::max((int)d.hp, (int)e.tr);
     d.kitrail = std::max((int)d.ki, bh_ki_shown[bh_pn]);
     {
-        uint32_t mm = psp_l32(f + 0x9D0);
-        int ck = -1;
-        uint32_t ent = psp_l32(0x08B61178u + 4 * psp_l32(f + 0x2C));   // the name follows the loaded character (entity +8), not the member entry
+        uint32_t mm = st ? 0 : psp_l32(f + 0x9D0);
+        int ck = st ? 0x40000000 | (shu_v.s & 0xFFFF) : -1;
+        uint32_t ent = st ? 0 : psp_l32(0x08B61178u + 4 * psp_l32(f + 0x2C));   // the name follows the loaded character (entity +8), not the member entry
         if (guest_ptr(mm) && guest_ptr(ent)) { mm += 0xA8u * psp_l32(f + 8); ck = (int)(psp_l32(ent + 8) & 0xFFFF) << 8 | (int)(psp_l32(mm + 0x10) & 0xFF) | (int)((gb_name_of(f) + 1u) & 0x7Fu) << 24; }
         SzName& N = sz_nm[slot];
         if (ck != N.key) {
             N.key = ck; N.have = false;
-            bool player;
-            uint32_t str = nm_text(c, f, &player);
+            bool player = false;
+            uint32_t str = st ? shu_v.name : nm_text(c, f, &player);
             BH_LATE("hilo del nombre", "", std::thread(sz_name_make, slot, ck, str && (player || nm_want()) ? sz_utf8(str) : std::string()).detach());
         }
         sz_name_poll(slot);
@@ -595,6 +603,7 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
         }
     }
     if (dy != 0) for (auto& it : items) for (int k = 0; k < 4; k++) it.y[k] += dy;
+    if (bh_dx != 0) for (auto& it : items) for (int k = 0; k < 4; k++) it.x[k] += bh_dx;
     static int logs = 0, miss = 0;
     if (logs < 4) { logs++; printf("hud sz: panel %d barra %d con %d piezas (vida %d ki %d energia %d semillas %d)\n", side, slot, (int)items.size(), (int)d.hp, (int)d.ki, (int)d.energy, (int)d.senzu); }
     static bool lspk[4], lchg[4];
@@ -608,7 +617,7 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
         if (it.tex[0] == '@') {
             if (it.tex == "@facew") continue;   // no white flash on hits (SZ has none)
             const BhTex* t = it.tex == "@name" ? (sz_nm[slot].t.a ? &sz_nm[slot].t : nullptr) : sz_face_tex(slot, side, f, it.tex == "@facew");
-            float kt = t && it.tex != "@name" ? kai_tint(f) : 0.0f;
+            float kt = t && !st && it.tex != "@name" ? kai_tint(f) : 0.0f;
             if (kt > 0) {   // Kaio-ken red over the portrait
                 SzItem m = it; m.g *= 1.0f - 0.8f * kt; m.b *= 1.0f - 0.8f * kt; sz_quad(t, m);
                 m = it; m.r *= std::min(1.0f, 0.55f * kt); m.g = m.b = 0; m.add = true; sz_quad(t, m);
@@ -621,7 +630,7 @@ static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy) {
         else if (miss++ < 8) printf("hud sz: falta la textura %s\n", it.tex.c_str());
     }
     bh_end();
-    if (dy == 0) sz_team(c, f, side);
+    if (dy == 0 && !st) sz_team(c, f, side);
 }
 
 // PD team panel with SZ bars (WBP_Rep_TeamGauge + WBP_Rep_TeamSet): the switch timer beside the energy digit (BT3 switch gauge, one per

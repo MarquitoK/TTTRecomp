@@ -14,6 +14,7 @@ static bool bh_on = false, bh_sz = false, bh_views = false;   // bh_views: split
 static int bh_vpass = -1, bh_lay = 0;   // bh_lay: split layout of the battle (0, 2 or 4 views)   // HUD pass being walked: -1 full screen, >= 0 a player's view
    // bh_sz: the port-drawn HUD is the SZ one (mod sz_hud)
 static int sz_senzu[2] = {-1, -1};
+static struct { bool on = false; int hp = 0, hpm = 0, ki = 0, en = 0, senzu = -1, s = -1; uint32_t name = 0; } shu_v;   // story map (story_hud.inc): values of the bar being drawn, there is no battle fighter
 static bool sz_load();
 static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy);
 static const float SZ_BOT = 210;   // screen y offset of the SZ bottom copies: without energy and senzu the portrait mask ends at 61.2, about 1 px above the edge
