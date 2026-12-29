@@ -21,7 +21,7 @@
 
 struct VkTex {
     VkImage img = VK_NULL_HANDLE; VmaAllocation mem = nullptr;
-    VkImageView view = VK_NULL_HANDLE, att = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE, att = VK_NULL_HANDLE; uint64_t vser = 0;   // vser: number of the view, never repeated
     VkFormat fmt = VK_FORMAT_UNDEFINED;
     int w = 0, h = 0, levels = 0, made = 0, samples = 1;
     bool depth = false;
@@ -45,7 +45,7 @@ struct VkProg {
     SpvProgram r;
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
     VkDescriptorSetLayout sl = VK_NULL_HANDLE; VkPipelineLayout pl = VK_NULL_HANDLE;
-    std::vector<uint8_t> block; std::vector<int> unit;
+    std::vector<uint8_t> block; std::vector<int> unit; uint32_t ugen = 1; bool bufs = false;   // ugen: changes of unit
     std::vector<std::pair<int, int>> loc;   // location -> uniform (or -1 - sampler), element
     uint32_t gen = 1;
     uint64_t hash = 0; int busy = 0;   // hash of the sources; busy: draw states being prepared by the helper threads
@@ -71,6 +71,9 @@ static VkSlots<VkTex> vt_tex, vt_rb;
 static VkSlots<VkBuf> vt_buf;
 static VkSlots<VkVao> vt_vao;
 static VkSlots<VkFbo> vt_fbo;
+struct VkSlot;
+struct VkQuery { VkSlot* in = nullptr; uint64_t t[2] = {0, 0}; int left = 0; bool span = false; };
+static VkSlots<VkQuery> vt_q;
 static VkSlots<VkShad> vt_sh;
 static VkSlots<VkProg> vt_prog;
 static std::atomic<uint32_t> vk_gen{1};
@@ -110,7 +113,8 @@ struct VkSlot {
     std::vector<VkDescriptorPool> dp; size_t dpi = 0;
     std::vector<VkChunk> up; size_t upi = 0;
     std::unordered_map<uint64_t, VkDescriptorSet> sets;
-    std::atomic<uint64_t> begun{0}; bool flying = false;   // begun: epoch when recording started, 0 = nothing pending
+    VkQueryPool qp = VK_NULL_HANDLE; std::vector<std::pair<GLuint, int>> marks;   // timestamps written here: query, start or end
+    uint64_t ticket = 0; std::atomic<uint64_t> begun{0}; bool flying = false;   // begun: epoch when recording started, 0 = nothing pending
 };
 struct VkView { HWND h = nullptr; VkSurfaceKHR surf = VK_NULL_HANDLE; VkSwapchainKHR sc = VK_NULL_HANDLE; std::vector<VkImage> img; std::vector<VkSemaphore> done; int w = 0, h_ = 0; GLuint tex = 0, fbo = 0; int mode = -1; };
 struct VCtx {
@@ -122,13 +126,68 @@ struct VCtx {
     VkDescriptorSet set = VK_NULL_HANDLE; VkPipelineLayout set_pl = VK_NULL_HANDLE; uint32_t set_off = 0;
     GLuint u_prog = 0; uint32_t u_gen = 0, u_off = 0; VkBuffer u_buf = VK_NULL_HANDLE; VkSlot* u_slot = nullptr;
     VkView* view = nullptr;
+    GLuint query = 0;
+    uint32_t tgen = 1;   // changes of the bound textures
+    struct { VkSlot* slot = nullptr; GLuint prog = 0; uint32_t tgen = 0, ugen = 0, xgen = 0; VkBuffer ubuf = VK_NULL_HANDLE; } last;   // what c.set was built from
+    std::unordered_map<uint64_t, VkDescriptorSet> sets; std::vector<VkDescriptorPool> dp; uint32_t vgen = 0;   // sets kept between frames, keyed by view number: a set of a deleted view is never found again
 };
+static std::atomic<uint32_t> vk_xgen{1}, vk_vgen{1};   // changes of any sampler or view; program layouts that went away
 static std::recursive_mutex vk_mx;   // tables, garbage, pipelines
 static std::mutex vk_qmx;            // queue
-static thread_local VCtx* vk_tls = nullptr;
+// submits go to the card from a helper thread, in order: the driver spends a good part of the frame in them
+struct VkSend { VkCommandBuffer cmd; VkFence fence; VkSemaphore wait, signal; };
+struct VkSender { std::mutex mx; std::condition_variable cv, done; std::deque<VkSend> q; uint64_t in = 0; std::atomic<uint64_t> out{0}; int waiting = 0; bool on = false, asleep = false; };
+static VkSender& vk_send = *new VkSender;   // never destroyed: the thread may outlive the statics at exit
+// cycles spent per kind of work (TTT_BENCHMARK or TTT_VK_PROF=1)
+enum { VP_DRAW, VP_PASS, VP_PIPE, VP_SET, VP_COPY, VP_BUF, VP_TEX, VP_SEND, VP_WAIT, VP_CARD, VP_N };
+static const char* const VP_NAME[VP_N] = {"dibujos", "pases", "estados", "texturas de cada dibujo", "copias", "vertices", "subidas de texturas", "cerrar envio", "esperas", "envio (hilo aparte)"};
+static std::atomic<uint64_t> vp_t[VP_N], vp_n[VP_N], vp_sets, vp_flush, vp_ub;
+static const bool vp_on = [] { const char* a = getenv("TTT_VK_PROF"); const char* b = getenv("TTT_BENCHMARK"); return a && *a ? *a != '0' : b && *b && *b != '0'; }();
+struct VkCount { int k; uint64_t t; VkCount(int k) : k(k), t(vp_on ? __rdtsc() : 0) {} ~VkCount() { if (vp_on) { vp_t[k].fetch_add(__rdtsc() - t, std::memory_order_relaxed); vp_n[k].fetch_add(1, std::memory_order_relaxed); } } };
+static void vk_send_thread() {
+    std::unique_lock<std::mutex> l(vk_send.mx);
+    for (;;) {
+        while (vk_send.q.empty()) { vk_send.asleep = true; vk_send.cv.wait(l); }
+        vk_send.asleep = false;
+        VkSend s = vk_send.q.front(); vk_send.q.pop_front();
+        l.unlock();
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkPipelineStageFlags st = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        si.commandBufferCount = 1; si.pCommandBuffers = &s.cmd;
+        if (s.wait) { si.waitSemaphoreCount = 1; si.pWaitSemaphores = &s.wait; si.pWaitDstStageMask = &st; }
+        if (s.signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s.signal; }
+        VkResult r;
+        { VkCount t(VP_CARD); vkEndCommandBuffer(s.cmd); std::lock_guard<std::mutex> g(vk_qmx); r = vkQueueSubmit(vk_queue, 1, &si, s.fence); }
+        if (r != VK_SUCCESS) { static int n = 0; if (n++ < 5) printf("vk: envio fallido (%d)\n", (int)r); }
+        l.lock();
+        vk_send.out++;
+        if (vk_send.waiting) vk_send.done.notify_all();
+    }
+}
+static void vk_sent(uint64_t ticket) {   // until that submit is in the queue of the card
+    if (vk_send.out.load(std::memory_order_acquire) >= ticket) return;
+    std::unique_lock<std::mutex> l(vk_send.mx);
+    vk_send.waiting++; vk_send.done.wait(l, [&] { return vk_send.out.load() >= ticket; }); vk_send.waiting--;
+}
+static void vk_idle() {
+    uint64_t n; { std::lock_guard<std::mutex> l(vk_send.mx); n = vk_send.in; }
+    vk_sent(n);
+    std::lock_guard<std::mutex> g(vk_qmx); vkDeviceWaitIdle(vk_dev);
+}
+static inline bool vk_slot_done(VkSlot* s) { return vk_send.out.load(std::memory_order_acquire) >= s->ticket && vkGetFenceStatus(vk_dev, s->fence) == VK_SUCCESS; }
+static void vk_slot_wait(VkSlot* s) { VkCount t(VP_WAIT); vk_sent(s->ticket); vkWaitForFences(vk_dev, 1, &s->fence, VK_TRUE, UINT64_MAX); }
+#ifdef _WIN32   // thread_local costs a function call on MinGW and this is read on every call: a slot of the thread block instead
+static const DWORD vk_tlsi = TlsAlloc();
+static inline VCtx* vk_tls_get() { return vk_tlsi < 64 ? (VCtx*)__readgsqword(0x1480 + vk_tlsi * 8) : (VCtx*)TlsGetValue(vk_tlsi); }
+static inline void vk_tls_set(VCtx* c) { TlsSetValue(vk_tlsi, c); }
+#else
+static thread_local VCtx* vk_tls_v = nullptr;
+static inline VCtx* vk_tls_get() { return vk_tls_v; }
+static inline void vk_tls_set(VCtx* c) { vk_tls_v = c; }
+#endif
 static std::vector<VCtx*> vk_ctxs;
 static VCtx* vk_ctx_new() { VCtx* c = new VCtx(); std::lock_guard<std::recursive_mutex> g(vk_mx); vk_ctxs.push_back(c); return c; }
-static inline VCtx* vk_ctx() { if (!vk_tls) vk_tls = vk_ctx_new(); return vk_tls; }
+static inline VCtx* vk_ctx() { VCtx* c = vk_tls_get(); if (!c) { c = vk_ctx_new(); vk_tls_set(c); } return c; }
 #define vc vk_ctx()
 static std::atomic<uint64_t> vk_epoch{1};
 struct VkTrash { uint64_t at; std::function<void()> fn; };
@@ -141,7 +200,7 @@ static uint64_t vk_oldest() {
     for (VCtx* c : vk_ctxs) for (VkSlot* s : c->slots) {
         uint64_t b = s->begun.load();
         if (!b) continue;
-        if (s->flying && vkGetFenceStatus(vk_dev, s->fence) == VK_SUCCESS) continue;
+        if (s->flying && vk_slot_done(s)) continue;
         m = std::min(m, b);
     }
     return m;
@@ -158,7 +217,16 @@ static void vk_sweep() {
     vk_trash.erase(vk_trash.begin(), vk_trash.begin() + n);
 }
 
+static const uint32_t VK_MARKS = 4096;
+static void vk_marks_read(VkSlot* s) {   // the commands of the slot are finished
+    if (s->marks.empty()) return;
+    std::vector<uint64_t> v(s->marks.size());
+    bool ok = vkGetQueryPoolResults(vk_dev, s->qp, 0, (uint32_t)v.size(), v.size() * 8, v.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    for (size_t i = 0; i < v.size(); i++) if (VkQuery* q = vt_q.get(s->marks[i].first)) { q->t[s->marks[i].second] = ok ? (uint64_t)((double)v[i] * vk_tick) : 0; if (q->left > 0) q->left--; if (q->in == s) q->in = nullptr; }
+    s->marks.clear();
+}
 static void vk_slot_reset(VkSlot* s) {
+    vk_marks_read(s);
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     vkResetFences(vk_dev, 1, &s->fence);
     vkResetCommandPool(vk_dev, s->pool, 0);
@@ -187,7 +255,7 @@ static VkCommandBuffer vk_cmd() {
     VCtx& c = *vc;
     if (c.cur) return c.cur->cmd;
     VkSlot* s = nullptr;
-    for (VkSlot* q : c.slots) if (!q->begun || (q->flying && vkGetFenceStatus(vk_dev, q->fence) == VK_SUCCESS)) { s = q; break; }
+    for (VkSlot* q : c.slots) if (!q->begun || (q->flying && vk_slot_done(q))) { s = q; break; }
     if (!s && c.slots.size() < 24) {
         s = vk_slot_new();
         std::lock_guard<std::recursive_mutex> g(vk_mx);
@@ -196,12 +264,13 @@ static VkCommandBuffer vk_cmd() {
     if (!s) {
         s = c.slots[0];
         for (VkSlot* q : c.slots) if (q->begun < s->begun) s = q;
-        vkWaitForFences(vk_dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
+        vk_slot_wait(s);
     }
     vk_slot_reset(s);
     s->begun = vk_epoch.load();
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(s->cmd, &bi);
+    if (s->qp) vkCmdResetQueryPool(s->cmd, s->qp, 0, VK_MARKS);
     c.cur = s; c.pass = false; c.wrote = true; c.pipe = VK_NULL_HANDLE; c.key_ok = false; c.dyn_ok = false; c.set = VK_NULL_HANDLE; c.u_slot = nullptr;
     return s->cmd;
 }
@@ -216,26 +285,25 @@ static VkCommandBuffer vk_xfer() {
 static bool vk_submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE) {
     VCtx& c = *vc;
     if (!c.cur) return true;
+    VkCount cn(VP_SEND);
     vk_pass_end();
     VkSlot* s = c.cur;
-    vkEndCommandBuffer(s->cmd);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    VkPipelineStageFlags st = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    si.commandBufferCount = 1; si.pCommandBuffers = &s->cmd;
-    if (wait) { si.waitSemaphoreCount = 1; si.pWaitSemaphores = &wait; si.pWaitDstStageMask = &st; }
-    if (signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &signal; }
-    VkResult r;
-    { std::lock_guard<std::mutex> g(vk_qmx); r = vkQueueSubmit(vk_queue, 1, &si, s->fence); }
-    if (r != VK_SUCCESS) { static int n = 0; if (n++ < 5) printf("vk: envio fallido (%d)\n", (int)r); }
-    { std::lock_guard<std::recursive_mutex> g(vk_mx); s->flying = true; }
+    bool wake;
+    {
+        std::lock_guard<std::recursive_mutex> g(vk_mx); std::lock_guard<std::mutex> l(vk_send.mx);
+        if (!vk_send.on) { vk_send.on = true; std::thread(vk_send_thread).detach(); }
+        s->ticket = ++vk_send.in; s->flying = true;
+        vk_send.q.push_back({s->cmd, s->fence, wait, signal}); wake = vk_send.asleep;
+    }
+    if (wake) vk_send.cv.notify_one();
     c.cur = nullptr;
     vk_sweep();
-    return r == VK_SUCCESS;
+    return true;
 }
 static void vk_submit_wait() {
     vk_cmd();
     VkSlot* s = vc->cur;
-    if (vk_submit()) vkWaitForFences(vk_dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    if (vk_submit()) vk_slot_wait(s);
 }
 struct VkRoom { VkBuffer b; VkDeviceSize off; uint8_t* p; };
 static VkRoom vk_room(VkDeviceSize n, VkDeviceSize align) {
@@ -270,6 +338,7 @@ static VkFormat vk_format(GLint f) {
 static void vk_tex_drop(VkTex& t) {
     if (!t.img) return;
     VkImage i = t.img; VmaAllocation m = t.mem; VkImageView a = t.view, b = t.att;
+    vk_xgen++;
     vk_later([=] { if (a) vkDestroyImageView(vk_dev, a, nullptr); if (b) vkDestroyImageView(vk_dev, b, nullptr); vmaDestroyImage(vk_vma, i, m); });
     t.img = VK_NULL_HANDLE; t.view = t.att = VK_NULL_HANDLE; t.gen = 0;
 }
@@ -282,7 +351,7 @@ static VkImageView vk_view(const VkTex& t, VkImageAspectFlags as, int levels) {
 }
 static bool vk_tex_make(VkTex& t, VkFormat f, int w, int h, int levels, int samples) {
     VkTex old = t;
-    t.img = VK_NULL_HANDLE; t.view = t.att = VK_NULL_HANDLE;
+    t.img = VK_NULL_HANDLE; t.view = t.att = VK_NULL_HANDLE; vk_xgen++;
     t.fmt = f; t.w = w; t.h = h; t.levels = levels; t.samples = samples; t.depth = f == vk_depth_fmt;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = f; ii.extent = {(uint32_t)w, (uint32_t)h, 1}; ii.mipLevels = levels; ii.arrayLayers = 1;
@@ -315,12 +384,12 @@ static bool vk_tex_make(VkTex& t, VkFormat f, int w, int h, int levels, int samp
     return true;
 }
 static VkImageView vk_tex_view(VkTex& t) {
-    if (!t.view) t.view = vk_view(t, t.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, std::max(1, std::min(t.made ? t.made : 1, t.maxl + 1)));
+    if (!t.view) { static std::atomic<uint64_t> n{0}; t.view = vk_view(t, t.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, std::max(1, std::min(t.made ? t.made : 1, t.maxl + 1))); t.vser = ++n; }
     return t.view;
 }
 static void vk_view_dirty(VkTex& t) {
     if (!t.view) return;
-    VkImageView v = t.view; t.view = VK_NULL_HANDLE;
+    VkImageView v = t.view; t.view = VK_NULL_HANDLE; vk_xgen++;
     vk_later([=] { vkDestroyImageView(vk_dev, v, nullptr); });
 }
 static VkSampler vk_sampler(VkTex& t) {
@@ -398,9 +467,9 @@ static void __stdcall v_glDeleteTextures(GLsizei n, const GLuint* o) {
         if (t) { vk_tex_drop(*t); vk_later([t] { delete t; }); }
     }
 }
-static void __stdcall v_glBindTexture(GLenum t, GLuint i) { vk_units(t)[vc->s.at] = i; }
+static void __stdcall v_glBindTexture(GLenum t, GLuint i) { GLuint& u = vk_units(t)[vc->s.at]; if (u != i) { u = i; vc->tgen++; } }
 static void __stdcall v_glActiveTexture(GLenum u) { int i = (int)(u - GL_TEXTURE0); if (i >= 0 && i < 48) vc->s.at = i; }
-static void __stdcall v_glTexImage2D(GLenum tg, GLint l, GLint inf, GLsizei w, GLsizei h, GLint, GLenum fmt, GLenum type, const void* px) {
+static void __stdcall v_glTexImage2D(GLenum tg, GLint l, GLint inf, GLsizei w, GLsizei h, GLint, GLenum fmt, GLenum type, const void* px) { VkCount cn_(VP_TEX);
     VkTex* t = vk_bound(tg);
     if (!t || w <= 0 || h <= 0) return;
     VkFormat f = vk_format(inf);
@@ -417,7 +486,7 @@ static void __stdcall v_glTexImage2D(GLenum tg, GLint l, GLint inf, GLsizei w, G
     }
     vk_tex_put(*t, l, 0, 0, w, h, fmt, type, px);
 }
-static void __stdcall v_glTexSubImage2D(GLenum tg, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void* px) {
+static void __stdcall v_glTexSubImage2D(GLenum tg, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void* px) { VkCount cn_(VP_TEX);
     VkTex* t = vk_bound(tg);
     if (!t || !t->img || l >= t->levels || x < 0 || y < 0 || x + w > std::max(1, t->w >> l) || y + h > std::max(1, t->h >> l)) return;
     vk_tex_put(*t, l, x, y, w, h, fmt, type, px);
@@ -430,22 +499,23 @@ static void __stdcall v_glTexImage2DMultisample(GLenum tg, GLsizei n, GLenum f, 
 }
 static void __stdcall v_glTexParameteri(GLenum tg, GLenum p, GLint v) {
     VkTex* t = vk_bound(tg); if (!t) return;
+    auto set = [&](auto& f) { if (f == (std::decay_t<decltype(f)>)v) return false; f = (std::decay_t<decltype(f)>)v; return true; };
     switch (p) {
-    case GL_TEXTURE_MIN_FILTER: t->minf = v; break;
-    case GL_TEXTURE_MAG_FILTER: t->magf = v; break;
-    case GL_TEXTURE_WRAP_S: t->wraps = v; break;
-    case GL_TEXTURE_WRAP_T: t->wrapt = v; break;
+    case GL_TEXTURE_MIN_FILTER: if (!set(t->minf)) return; break;
+    case GL_TEXTURE_MAG_FILTER: if (!set(t->magf)) return; break;
+    case GL_TEXTURE_WRAP_S: if (!set(t->wraps)) return; break;
+    case GL_TEXTURE_WRAP_T: if (!set(t->wrapt)) return; break;
     case GL_TEXTURE_MAX_LEVEL: if (t->maxl != v) { t->maxl = v; vk_view_dirty(*t); } return;
     default: return;
     }
-    t->smp = VK_NULL_HANDLE;
+    t->smp = VK_NULL_HANDLE; vk_xgen++;
 }
 static void __stdcall v_glTexParameterf(GLenum tg, GLenum p, GLfloat v) {
     VkTex* t = vk_bound(tg); if (!t) return;
     if (p == GL_TEXTURE_MAX_ANISOTROPY_EXT) t->aniso = v; else if (p == GL_TEXTURE_LOD_BIAS) t->bias = v; else { v_glTexParameteri(tg, p, (GLint)v); return; }
-    t->smp = VK_NULL_HANDLE;
+    t->smp = VK_NULL_HANDLE; vk_xgen++;
 }
-static void __stdcall v_glGenerateMipmap(GLenum tg) {
+static void __stdcall v_glGenerateMipmap(GLenum tg) { VkCount cn_(VP_COPY);
     VkTex* t = vk_bound(tg);
     if (!t || !t->img || t->depth) return;
     int n = vk_chain(t->w, t->h);
@@ -489,13 +559,13 @@ static void __stdcall v_glDeleteBuffers(GLsizei n, const GLuint* o) {
     }
 }
 static void __stdcall v_glBindBuffer(GLenum t, GLuint i) { if (t == GL_ARRAY_BUFFER) vc->s.abuf = i; else if (t == GL_ELEMENT_ARRAY_BUFFER) { VkVao* v = vt_vao.get(vc->s.vao); if (v) v->ibo = i; } else if (t == 0x8C2A) vc->s.tbuf = i; else if (t == 0x8F36) vc->s.crbuf = i; }
-static void __stdcall v_glBufferData(GLenum t, GLsizeiptr n, const void* p, GLenum) {
+static void __stdcall v_glBufferData(GLenum t, GLsizeiptr n, const void* p, GLenum) { VkCount cn_(VP_BUF);
     VkBuf* b = vk_buf_bound(t); if (!b) return;
     if (!b->cur.b || b->used || b->cur.cap < (VkDeviceSize)n) vk_buf_new(*b, (VkDeviceSize)std::max<GLsizeiptr>(n, 1));
     b->size = (VkDeviceSize)n;
     if (p && b->cur.map) memcpy(b->cur.map, p, (size_t)n);
 }
-static void __stdcall v_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, const void* p) {
+static void __stdcall v_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, const void* p) { VkCount cn_(VP_BUF);
     VkBuf* b = vk_buf_bound(t);
     if (!b || !b->cur.map || o < 0 || (VkDeviceSize)(o + n) > b->size) return;
     if (b->used) { VkBufMem was = b->cur; vk_buf_new(*b, b->size); if (b->cur.b != was.b && b->cur.map) memcpy(b->cur.map, was.map, (size_t)b->size); }
@@ -517,7 +587,7 @@ static void __stdcall v_glVertexAttribPointer(GLuint i, GLint n, GLenum type, GL
 static void __stdcall v_glTexBuffer(GLenum t, GLenum, GLuint b) { VkTex* x = vk_bound(t); if (x) x->tbuf = b; }
 static void __stdcall v_glVertexAttribIPointer(GLuint, GLint, GLenum, GLsizei, const void*) {}
 static void __stdcall v_glBindBufferRange(GLenum t, GLuint, GLuint b, GLintptr o, GLsizeiptr) { if (t == 0x8C8E) { vc->s.fbuf = b; vc->s.foff = o; } }
-static void __stdcall v_glCopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr n) {
+static void __stdcall v_glCopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr n) { VkCount cn_(VP_BUF);
     VkBuf *a = vk_buf_bound(rt), *b = vk_buf_bound(wt);
     if (!a || !b || !a->cur.b || !b->cur.b || n <= 0 || (VkDeviceSize)(ro + n) > a->size || (VkDeviceSize)(wo + n) > b->size) return;
     VkBufferCopy k{(VkDeviceSize)ro, (VkDeviceSize)wo, (VkDeviceSize)n};
@@ -582,6 +652,7 @@ static void __stdcall v_glLinkProgram(GLuint i) {
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = p->vs; ci.stage.pName = "main";
         if (vkCreateComputePipelines(vk_dev, vk_pcache, 1, &ci, nullptr, &p->cs) != VK_SUCCESS) { p->ok = false; p->log = "compute pipeline"; return; }
     }
+    for (auto& s : p->r.samplers) p->bufs |= s.buf;
     p->block.assign((size_t)std::max(p->r.block_size, 16), 0);
     p->unit.assign(p->r.samplers.empty() ? 0 : (size_t)(p->r.samplers.back().first + p->r.samplers.back().count), 0);
     for (size_t k = 0; k < p->r.uniforms.size(); k++) for (int e = 0; e < p->r.uniforms[k].count; e++) p->loc.push_back({(int)k, e});
@@ -607,7 +678,7 @@ static void __stdcall v_glDeleteProgram(GLuint i) {
         if (p->vs) vkDestroyShaderModule(vk_dev, p->vs, nullptr);
         if (p->fs) vkDestroyShaderModule(vk_dev, p->fs, nullptr);
         if (p->pl) vkDestroyPipelineLayout(vk_dev, p->pl, nullptr);
-        if (p->sl) vkDestroyDescriptorSetLayout(vk_dev, p->sl, nullptr);
+        if (p->sl) { vkDestroyDescriptorSetLayout(vk_dev, p->sl, nullptr); vk_vgen++; }
         delete p;
     });
 }
@@ -624,7 +695,7 @@ static GLint __stdcall v_glGetUniformLocation(GLuint i, const GLchar* n) {
 static void vk_uniform(VkProg* p, GLint l, const void* v, int bytes, int n, bool integer) {
     if (!p || l < 0 || (size_t)l >= p->loc.size()) return;
     int u = p->loc[l].first, e = p->loc[l].second;
-    if (u < 0) { if (integer) p->unit[p->r.samplers[-1 - u].first + e] = *(const GLint*)v; return; }
+    if (u < 0) { if (integer) { int& q = p->unit[p->r.samplers[-1 - u].first + e]; if (q != *(const GLint*)v) { q = *(const GLint*)v; p->ugen++; } } return; }
     const SpvUniform& q = p->r.uniforms[u];
     float cv;
     if (integer && q.type == GL_FLOAT) { cv = (float)*(const GLint*)v; v = &cv; }
@@ -660,6 +731,32 @@ static void vk_uniform_get(GLuint i, GLint l, void* o, bool integer) {
 }
 static void __stdcall v_glGetUniformfv(GLuint p, GLint l, GLfloat* o) { vk_uniform_get(p, l, o, false); }
 static void __stdcall v_glGetUniformiv(GLuint p, GLint l, GLint* o) { vk_uniform_get(p, l, o, true); }
+
+// ---- GPU times
+static void __stdcall v_glGenQueries(GLsizei n, GLuint* o) { std::lock_guard<std::recursive_mutex> g(vk_mx); for (int i = 0; i < n; i++) o[i] = vt_q.add(); }
+static void vk_mark(GLuint id, int part) {
+    VkQuery* q = vt_q.get(id); if (!q) return;
+    if (!part || !q->span) q->left = 0;
+    q->left++;
+    VkCommandBuffer cmd = vk_cmd(); VkSlot* s = vc->cur;
+    if (!s->qp) {
+        VkQueryPoolCreateInfo i{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; i.queryType = VK_QUERY_TYPE_TIMESTAMP; i.queryCount = VK_MARKS;
+        if (vkCreateQueryPool(vk_dev, &i, nullptr, &s->qp) != VK_SUCCESS) { s->qp = VK_NULL_HANDLE; return; }
+        cmd = vk_xfer(); vkCmdResetQueryPool(cmd, s->qp, 0, VK_MARKS);
+    }
+    if (s->marks.size() >= VK_MARKS) return;
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->qp, (uint32_t)s->marks.size());
+    s->marks.push_back({id, part}); q->in = s;
+}
+static void __stdcall v_glQueryCounter(GLuint id, GLenum) { if (VkQuery* q = vt_q.get(id)) q->span = false; vk_mark(id, 0); }
+static void __stdcall v_glBeginQuery(GLenum, GLuint id) { VkQuery* q = vt_q.get(id); if (!q) return; q->span = true; vc->query = id; vk_mark(id, 0); }
+static void __stdcall v_glEndQuery(GLenum) { if (vc->query) vk_mark(vc->query, 1); vc->query = 0; }
+static bool vk_query_done(VkQuery* q) {
+    if (q->left && q->in && q->in->flying && vk_slot_done(q->in)) vk_marks_read(q->in);
+    return !q->left;
+}
+static void __stdcall v_glGetQueryObjectiv(GLuint id, GLenum e, GLint* o) { VkQuery* q = vt_q.get(id); *o = !q ? 0 : e == 0x8867 ? vk_query_done(q) : (GLint)(q->span ? q->t[1] - q->t[0] : q->t[0]); }
+static void __stdcall v_glGetQueryObjectui64v(GLuint id, GLenum, unsigned long long* o) { VkQuery* q = vt_q.get(id); if (!q) { *o = 0; return; } vk_query_done(q); *o = q->span ? (q->t[1] > q->t[0] ? q->t[1] - q->t[0] : 0) : q->t[0]; }
 
 // ---- framebuffers
 static void __stdcall v_glGenRenderbuffers(GLsizei n, GLuint* o) { std::lock_guard<std::recursive_mutex> g(vk_mx); for (int i = 0; i < n; i++) o[i] = vt_rb.add(); }
@@ -724,6 +821,7 @@ static bool vk_pass_begin() {
     VCtx& c = *vc;
     GLuint id = vk_fb_id(c.s.dfb);
     if (c.pass && c.pass_fbo == id) return true;
+    VkCount cn_(VP_PASS);
     VkFbo* f = vt_fbo.get(id); if (!f) return false;
     VkTex *co = vk_col(*f), *de = vk_dep(*f);
     if ((!co && !de) || (co && de && co->samples != de->samples)) return false;
@@ -881,19 +979,27 @@ static void vk_warm_wait(GLuint i, VkProg* p) {   // under vk_mx: before a progr
     { std::lock_guard<std::mutex> g(vk_warm.mx); for (auto q = vk_warm.q.begin(); q != vk_warm.q.end();) if (q->first == i) q = vk_warm.q.erase(q); else ++q; }
     vk_warm.idle.wait(vk_mx, [p] { return p->busy == 0; });
 }
+#include "vk_states.h"
 static void vk_warm_open() {
     std::vector<uint8_t> d;
     if (vk_file_read(vk_warm_file("vk_cache.bin"), VK_BLOB_MAGIC, d)) {   // the driver rejects data of another card or version by itself
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO}; ci.initialDataSize = d.size(); ci.pInitialData = d.data();
         VkPipelineCache c; if (vkCreatePipelineCache(vk_dev, &ci, nullptr, &c) == VK_SUCCESS) { vkDestroyPipelineCache(vk_dev, vk_pcache, nullptr); vk_pcache = c; }
     }
-    if (vk_file_read(vk_warm_file("vk_estados.bin"), VK_SEEN_MAGIC, d) && d.size() % sizeof(VkSeen) == 0)
-        for (size_t i = 0; i < d.size(); i += sizeof(VkSeen)) {
-            VkSeen s; memcpy(&s, d.data() + i, sizeof s); uint32_t m = s.k.pass >> 3;
+    auto add = [](const uint8_t* q, size_t n) {
+        for (size_t i = 0; i + sizeof(VkSeen) <= n; i += sizeof(VkSeen)) {
+            VkSeen s; memcpy(&s, q + i, sizeof s); uint32_t m = s.k.pass >> 3;
             if (s.k.prog || s.k.nb > 17 || s.k.na > 16 || !(s.k.pass & 7) || (m != 1 && !(m & vk_samples)) || (m & (m - 1)) || ((s.k.state & 16) && !vk_clamp)) continue;
-            vk_warm.by.emplace(s.h, (uint32_t)vk_warm.seen.size()); vk_warm.seen.push_back(s);
+            auto e = vk_warm.by.equal_range(s.h); bool dup = false;
+            for (auto j = e.first; j != e.second; ++j) dup |= vk_warm.seen[j->second].k == s.k;
+            if (!dup) { vk_warm.by.emplace(s.h, (uint32_t)vk_warm.seen.size()); vk_warm.seen.push_back(s); }
         }
-    printf("vk: %zu estados de dibujo conocidos de otras partidas\n", vk_warm.seen.size());
+    };
+    static_assert(sizeof(VkSeen) == 176, "tools/vk_states.py");
+    if (vk_file_read(vk_warm_file("vk_estados.bin"), VK_SEEN_MAGIC, d) && d.size() % sizeof(VkSeen) == 0) add(d.data(), d.size());
+    size_t own = vk_warm.seen.size();
+    add((const uint8_t*)VK_STATES, sizeof VK_STATES);
+    printf("vk: %zu estados de dibujo conocidos de otras partidas, %zu de la lista del port\n", own, vk_warm.seen.size() - own);
     int n = std::max(1, std::min(4, (int)std::thread::hardware_concurrency() / 4));
     for (int i = 0; i < n; i++) std::thread(vk_warm_thread).detach();
 }
@@ -904,12 +1010,25 @@ static void vk_warm_tick() {   // per presented frame: a while after the last ne
     if (calm && ++calm > 240) { calm = 0; { std::lock_guard<std::mutex> g(vk_warm.mx); vk_warm.save = true; } vk_warm.cv.notify_one(); }
 }
 static VkTex vk_none, vk_none_ms;
-static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd, const VkBuf* out = nullptr) {
+static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd, const VkBuf* out = nullptr) { VkCount cn_(VP_SET);
     VCtx& c = *vc; VkSlot* s = c.cur;
     if (p.r.block_binding >= 0 && (c.u_slot != s || c.u_prog != c.s.prog || c.u_gen != p.gen)) {
         VkRoom r = vk_room(p.block.size(), vk_ubo_align);
-        memcpy(r.p, p.block.data(), p.block.size());
+        memcpy(r.p, p.block.data(), p.block.size()); if (vp_on) vp_ub += p.block.size();
         c.u_slot = s; c.u_prog = c.s.prog; c.u_gen = p.gen; c.u_off = (uint32_t)r.off; c.u_buf = r.b;
+    }
+    const bool keep = !out && !p.bufs;
+    const uint32_t xg = vk_xgen.load(std::memory_order_acquire);
+    if (keep && c.set && c.last.slot == s && c.last.prog == c.s.prog && c.last.tgen == c.tgen && c.last.ugen == p.ugen && c.last.xgen == xg && c.last.ubuf == c.u_buf) {
+        if (p.r.block_binding >= 0 && c.set_off != c.u_off) { vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pl, 0, 1, &c.set, 1, &c.u_off); c.set_off = c.u_off; }
+        return true;
+    }
+    if (keep) {
+        const uint32_t vg = vk_vgen.load(std::memory_order_acquire);
+        if (c.vgen != vg || c.sets.size() > 2048) {
+            if (!c.dp.empty()) { auto old = std::move(c.dp); c.dp.clear(); vk_later([old] { for (VkDescriptorPool q : old) vkDestroyDescriptorPool(vk_dev, q, nullptr); }); }
+            c.sets.clear(); c.vgen = vg; vp_flush++;
+        }
     }
     size_t n = p.unit.size();
     VkDescriptorImageInfo ii[48]; VkDescriptorBufferInfo bb[49]; if (n > 48) return false;
@@ -929,37 +1048,39 @@ static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd, const VkBuf* out =
         VkTex* t = vt_tex.get(ms ? c.s.texms[u] : c.s.tex[u]);
         if (!t || !t->img || (t->samples > 1) != ms) t = ms ? &vk_none_ms : &vk_none;
         ii[i] = {vk_sampler(*t), vk_tex_view(*t), VK_IMAGE_LAYOUT_GENERAL};
-        h = (h ^ (uint64_t)(uintptr_t)ii[i].imageView) * 0x100000001B3ull; h ^= h >> 31;
+        h = (h ^ t->vser) * 0x100000001B3ull; h ^= h >> 31;
         h = (h ^ (uint64_t)(uintptr_t)ii[i].sampler) * 0x9E3779B97F4A7C15ull; h ^= h >> 29;
     }
-    VkDescriptorSet& d = s->sets[h];
+    VkDescriptorSet& d = keep ? c.sets[h] : s->sets[h];
     if (!d) {
+        std::vector<VkDescriptorPool>& dp = keep ? c.dp : s->dp; size_t last = dp.empty() ? 0 : dp.size() - 1; size_t& dpi = keep ? last : s->dpi;
         for (;;) {
-            if (s->dpi >= s->dp.size()) {
+            if (dpi >= dp.size()) {
                 VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 512}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024}};
                 VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = 512; pi.poolSizeCount = 3; pi.pPoolSizes = ps;
                 VkDescriptorPool q; if (vkCreateDescriptorPool(vk_dev, &pi, nullptr, &q) != VK_SUCCESS) return false;
-                s->dp.push_back(q);
+                dp.push_back(q);
             }
-            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; ai.descriptorPool = s->dp[s->dpi]; ai.descriptorSetCount = 1; ai.pSetLayouts = &p.sl;
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; ai.descriptorPool = dp[dpi]; ai.descriptorSetCount = 1; ai.pSetLayouts = &p.sl;
             if (vkAllocateDescriptorSets(vk_dev, &ai, &d) == VK_SUCCESS) break;
-            d = VK_NULL_HANDLE; s->dpi++;
+            d = VK_NULL_HANDLE; dpi++;
         }
         VkWriteDescriptorSet w[50]; uint32_t k = 0;
         VkDescriptorBufferInfo bi{c.u_buf, 0, p.block.size()};
         if (p.r.block_binding >= 0) { w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = p.r.block_binding; w[k].descriptorCount = 1; w[k].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[k++].pBufferInfo = &bi; }
         for (size_t i = 0; i < p.r.samplers.size(); i++) { w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = p.r.samplers[i].binding; w[k].descriptorCount = (uint32_t)p.r.samplers[i].count; w[k].descriptorType = p.r.samplers[i].buf ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[k].pBufferInfo = &bb[p.r.samplers[i].first]; w[k++].pImageInfo = &ii[p.r.samplers[i].first]; }
         if (out) { bb[48] = {out->cur.b, 0, std::min<VkDeviceSize>(out->size, vk_max_sbuf)}; w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = SPV_OUT_BINDING; w[k].descriptorCount = 1; w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[k++].pBufferInfo = &bb[48]; }
-        vkUpdateDescriptorSets(vk_dev, k, w, 0, nullptr);
+        vkUpdateDescriptorSets(vk_dev, k, w, 0, nullptr); vp_sets++;
     }
     if (out) { vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pl, 0, 1, &d, p.r.block_binding >= 0 ? 1 : 0, &c.u_off); return true; }
     if (c.set != d || c.set_pl != p.pl || (p.r.block_binding >= 0 && c.set_off != c.u_off)) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pl, 0, 1, &d, p.r.block_binding >= 0 ? 1 : 0, &c.u_off);
         c.set = d; c.set_pl = p.pl; c.set_off = c.u_off;
     }
+    c.last = {keep ? s : nullptr, c.s.prog, c.tgen, p.ugen, xg, c.u_buf};
     return true;
 }
-static bool vk_ready(bool indexed) {
+static bool vk_ready(bool indexed) { VkCount cn_(VP_DRAW);
     VCtx& c = *vc; const VkState& s = c.s;
     VkProg* p = vt_prog.get(s.prog); VkVao* v = vt_vao.get(s.vao);
     if (!p || !p->ok || !v || s.discard || s.vp[2] <= 0 || s.vp[3] <= 0) return false;
@@ -990,7 +1111,7 @@ static bool vk_ready(bool indexed) {
     }
     VkCommandBuffer cmd = c.cur->cmd;
     if (!c.key_ok || !(k == c.key)) {
-        VkPipeline q;
+        VkPipeline q; VkCount t_(VP_PIPE);
         { std::lock_guard<std::recursive_mutex> g(vk_mx); VkPipeline& r = vk_pipes[k]; if (!r) { auto t0 = std::chrono::steady_clock::now(); r = vk_pipe_make(k, *p); vk_warm_new(p->hash, k); vk_warm_us += (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(); vk_warm_late++; } q = r; }
         if (!q) return false;
         if (q != c.pipe) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, q); c.pipe = q; }
@@ -1220,13 +1341,13 @@ static void vk_copy(VkTex& a, VkTex& b, int sl, int dl, int sx, int sy, int dx, 
     } else { static int n = 0; if (n++ < 5) printf("vk: copia sin soporte (muestras %d a %d, profundidad %d a %d)\n", a.samples, b.samples, a.depth, b.depth); return; }
     vc->wrote = true;
 }
-static void __stdcall v_glCopyTexSubImage2D(GLenum tg, GLint l, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h) {
+static void __stdcall v_glCopyTexSubImage2D(GLenum tg, GLint l, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h) { VkCount cn_(VP_COPY);
     VkTex* t = vk_bound(tg); VkFbo* f = vk_fb_of(GL_READ_FRAMEBUFFER);
     if (!t || !t->img || !f || l >= t->levels) return;
     VkTex* a = t->depth ? vk_dep(*f) : vk_col(*f);
     if (a) vk_copy(*a, *t, 0, l, x, y, dx, dy, w, h, vk_aspect(*t));
 }
-static void __stdcall v_glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield m, GLenum filt) {
+static void __stdcall v_glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield m, GLenum filt) { VkCount cn_(VP_COPY);
     VkFbo *rf = vk_fb_of(GL_READ_FRAMEBUFFER), *df = vk_fb_of(GL_DRAW_FRAMEBUFFER);
     if (!rf || !df) return;
     bool same = sx1 - sx0 == dx1 - dx0 && sy1 - sy0 == dy1 - dy0 && sx1 > sx0 && sy1 > sy0;
@@ -1278,7 +1399,7 @@ static bool vk_chain_make(VkView& v) {
     si.surface = v.surf; si.minImageCount = std::max(cp.minImageCount, 3u); if (cp.maxImageCount) si.minImageCount = std::min(si.minImageCount, cp.maxImageCount);
     si.imageFormat = fm.format; si.imageColorSpace = fm.colorSpace; si.imageExtent = cp.currentExtent; si.imageArrayLayers = 1; si.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     si.preTransform = cp.currentTransform; si.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; si.presentMode = m; si.clipped = VK_TRUE; si.oldSwapchain = v.sc;
-    { std::lock_guard<std::mutex> g(vk_qmx); vkDeviceWaitIdle(vk_dev); }
+    vk_idle();
     VkSwapchainKHR sc = VK_NULL_HANDLE; VkResult r = vkCreateSwapchainKHR(vk_dev, &si, nullptr, &sc);
     if (v.sc) vkDestroySwapchainKHR(vk_dev, v.sc, nullptr);
     v.sc = sc;
@@ -1298,8 +1419,8 @@ static void vk_present(VkView& v) {
     if (rc.right <= 0 || rc.bottom <= 0) return;
     if (!v.sc || v.mode != vk_vs || v.w != rc.right || v.h_ != rc.bottom) if (!vk_chain_make(v)) return;
     int busy = 0; VkSlot* old = nullptr;   // at most 2 frames of this window waiting in the GPU
-    for (VkSlot* s : vc->slots) if (s->flying && s->begun && vkGetFenceStatus(vk_dev, s->fence) != VK_SUCCESS) { busy++; if (!old || s->begun < old->begun) old = s; }
-    if (busy > 4) vkWaitForFences(vk_dev, 1, &old->fence, VK_TRUE, UINT64_MAX);
+    for (VkSlot* s : vc->slots) if (s->flying && s->begun && !vk_slot_done(s)) { busy++; if (!old || s->begun < old->begun) old = s; }
+    if (busy > 4) vk_slot_wait(old);
     uint32_t i = 0; VkSemaphore a = acq[ai++ % acq.size()];
     VkResult r = vkAcquireNextImageKHR(vk_dev, v.sc, UINT64_MAX, a, VK_NULL_HANDLE, &i);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { if (!vk_chain_make(v)) return; r = vkAcquireNextImageKHR(vk_dev, v.sc, UINT64_MAX, a, VK_NULL_HANDLE, &i); }
@@ -1315,7 +1436,7 @@ static void vk_present(VkView& v) {
     vkCmdBlitImage(cmd, t->img, VK_IMAGE_LAYOUT_GENERAL, v.img[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &k, VK_FILTER_NEAREST);
     b.oldLayout = b.newLayout; b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = 0;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    vk_submit(a, v.done[i]);
+    VkSlot* own = vc->cur; vk_submit(a, v.done[i]); { VkCount t(VP_WAIT); vk_sent(own->ticket); }
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR}; pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &v.done[i]; pi.swapchainCount = 1; pi.pSwapchains = &v.sc; pi.pImageIndices = &i;
     { std::lock_guard<std::mutex> g(vk_qmx); r = vkQueuePresentKHR(vk_queue, &pi); }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) v.w = 0;
@@ -1333,7 +1454,8 @@ static void* vkb_proc(const char* n) {
     static const struct { const char* n; void* p; } all[] = {TTT_GL_FUNCS {"glProgramUniform1i", (void*)v_glProgramUniform1i}, {"glProgramUniform1f", (void*)v_glProgramUniform1f},
         {"glTransformFeedbackVaryings", (void*)v_glTransformFeedbackVaryings}, {"glBeginTransformFeedback", (void*)v_glBeginTransformFeedback}, {"glEndTransformFeedback", (void*)v_glEndTransformFeedback},
         {"glBindBufferRange", (void*)v_glBindBufferRange}, {"glTexBuffer", (void*)v_glTexBuffer}, {"glVertexAttribIPointer", (void*)v_glVertexAttribIPointer}, {"glCopyBufferSubData", (void*)v_glCopyBufferSubData},
-        {"glGetBufferSubData", (void*)v_glGetBufferSubData}, {"glGetUniformfv", (void*)v_glGetUniformfv}, {"glGetUniformiv", (void*)v_glGetUniformiv}};
+        {"glGetBufferSubData", (void*)v_glGetBufferSubData}, {"glGenQueries", (void*)v_glGenQueries}, {"glQueryCounter", (void*)v_glQueryCounter}, {"glBeginQuery", (void*)v_glBeginQuery}, {"glEndQuery", (void*)v_glEndQuery},
+        {"glGetQueryObjectiv", (void*)v_glGetQueryObjectiv}, {"glGetQueryObjectui64v", (void*)v_glGetQueryObjectui64v}, {"glGetUniformfv", (void*)v_glGetUniformfv}, {"glGetUniformiv", (void*)v_glGetUniformiv}};
 #undef X
     for (auto& e : all) if (!strcmp(e.n, n)) return e.p;
     return nullptr;
@@ -1341,7 +1463,7 @@ static void* vkb_proc(const char* n) {
 static void vkb_vsync(int v) { vk_vs = v; }
 static bool vkb_init(HWND h) {
     if (!vk_open(h)) return false;
-    vk_tls = vk_ctx_new();
+    vk_tls_set(vk_ctx_new());
     vc->view = &vk_main;
     if (!vk_surface(vk_main, h)) { printf("vk: la tarjeta no puede mostrar en esta ventana\n"); vk_close(); return false; }
     const char* e = getenv("TTT_VSYNC"); vk_vs = e ? atoi(e) : 0;
@@ -1363,9 +1485,15 @@ static bool vkb_init(HWND h) {
     vk_submit();
     return true;
 }
-static bool vkb_here() { if (!vk_tls) { vk_tls = vk_ctx_new(); printf("vk: grabacion propia para el hilo %lu\n", (unsigned long)GetCurrentThreadId()); } return true; }
-static void vkb_swap() { if (vk_tls && vk_tls->view) vk_present(vk_main);
+static bool vkb_here() { if (!vk_tls_get()) { vk_tls_set(vk_ctx_new()); printf("vk: grabacion propia para el hilo %lu\n", (unsigned long)GetCurrentThreadId()); } return true; }
+static void vkb_swap() { if (vk_tls_get() && vk_tls_get()->view) vk_present(vk_main);
     vk_warm_tick();
+    static int vf = 0;
+    if (vp_on && ++vf == 300) {
+        std::string o; char b[96];
+        for (int k = 0; k < VP_N; k++) { snprintf(b, sizeof b, "%s %.3f M (%.1f), ", VP_NAME[k], vp_t[k].exchange(0) / 300e6, vp_n[k].exchange(0) / 300.0); o += b; }
+        printf("vk: por cuadro, millones de ciclos (veces): %sgrupos de texturas nuevos %.1f, vaciados %.2f, ajustes %.1f KB\n", o.c_str(), vp_sets.exchange(0) / 300.0, vp_flush.exchange(0) / 300.0, vp_ub.exchange(0) / 300.0 / 1024); vf = 0;
+    }
     static int n = 0, logs = 0;
     if (++n == 600) { n = 0; if (logs++ < 30) { std::lock_guard<std::recursive_mutex> g(vk_mx); size_t k = 0; for (VCtx* c : vk_ctxs) k += c->slots.size(); printf("vk: %zu estados de dibujo, %zu listas de comandos, %zu por liberar\n", vk_pipes.size(), k, vk_trash.size()); } }
 }
@@ -1379,7 +1507,7 @@ static void vkb_second_present() { vk_present(vk_second); vc->view = &vk_main; }
 static void vkb_second_close() {
     if (!vk_second.surf) return;
     vk_submit();
-    { std::lock_guard<std::mutex> g(vk_qmx); vkDeviceWaitIdle(vk_dev); }
+    vk_idle();
     if (vk_second.sc) vkDestroySwapchainKHR(vk_dev, vk_second.sc, nullptr);
     vkDestroySurfaceKHR(vk_inst, vk_second.surf, nullptr);
     vk_second.sc = VK_NULL_HANDLE; vk_second.surf = VK_NULL_HANDLE; vk_second.h = nullptr; vk_second.mode = -1;

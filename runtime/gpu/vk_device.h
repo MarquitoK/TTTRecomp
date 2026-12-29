@@ -21,7 +21,7 @@
 #define VKF_DEV(X) X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkQueueSubmit) X(vkCreateFence) X(vkResetFences) X(vkGetFenceStatus) X(vkWaitForFences) X(vkCreateSemaphore) \
     X(vkCreateCommandPool) X(vkResetCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler) \
     X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) \
-    X(vkCreateGraphicsPipelines) X(vkCreateComputePipelines) X(vkGetPipelineCacheData) X(vkDestroyPipelineCache) X(vkCmdDispatch) X(vkCmdPushConstants) X(vkCmdCopyBuffer) X(vkDestroyPipeline) X(vkCreatePipelineCache) X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkCreateDescriptorPool) X(vkResetDescriptorPool) \
+    X(vkCreateGraphicsPipelines) X(vkCreateComputePipelines) X(vkGetPipelineCacheData) X(vkDestroyPipelineCache) X(vkCmdDispatch) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkDestroyDescriptorPool) X(vkCmdPushConstants) X(vkCmdCopyBuffer) X(vkDestroyPipeline) X(vkCreatePipelineCache) X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkCreateDescriptorPool) X(vkResetDescriptorPool) \
     X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdPipelineBarrier) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) \
     X(vkCmdBindDescriptorSets) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) \
     X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdClearAttachments) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkCmdResolveImage) \
@@ -51,6 +51,7 @@ static VkSampleCountFlags vk_samples = 1;
 static float vk_max_aniso = 1.0f;
 static int vk_max_tex = 4096;
 static bool vk_clamp = false;
+static double vk_tick = 1.0;   // nanoseconds per timestamp unit
 static uint32_t vk_max_sbuf = 1u << 27;
 static std::string vk_vendor, vk_name, vk_version;
 
@@ -121,7 +122,7 @@ static bool vk_open(HWND) {
     vk_depth_fmt = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
     vk_ubo_align = std::max<VkDeviceSize>(p.limits.minUniformBufferOffsetAlignment, 16);
     vk_samples = p.limits.framebufferColorSampleCounts & p.limits.framebufferDepthSampleCounts & p.limits.framebufferStencilSampleCounts & p.limits.sampledImageColorSampleCounts;
-    vk_max_aniso = fe.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1.0f; vk_max_tex = (int)p.limits.maxImageDimension2D; vk_max_sbuf = p.limits.maxStorageBufferRange;
+    vk_max_aniso = fe.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1.0f; vk_max_tex = (int)p.limits.maxImageDimension2D; vk_max_sbuf = p.limits.maxStorageBufferRange; vk_tick = p.limits.timestampPeriod;
     vk_vendor = p.vendorID == 0x10DE ? "NVIDIA Corporation" : p.vendorID == 0x1002 ? "ATI Technologies Inc." : p.vendorID == 0x8086 ? "Intel" : "Vulkan";
     vk_name = p.deviceName;
     char v[96]; snprintf(v, sizeof(v), "3.3 sobre Vulkan %u.%u, controlador 0x%X", VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion), p.driverVersion); vk_version = v;
