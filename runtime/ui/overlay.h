@@ -779,7 +779,7 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_head("Performance", "Rendimiento"));
         r.push_back(ov_gw("GPU rendering", "Dibujo por GPU", &g.gpu, OFF(), true));
         r.push_back(ov_norec(ov_gw("Vertical sync", "Sincronía vertical", &g.vsync, OFF())));
-        r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60 (experimental)", "60 (experimental)"}})));
+        r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60", "60"}})));
         r.push_back(ov_gw("Smooth motion", "Movimiento suave", &g.smotion, lv({{"Off", "No"}, {"On", "Sí"}, {"On (low latency)", "Sí (baja latencia)"}})));
         r.push_back(ov_gw("FPS counter", "Contador de FPS", &g.fpsc, lv({{"Off", "No"}, {"Top left", "Arriba izquierda"}, {"Top right", "Arriba derecha"}, {"Bottom left", "Abajo izquierda"}, {"Bottom right", "Abajo derecha"}})));
         r.push_back(ov_act("Benchmark", "Prueba de rendimiento", ov_s("Start", "Iniciar"), [] { SetEnvironmentVariableA("TTT_BENCHMARK", "1"); _putenv_s("TTT_BENCHMARK", "1"); ov_restart(); }, !ov_net));
@@ -866,7 +866,7 @@ static const OvDesc OV_DESC[] = {
     {"Vertical sync", "Syncs the image with the monitor to avoid tearing. Not recommended: it still shows problems.", "Sincroniza la imagen con el monitor para evitar cortes. No recomendado: aún presenta problemas."},
     {"FPS counter", "Shows the frames per second in a corner of the screen.", "Muestra los cuadros por segundo en una esquina de la pantalla."},
     {"Benchmark", "Restarts the game and plays a fixed 2 vs 2 battle for 60 s with your settings. The results open in benchmark.txt.", "Reinicia el juego y juega un combate fijo de 2 contra 2 durante 60 s con tus ajustes. Los resultados se abren en benchmark.txt."},
-    {"Frame rate", "60 makes the game smoother. Experimental: some actions may still behave differently.", "60 hace el juego más fluido. Experimental: algunas acciones aún pueden comportarse distinto."},
+    {"Frame rate", "60 makes the game smoother.", "60 hace el juego más fluido."},
     {"Smooth motion", "Interpolates the movement between frames. Low latency answers faster.", "Interpola el movimiento entre cuadros. Baja latencia responde más rápido."},
     {"Sound", "Original stereo or 3D stereo that places the sounds around you.", "Estéreo original o estéreo 3D que ubica los sonidos a tu alrededor."},
     {"Underwater sound", "Muffles the sound when the camera is under the water.", "Amortigua el sonido cuando la cámara está bajo el agua."},

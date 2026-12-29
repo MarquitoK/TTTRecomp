@@ -20,7 +20,8 @@ TTTRecomp is not an emulator. The game's MIPS code is translated ahead of time i
 - **Expanded roster and stages:** room for characters and maps well beyond the original limits.
 - **Optional HUD styles:** Original, Original (Full), and HUD mods such as Budokai Tenkaichi 3 and Sparking Zero style bars.
 - **In-game settings menu** (F1, or Start + Select), drawn over the game in its own style and fully usable with a controller or mouse.
-- **Experimental options:** 60 fps, two-phase charge (SZ), and a BT3-style camera. They are off by default and can be turned on in the settings menu.
+- **60 fps mode:** battles, story mode and network play run at 60 fps, off by default.
+- **Experimental options:** two-phase charge (SZ) and a BT3-style camera. They are off by default and can be turned on in the settings menu.
 
 ## Requirements
 
