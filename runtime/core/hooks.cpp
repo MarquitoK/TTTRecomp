@@ -39,5 +39,6 @@
 #include "core/hooks/dragonballs.inc"
 #include "core/hooks/wish.inc"
 #include "core/hooks/bt3_cam.inc"
+#include "core/hooks/story60.inc"
 #include "core/hooks/wrappers60.inc"
 #include "core/hooks/entry.inc"

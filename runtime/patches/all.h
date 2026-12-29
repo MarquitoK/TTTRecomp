@@ -54,3 +54,4 @@
 #include "patches/transform_moon.h"
 #include "patches/pre_cman.h"
 #include "patches/cman_bt3.h"
+#include "patches/story60.h"

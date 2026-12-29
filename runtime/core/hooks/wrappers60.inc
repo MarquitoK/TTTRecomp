@@ -2117,9 +2117,9 @@ static uint32_t tk_cam(uint32_t ent) {   // 0x089AAC48 (event camera 036): the k
 static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&));
 // game message boxes (0x08A2EBFC class): progress boxes of the savedata ("... No apagues el sistema PSP") are never opened, so
 // the game's waits on "closed" resolve at once (EBOOT_TTT 23.2); the box text is recorded by the set-messages hook 0x08A2F7CC
-static std::map<uint32_t, uint32_t> box_id;
+static std::map<uint32_t, std::pair<uint32_t, uint32_t>> box_id;   // box -> text, class: the game reuses the memory of a freed box for other windows
 static std::set<uint32_t> box_skip;
-static void box_note(uint32_t box, uint32_t slots) { if (box && slots) box_id[box] = psp_l32(slots + 4); }
+static void box_note(uint32_t box, uint32_t slots) { if (box && slots) box_id[box] = {psp_l32(slots + 4), psp_l32(box + 64)}; }
 
 static bool box_progress(const Ctx& c, uint32_t id) {
     uint32_t t = mpm_call(c, 0x0883EE74u, id, 0xFFFFFFFFu);
@@ -2133,15 +2133,16 @@ static bool box_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     uint32_t box = c.r[4];
     auto it = box_id.find(box);
     if (it == box_id.end()) return false;
+    if (psp_l32(box + 64) != it->second.second) { box_id.erase(it); box_skip.erase(box); return false; }
     if (dir == 0x089D161Cu) {
         if (!box_skip.count(box)) return false;
         box_skip.erase(box);
         return true;
     }
-    if (!box_progress(c, it->second)) { box_skip.erase(box); return false; }
+    if (!box_progress(c, it->second.first)) { box_skip.erase(box); return false; }
     box_skip.insert(box);
     static int logs = 0;
-    if (logs++ < 30) printf("caja de mensaje: aviso de guardado %u omitido (desde 0x%08X)\n", it->second, c.r[31] - 8);
+    if (logs++ < 30) printf("caja de mensaje: aviso de guardado %u omitido (desde 0x%08X)\n", it->second.first, c.r[31] - 8);
     return true;
 }
 
@@ -2306,6 +2307,7 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x08A0A0A0u) { sm_cursor(c, orig); return; }
     if (dir == 0x08A05634u) { if (!mp_stage_draw(c)) orig(c); return; }
     if (dir == 0x089FA64Cu) { if (!mz_help(c)) orig(c); return; }
+    if (s60_wrap(dir, c, orig)) return;
     if (dir == 0x0881A1A0u) { s3d_a1a0_vb = psp_l32(0x08A78E14u); wt_tick(); ch_tick(c); mpm_frame(c); bm_tick(c); sw_tick(c); cr_frame(c); s3d_tick(c); m3d_tick(c); rm_tick(c); sc_tick(c); vw_tick(c); db_tick(c); ip_trace(c); psp_mod_code_frame(c); }
     if (dir == 0x0880BBF4u) { cv_draw3d(c); s3d_draw(c); m3d_draw(c); rm_draw(c); sc_draw(c); db_draw(c); orig(c); return; }
     if (dir == 0x089D1B94u && c.r[31] == 0x08A268F0u) { ai_pause_panel(c, orig); return; }   // training pause CPU level list cursor bar (ai_master.inc)

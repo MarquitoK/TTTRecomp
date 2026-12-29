@@ -427,8 +427,7 @@ bool psp_snd_wav(int idx);
 static struct { int32_t snd; std::chrono::steady_clock::time_point end; bool on; } vw_ch[8];
 static double vw_seconds(const Ctx& c, int32_t snd) {
     uint32_t sz = hud_guest(c, 0x08831CACu, (uint32_t)snd);
-    bool wav = psp_snd_wav(snd);
-    return (double)(sz / 0x98u) * (wav ? 2048.0 : 1024.0) / 44100.0;
+    return (double)(sz / 0x98u) * 2048.0 / 44100.0;
 }
 static void vw_event(const Ctx& c, uint32_t op, uint32_t ch, int32_t snd) {
     static int on = -1, ms = 300, logs = 0;
@@ -444,6 +443,14 @@ static void vw_event(const Ctx& c, uint32_t op, uint32_t ch, int32_t snd) {
 }
 static void vw_request(const Ctx& c) {   // 0x0883A430(mgr, 1, channel, id): a voice asked on a watched channel starts some ticks later (event 1 sets its own end); the old one's end must not stop it
     uint32_t ch = c.r[6];
+    int bk = psp_bank_current();
+    if (c.r[5] == 2 && ch == 5 && bk >= 0 && BANKS[bk].indice == 13932) {   // story battles: a speaker who is not on the field; no event 1 (item 125, his subtitle tab stayed up to 6 s)
+        double sec = vw_seconds(c, (int16_t)c.r[7]);
+        vw_ch[ch].on = sec > 0.0 && sec <= 30.0;
+        vw_ch[ch].snd = (int16_t)c.r[7];
+        vw_ch[ch].end = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(sec * 1000.0) + 400);
+        return;
+    }
     if (c.r[5] != 1 || ch >= 8 || !vw_ch[ch].on) return;
     vw_ch[ch].end = std::max(vw_ch[ch].end, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500));
 }
