@@ -22,7 +22,6 @@ static bool abierta = false;
 #ifdef _WIN32
 extern "C" __declspec(dllimport) unsigned __stdcall timeBeginPeriod(unsigned);
 #include <windows.h>
-#define TTT_GL_IMPL
 #include "gpu/gl.h"
 
 // los drivers buscan estos simbolos exportados para asignar la GPU dedicada en equipos hibridos
@@ -306,7 +305,6 @@ static void lat_swap(bool antes) {
 void psp_gpu_dual(int on);
 int psp_gpu_split2();
 static HWND dual_w = nullptr;
-static HDC dual_dc = nullptr;
 static int dual_cw = 1, dual_ch = 1;
 static unsigned dual_ms = 0;
 static bool dual_fs = false;
@@ -443,9 +441,9 @@ static void dibujar_tramo(int cw, int ch, GLuint fuente, float t0, float t1, boo
 static void dual_close(const char* why) {
     if (!dual_w) return;
     psp_gpu_dual(0);
-    ReleaseDC(dual_w, dual_dc);
+    gfx_second_close();
     DestroyWindow(dual_w);
-    dual_w = nullptr; dual_dc = nullptr;
+    dual_w = nullptr;
     if (dual_fs && completa) alternar_completa();
     dual_fs = false;
     printf("ventana: segunda pantalla cerrada (%s)\n", why);
@@ -516,10 +514,9 @@ static void pintar_gl() {
     dibujar_tramo(cli_w, cli_h, fuente, 0.0f, mitad ? 0.5f : 1.0f, true);
     pq_mark(3);
     { PERF(PZ_SWAP); gl_swap(); }
-    if (dual_w && gl_activate(dual_dc, gl_rc_thread)) {
+    if (dual_w && gfx_second_begin()) {
         dibujar_tramo(dual_cw, dual_ch, seg ? seg : fuente, mitad ? 0.5f : 0.0f, mitad ? 0.5f : 1.0f, false);
-        SwapBuffers(dual_dc);
-        gl_activate(gl_dc, gl_rc_thread);
+        gfx_second_present();
     }
     lat_swap(false);
 }
@@ -568,14 +565,7 @@ static void dual_open() {
     dual_w = CreateWindowExA(WS_EX_NOACTIVATE | (test ? 0 : WS_EX_TOOLWINDOW), "TTTRecompDual", "DBZ Tenkaichi Tag Team - Jugador 2", st,
                              r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
     if (!dual_w) { printf("ventana: no pude crear la segunda ventana (error %lu)\n", (unsigned long)GetLastError()); return; }
-    dual_dc = GetDC(dual_w);
-    PIXELFORMATDESCRIPTOR pfd;
-    int pf = GetPixelFormat(gl_dc);
-    if (!pf || !DescribePixelFormat(gl_dc, pf, sizeof(pfd), &pfd) || !SetPixelFormat(dual_dc, pf, &pfd)) {
-        printf("ventana: la segunda ventana no acepta el formato de pixel (error %lu)\n", (unsigned long)GetLastError());
-        ReleaseDC(dual_w, dual_dc); DestroyWindow(dual_w); dual_w = nullptr; dual_dc = nullptr;
-        return;
-    }
+    if (!gfx_second_open(dual_w)) { DestroyWindow(dual_w); dual_w = nullptr; return; }
     RECT c;
     GetClientRect(dual_w, &c);
     dual_cw = c.right > 0 ? c.right : 1; dual_ch = c.bottom > 0 ? c.bottom : 1;
