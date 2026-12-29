@@ -21,7 +21,7 @@
 #define VKF_DEV(X) X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkQueueSubmit) X(vkCreateFence) X(vkResetFences) X(vkGetFenceStatus) X(vkWaitForFences) X(vkCreateSemaphore) \
     X(vkCreateCommandPool) X(vkResetCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler) \
     X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) \
-    X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreatePipelineCache) X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkCreateDescriptorPool) X(vkResetDescriptorPool) \
+    X(vkCreateGraphicsPipelines) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdPushConstants) X(vkCmdCopyBuffer) X(vkDestroyPipeline) X(vkCreatePipelineCache) X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkCreateDescriptorPool) X(vkResetDescriptorPool) \
     X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdPipelineBarrier) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) \
     X(vkCmdBindDescriptorSets) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) \
     X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdClearAttachments) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkCmdResolveImage) \
@@ -30,6 +30,7 @@
 VKF_GLOBAL(X) VKF_INST(X) VKF_DEV(X)
 #undef X
 static PFN_vkGetInstanceProcAddr vk_gipa = nullptr;
+static PFN_vkCreateRenderPass2KHR vk_pass2 = nullptr;   // depth resolve of antialiased targets; null = not available
 
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
@@ -50,6 +51,7 @@ static VkSampleCountFlags vk_samples = 1;
 static float vk_max_aniso = 1.0f;
 static int vk_max_tex = 4096;
 static bool vk_clamp = false;
+static uint32_t vk_max_sbuf = 1u << 27;
 static std::string vk_vendor, vk_name, vk_version;
 
 static void vk_close() {
@@ -93,17 +95,23 @@ static bool vk_open(HWND) {
     vkGetPhysicalDeviceQueueFamilyProperties(vk_gpu, &n, nullptr);
     std::vector<VkQueueFamilyProperties> qf(n); vkGetPhysicalDeviceQueueFamilyProperties(vk_gpu, &n, qf.data());
     vk_family = n;
-    for (uint32_t i = 0; i < n; i++) if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) { vk_family = i; break; }
+    for (uint32_t i = 0; i < n; i++) if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) { vk_family = i; break; }
     if (vk_family == n) return vk_fail("la tarjeta no dibuja");
     VkPhysicalDeviceFeatures fe, on{}; vkGetPhysicalDeviceFeatures(vk_gpu, &fe);
     on.samplerAnisotropy = fe.samplerAnisotropy; on.depthClamp = fe.depthClamp; on.shaderSampledImageArrayDynamicIndexing = fe.shaderSampledImageArrayDynamicIndexing; vk_clamp = fe.depthClamp;
     float pr = 1.0f; VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; qi.queueFamilyIndex = vk_family; qi.queueCount = 1; qi.pQueuePriorities = &pr;
-    const char* de[] = {"VK_KHR_swapchain"};
-    VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = de; di.pEnabledFeatures = &on;
+    std::vector<const char*> de = {"VK_KHR_swapchain"};
+    vkEnumerateDeviceExtensionProperties(vk_gpu, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> ex(n); vkEnumerateDeviceExtensionProperties(vk_gpu, nullptr, &n, ex.data());
+    auto has = [&](const char* s) { for (auto& e : ex) if (!strcmp(e.extensionName, s)) return true; return false; };
+    bool dres = has("VK_KHR_create_renderpass2") && has("VK_KHR_depth_stencil_resolve");
+    if (dres) { de.push_back("VK_KHR_create_renderpass2"); de.push_back("VK_KHR_depth_stencil_resolve"); }
+    VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = (uint32_t)de.size(); di.ppEnabledExtensionNames = de.data(); di.pEnabledFeatures = &on;
     if (vkCreateDevice(vk_gpu, &di, nullptr, &vk_dev) != VK_SUCCESS) return vk_fail("la tarjeta no acepta los requisitos del port");
 #define X(n) n = (PFN_##n)vkGetDeviceProcAddr(vk_dev, #n); if (!n) return vk_fail("falta " #n);
     VKF_DEV(X)
 #undef X
+    if (dres) vk_pass2 = (PFN_vkCreateRenderPass2KHR)vkGetDeviceProcAddr(vk_dev, "vkCreateRenderPass2KHR");
     vkGetDeviceQueue(vk_dev, vk_family, 0, &vk_queue);
     VmaVulkanFunctions vf{}; vf.vkGetInstanceProcAddr = vk_gipa; vf.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo vi{}; vi.physicalDevice = vk_gpu; vi.device = vk_dev; vi.instance = vk_inst; vi.vulkanApiVersion = VK_API_VERSION_1_1; vi.pVulkanFunctions = &vf;
@@ -113,7 +121,7 @@ static bool vk_open(HWND) {
     vk_depth_fmt = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
     vk_ubo_align = std::max<VkDeviceSize>(p.limits.minUniformBufferOffsetAlignment, 16);
     vk_samples = p.limits.framebufferColorSampleCounts & p.limits.framebufferDepthSampleCounts & p.limits.framebufferStencilSampleCounts & p.limits.sampledImageColorSampleCounts;
-    vk_max_aniso = fe.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1.0f; vk_max_tex = (int)p.limits.maxImageDimension2D;
+    vk_max_aniso = fe.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1.0f; vk_max_tex = (int)p.limits.maxImageDimension2D; vk_max_sbuf = p.limits.maxStorageBufferRange;
     vk_vendor = p.vendorID == 0x10DE ? "NVIDIA Corporation" : p.vendorID == 0x1002 ? "ATI Technologies Inc." : p.vendorID == 0x8086 ? "Intel" : "Vulkan";
     vk_name = p.deviceName;
     char v[96]; snprintf(v, sizeof(v), "3.3 sobre Vulkan %u.%u, controlador 0x%X", VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion), p.driverVersion); vk_version = v;

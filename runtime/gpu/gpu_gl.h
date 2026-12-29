@@ -846,7 +846,8 @@ static const char* GLR_FS =
     "in vec2 vuv; in vec4 vcol; in vec2 vtoon; in vec4 vtint; in vec4 vext; in vec4 vtp; in vec4 vwat; in vec4 vn; in vec4 vl; in vec4 vpo;\n"
     "uniform vec4 toon_px; uniform vec4 fx_lp[4]; uniform vec4 fx_lc[4];\n"
     "uniform vec4 water_c; uniform vec4 water_w; uniform vec4 wet_k; uniform vec4 chg_k;\n"
-    "float wnz(vec2 q){ vec2 i = floor(q), f = fract(q); f = f*f*(3.0 - 2.0*f); vec4 h = fract(sin(vec4(dot(i, vec2(127.1, 311.7)), dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7)), dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7)), dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))))*43758.5453); return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y); }\n"
+    "float hxi(vec2 q){ uvec2 u = floatBitsToUint(q); uint h = (u.x*1597334673u) ^ (u.y*3812015801u); h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16; return float(h >> 8)/16777216.0; }\n"
+    "float wnz(vec2 q){ vec2 i = floor(q), f = fract(q); f = f*f*(3.0 - 2.0*f); vec4 h = vec4(hxi(i), hxi(i + vec2(1.0, 0.0)), hxi(i + vec2(0.0, 1.0)), hxi(i + vec2(1.0, 1.0))); return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y); }\n"
     "uniform int toon_mode; uniform float toon_edge; uniform vec4 toon_k; uniform vec4 toon_k2; uniform vec4 toon_k3; uniform vec4 toon_k4; uniform float toon_tphl; uniform int toon_tpx; uniform vec4 toon_bolt;\n"
     "uniform sampler2D tex0; uniform sampler2D texm[7];\n"
     "vec4 tex_m(vec2 q){ int s = int(vwat.w + 0.5); if(s <= 0) return texture(tex0, q); vec2 gx = dFdx(q), gy = dFdy(q);\n"
@@ -2403,7 +2404,8 @@ static const char* ATM_FS =
     "vec3 eray(vec2 p){ vec2 n = ((p/wq[3].w) - wq[9].zw)/wq[9].xy/wq[8].zw; vec3 v = vec3((n.x + wq[7].z - wq[8].x)/wq[7].x, (n.y + wq[7].w - wq[8].y)/wq[7].y, -1.0);\n"
     "  vec3 e = vec3(dot(v, wq[4].xyz), dot(v, wq[5].xyz), dot(v, wq[6].xyz)); return normalize(vec3(dot(e, wq[0].xyz), dot(e, wq[1].xyz), dot(e, wq[2].xyz))); }\n"
     "float hn(vec2 q){ return fract(sin(dot(q, vec2(127.1, 311.7)))*43758.5453); }\n"
-    "float vn(vec2 q){ vec2 i = floor(q), f = fract(q); f = f*f*(3.0 - 2.0*f); return mix(mix(hn(i), hn(i + vec2(1.0, 0.0)), f.x), mix(hn(i + vec2(0.0, 1.0)), hn(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
+    "float hxi(vec2 q){ uvec2 u = floatBitsToUint(q); uint h = (u.x*1597334673u) ^ (u.y*3812015801u); h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16; return float(h >> 8)/16777216.0; }   // exact: neighbour cells agree far from the origin too\n"
+    "float vn(vec2 q){ vec2 i = floor(q), f = fract(q); f = f*f*(3.0 - 2.0*f); return mix(mix(hxi(i), hxi(i + vec2(1.0, 0.0)), f.x), mix(hxi(i + vec2(0.0, 1.0)), hxi(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
     "vec2 wgrad(vec2 x, float tm, float fd){ vec2 g = vec2(0.0), w = x + vec2(vn(x*0.021 + tm*0.05), vn(x*0.021 - tm*0.04 + 17.0))*18.0;   // swells 62..4 units, warped by noise, random phases\n"
     "  for(int i = 0; i < 6; i++){ float a = float(i)*2.39996 + 0.7 + (hn(vec2(float(i), 3.1)) - 0.5)*0.9, L = 62.0*pow(0.58, float(i)), k = 6.2832/L; vec2 d = vec2(cos(a), sin(a));\n"
     "    g += d*k*cos(dot(d, w)*k + tm*sqrt(9.8*k)*1.1 + hn(vec2(float(i), 7.7))*6.2832)*L*0.010*(i > 2 ? fd : 1.0); }\n"
@@ -2420,10 +2422,10 @@ static const char* ATM_FS =
     "  vec3 E = vec3(wq[0].w, wq[1].w, wq[2].w), d = eray(p); float wl = wq[10].x;\n"
     "  if(msk && E.y > wl + 0.2 && d.y < -1e-4){ float t = (wl - E.y)/d.y, tm = wq[10].z; vec3 H = E + d*t; float fd = 1.0/(1.0 + t/900.0); vec2 g = wgrad(H.xz, tm, fd)*(0.5 + 0.5*fd);   // seen from below: Snell window, total reflection outside it\n"
     "    vec3 n = normalize(vec3(-g.x, 1.0, -g.y)); float cs = clamp(dot(-d, n), 0.0, 1.0), win = smoothstep(0.6, 0.72, cs);\n"
-    "    vec2 q = p + vec2(g.x, -g.y)*40.0*wq[3].w; vec3 ab = texelFetch(src, ivec2(clamp(q, vec2(0.0), vw.xy - 1.0)), 0).rgb*mix(vec3(1.0), wm.yzw*1.5, 0.35);\n"
+    "    vec2 q = p + vec2(g.x, -g.y)*40.0*wq[3].w; vec3 ab = (wmask(q) ? texelFetch(src, ivec2(clamp(q, vec2(0.0), vw.xy - 1.0)), 0).rgb : c)*mix(vec3(1.0), wm.yzw*1.5, 0.35);\n"
     "    vec3 tr = wc.rgb*(1.1 + 0.5*vn(H.xz*0.08 + tm*0.2)); float e = exp(-pow((cs - 0.66)/0.03, 2.0));\n"
-    "    vec3 r = mix(tr, ab*1.15, win) + vec3(0.85, 0.95, 1.0)*(e*0.35 + pow(max(vn(H.xz*0.5 + tm*0.6) - 0.55, 0.0)*2.2, 2.0)*0.3*win);\n"
-    "    return mix(r, wc.rgb, 1.0 - exp(-t/600.0)); }\n"
+    "    vec3 r = mix(tr, ab*1.15, mix(0.6, 1.0, win)) + vec3(0.85, 0.95, 1.0)*(e*0.35 + pow(max(vn(H.xz*0.5 + tm*0.6) - 0.55, 0.0)*2.2, 2.0)*0.3*win);\n"
+    "    return r; }\n"
     "  if(E.y >= wl - 0.2 || d.y < 1e-4) return c;\n"
     "  float t = (wl - E.y)/d.y, hd; vec3 H = E + d*t; w2v(H, hd);\n"
     "  if(!msk && (!(hd < dist(p)*1.002 + 1.0) || t > 30000.0)) return c;\n"
@@ -2522,7 +2524,7 @@ static const char* ATM_FS =
     "  vec4 s0 = texelFetch(src, ivec2(p), 0); vec3 c = s0.rgb; bool fg = fighter(s0.a); vec2 uv = p/vw.xy;\n"
     "  if(wq[10].y > 0.5 && !C(1)){ if(wm.x > 0.5){ if(byt(s0.a) == 126) c = water(p, c, true); } else if(!fg) c = water(p, c, false); }\n"
     "  if(wq[10].y > 0.5 && wm.x > 0.5 && wq[1].w > wq[10].x + 0.2){ vec3 E = vec3(wq[0].w, wq[1].w, wq[2].w), d = eray(p); float k, tm = wq[10].z; w2v(E + d, k);   // Enhanced, camera under water: caustics, light shafts, haze by distance\n"
-    "    float ts = k > 1e-4 ? min(dist(p)/k, 3000.0) : 3000.0; bool sf = byt(s0.a) == 126; vec3 P = E + d*ts;\n"
+    "    float ts = k > 1e-4 ? min(dist(p)/k, 3000.0) : 3000.0; bool sf = byt(s0.a) == 126; if(sf && d.y < -1e-4) ts = min(ts, (wq[10].x - E.y)/d.y); vec3 P = E + d*ts;\n"
     "    if(!sf && !sky(p)){ float dp = max(P.y - wq[10].x, 0.0); vec2 x = P.xz*0.11;\n"
     "      float c1 = pow(1.0 - abs(2.0*vn(x + vec2(tm*0.21, tm*0.13)) - 1.0), 7.0), c2 = pow(1.0 - abs(2.0*vn(x*1.37 - vec2(tm*0.17, -tm*0.19) + 4.0) - 1.0), 7.0);\n"
     "      c += vec3(0.75, 0.95, 1.0)*(c1 + c2)*0.5*exp(-dp/70.0)*(1.0 - smoothstep(150.0, 900.0, ts))*(fg ? 0.5 : 1.0); }\n"
@@ -5643,7 +5645,7 @@ static void glr_flush_queue() {
             size_t gd_i0 = i; bool gdb = hgr && gd_at(i);
             while (i + 1 < queue.size() && i + 1 != cdk_at) {
                 const Job& q = queue[i + 1];
-                if (q.cls != 2 || q.st_tex != t.st_tex || q.sv != t.sv || (size_t)q.y0 != ib + ni) break;
+                if (q.cls != 2 || q.st_tex != t.st_tex || q.sv != t.sv || q.wsf != t.wsf || (size_t)q.y0 != ib + ni) break;
                 if (gd_act && (q.gr >= 0 && gd_at(i + 1)) != gdb) break;
                 gpl = gpl && gplain(q);
                 hgr |= q.gr >= 0;

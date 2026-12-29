@@ -24,7 +24,7 @@ struct VkTex {
     int minf = 0x2702, magf = GL_LINEAR, wraps = GL_REPEAT, wrapt = GL_REPEAT, maxl = 1000;
     float aniso = 1.0f, bias = 0.0f;
     VkSampler smp = VK_NULL_HANDLE;
-    uint32_t gen = 0;
+    uint32_t gen = 0; GLuint tbuf = 0;   // tbuf: buffer read through this texture
 };
 struct VkBufMem { VkBuffer b = VK_NULL_HANDLE; VmaAllocation mem = nullptr; uint8_t* map = nullptr; VkDeviceSize cap = 0; uint64_t free_at = 0; };
 struct VkBuf { VkBufMem cur; std::vector<VkBufMem> old; VkDeviceSize size = 0; bool used = false; };
@@ -44,6 +44,7 @@ struct VkProg {
     std::vector<uint8_t> block; std::vector<int> unit;
     std::vector<std::pair<int, int>> loc;   // location -> uniform (or -1 - sampler), element
     uint32_t gen = 1;
+    std::vector<std::string> cap; VkPipeline cs = VK_NULL_HANDLE;   // outputs captured into a buffer and the compute pipeline that does it
 };
 
 template <class T> struct VkSlots {
@@ -94,8 +95,8 @@ struct VkState {
     int sref = 0; GLuint smask = 0xFFFFFFFFu, swm = 0xFFFFFFFFu;
     float bc[4] = {0, 0, 0, 0}, cc[4] = {0, 0, 0, 0}, cd = 1.0f; int cs = 0;
     bool cm[4] = {true, true, true, true}, dm = true;
-    GLuint prog = 0, vao = 0, dfb = 0, rfb = 0, abuf = 0, rb = 0;
-    int at = 0; GLuint tex[48] = {}, texms[48] = {};
+    GLuint prog = 0, vao = 0, dfb = 0, rfb = 0, abuf = 0, rb = 0, tbuf = 0, crbuf = 0, fbuf = 0; GLintptr foff = 0; bool fon = false;
+    int at = 0; GLuint tex[48] = {}, texms[48] = {}, texb[48] = {};
     int ua = 4, ur = 0, pa = 4;
 };
 struct VkChunk { VkBuffer b; VmaAllocation mem; uint8_t* map; VkDeviceSize cap, at; };
@@ -174,7 +175,7 @@ static VkSlot* vk_slot_new() {
 static void vk_barrier(VkCommandBuffer cmd) {
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    const VkPipelineStageFlags gfx = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkPipelineStageFlags gfx = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     vkCmdPipelineBarrier(cmd, gfx, gfx, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 static VkCommandBuffer vk_cmd() {
@@ -339,7 +340,8 @@ static VkSampler vk_sampler(VkTex& t) {
     }
     return t.smp = s;
 }
-static VkTex* vk_bound(GLenum target) { GLuint i = target == GL_TEXTURE_2D_MULTISAMPLE ? vc->s.texms[vc->s.at] : vc->s.tex[vc->s.at]; return vt_tex.get(i); }
+static GLuint* vk_units(GLenum t) { return t == GL_TEXTURE_2D_MULTISAMPLE ? vc->s.texms : t == 0x8C2A ? vc->s.texb : vc->s.tex; }
+static VkTex* vk_bound(GLenum target) { return vt_tex.get(vk_units(target)[vc->s.at]); }
 
 static uint16_t vk_half(float f) {
     uint32_t x; memcpy(&x, &f, 4);
@@ -386,12 +388,12 @@ static void __stdcall v_glDeleteTextures(GLsizei n, const GLuint* o) {
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     for (int i = 0; i < n; i++) {
         if (!o[i]) continue;
-        for (int u = 0; u < 48; u++) { if (vc->s.tex[u] == o[i]) vc->s.tex[u] = 0; if (vc->s.texms[u] == o[i]) vc->s.texms[u] = 0; }
+        for (int u = 0; u < 48; u++) { if (vc->s.tex[u] == o[i]) vc->s.tex[u] = 0; if (vc->s.texms[u] == o[i]) vc->s.texms[u] = 0; if (vc->s.texb[u] == o[i]) vc->s.texb[u] = 0; }
         VkTex* t = vt_tex.take(o[i]);
         if (t) { vk_tex_drop(*t); vk_later([t] { delete t; }); }
     }
 }
-static void __stdcall v_glBindTexture(GLenum t, GLuint i) { (t == GL_TEXTURE_2D_MULTISAMPLE ? vc->s.texms : vc->s.tex)[vc->s.at] = i; }
+static void __stdcall v_glBindTexture(GLenum t, GLuint i) { vk_units(t)[vc->s.at] = i; }
 static void __stdcall v_glActiveTexture(GLenum u) { int i = (int)(u - GL_TEXTURE0); if (i >= 0 && i < 48) vc->s.at = i; }
 static void __stdcall v_glTexImage2D(GLenum tg, GLint l, GLint inf, GLsizei w, GLsizei h, GLint, GLenum fmt, GLenum type, const void* px) {
     VkTex* t = vk_bound(tg);
@@ -455,29 +457,33 @@ static void __stdcall v_glGenerateMipmap(GLenum tg) {
 static void __stdcall v_glPixelStorei(GLenum p, GLint v) { if (p == GL_UNPACK_ALIGNMENT) vc->s.ua = v; else if (p == GL_UNPACK_ROW_LENGTH) vc->s.ur = v; else if (p == GL_PACK_ALIGNMENT) vc->s.pa = v; }
 
 // ---- buffers
+static VkBufMem vk_zero;
+static std::vector<VkBufMem> vk_spare;   // memory of deleted buffers, already out of the GPU: the port renews some at every flush
+static void vk_spare_put(const VkBufMem& m) { if (vk_spare.size() < 24 && m.cap <= (4u << 20)) vk_spare.push_back(m); else vmaDestroyBuffer(vk_vma, m.b, m.mem); }
 static void vk_buf_new(VkBuf& b, VkDeviceSize n) {
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     if (b.cur.b) { b.cur.free_at = b.used ? ++vk_epoch : 0; b.old.push_back(b.cur); b.cur = VkBufMem(); }
     uint64_t m = vk_oldest();
     for (size_t i = 0; i < b.old.size(); i++) if (b.old[i].free_at <= m && b.old[i].cap >= n) { b.cur = b.old[i]; b.old.erase(b.old.begin() + i); break; }
+    if (!b.cur.b) for (size_t i = vk_spare.size(); i-- > 0;) if (vk_spare[i].cap >= n && vk_spare[i].cap <= n * 4 + 65536) { b.cur = vk_spare[i]; vk_spare.erase(vk_spare.begin() + i); break; }
     if (!b.cur.b) {
         for (size_t i = 0; i < b.old.size();) if (b.old[i].free_at <= m) { vmaDestroyBuffer(vk_vma, b.old[i].b, b.old[i].mem); b.old.erase(b.old.begin() + i); } else i++;
         b.cur.cap = std::max<VkDeviceSize>(n + n / 2, 4096);
-        vk_buffer_make(b.cur.cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, &b.cur.b, &b.cur.mem, &b.cur.map);
+        vk_buffer_make(b.cur.cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, &b.cur.b, &b.cur.mem, &b.cur.map);
     }
     b.used = false;
 }
-static VkBuf* vk_buf_bound(GLenum t) { if (t == GL_ARRAY_BUFFER) return vt_buf.get(vc->s.abuf); if (t == GL_ELEMENT_ARRAY_BUFFER) { VkVao* v = vt_vao.get(vc->s.vao); return v ? vt_buf.get(v->ibo) : nullptr; } return nullptr; }
+static VkBuf* vk_buf_bound(GLenum t) { if (t == GL_ARRAY_BUFFER) return vt_buf.get(vc->s.abuf); if (t == GL_ELEMENT_ARRAY_BUFFER) { VkVao* v = vt_vao.get(vc->s.vao); return v ? vt_buf.get(v->ibo) : nullptr; } return vt_buf.get(t == 0x8C2A ? vc->s.tbuf : t == 0x8F36 ? vc->s.crbuf : t == 0x8C8E ? vc->s.fbuf : 0); }
 static void __stdcall v_glGenBuffers(GLsizei n, GLuint* o) { std::lock_guard<std::recursive_mutex> g(vk_mx); for (int i = 0; i < n; i++) o[i] = vt_buf.add(); }
 static void __stdcall v_glDeleteBuffers(GLsizei n, const GLuint* o) {
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     for (int i = 0; i < n; i++) {
         VkBuf* b = vt_buf.take(o[i]); if (!b) continue;
         if (vc->s.abuf == o[i]) vc->s.abuf = 0;
-        vk_later([b] { if (b->cur.b) b->old.push_back(b->cur); for (auto& m : b->old) vmaDestroyBuffer(vk_vma, m.b, m.mem); delete b; });
+        vk_later([b] { if (b->cur.b) b->old.push_back(b->cur); for (auto& m : b->old) vk_spare_put(m); delete b; });
     }
 }
-static void __stdcall v_glBindBuffer(GLenum t, GLuint i) { if (t == GL_ARRAY_BUFFER) vc->s.abuf = i; else if (t == GL_ELEMENT_ARRAY_BUFFER) { VkVao* v = vt_vao.get(vc->s.vao); if (v) v->ibo = i; } }
+static void __stdcall v_glBindBuffer(GLenum t, GLuint i) { if (t == GL_ARRAY_BUFFER) vc->s.abuf = i; else if (t == GL_ELEMENT_ARRAY_BUFFER) { VkVao* v = vt_vao.get(vc->s.vao); if (v) v->ibo = i; } else if (t == 0x8C2A) vc->s.tbuf = i; else if (t == 0x8F36) vc->s.crbuf = i; }
 static void __stdcall v_glBufferData(GLenum t, GLsizeiptr n, const void* p, GLenum) {
     VkBuf* b = vk_buf_bound(t); if (!b) return;
     if (!b->cur.b || b->used || b->cur.cap < (VkDeviceSize)n) vk_buf_new(*b, (VkDeviceSize)std::max<GLsizeiptr>(n, 1));
@@ -503,6 +509,25 @@ static void __stdcall v_glVertexAttribPointer(GLuint i, GLint n, GLenum type, GL
     a.stride = stride ? stride : n * (type == GL_FLOAT ? 4 : 1); v->gen++;
 }
 
+static void __stdcall v_glTexBuffer(GLenum t, GLenum, GLuint b) { VkTex* x = vk_bound(t); if (x) x->tbuf = b; }
+static void __stdcall v_glVertexAttribIPointer(GLuint, GLint, GLenum, GLsizei, const void*) {}
+static void __stdcall v_glBindBufferRange(GLenum t, GLuint, GLuint b, GLintptr o, GLsizeiptr) { if (t == 0x8C8E) { vc->s.fbuf = b; vc->s.foff = o; } }
+static void __stdcall v_glCopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr n) {
+    VkBuf *a = vk_buf_bound(rt), *b = vk_buf_bound(wt);
+    if (!a || !b || !a->cur.b || !b->cur.b || n <= 0 || (VkDeviceSize)(ro + n) > a->size || (VkDeviceSize)(wo + n) > b->size) return;
+    VkBufferCopy k{(VkDeviceSize)ro, (VkDeviceSize)wo, (VkDeviceSize)n};
+    vkCmdCopyBuffer(vk_xfer(), a->cur.b, b->cur.b, 1, &k);
+    a->used = b->used = true; vc->wrote = true;
+}
+static void __stdcall v_glGetBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, void* p) {
+    VkBuf* b = vk_buf_bound(t);
+    if (!b || !b->cur.map || o < 0 || (VkDeviceSize)(o + n) > b->size) return;
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(vk_xfer(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vk_submit_wait();
+    memcpy(p, b->cur.map + o, (size_t)n);
+}
+
 // ---- programs
 static GLuint __stdcall v_glCreateShader(GLenum t) { std::lock_guard<std::recursive_mutex> g(vk_mx); GLuint i = vt_sh.add(); if (i) vt_sh.get(i)->type = t; return i; }
 static void __stdcall v_glShaderSource(GLuint i, GLsizei n, const GLchar* const* s, const GLint* len) {
@@ -525,18 +550,30 @@ static void __stdcall v_glLinkProgram(GLuint i) {
     VkProg* p = vt_prog.get(i); if (!p) return;
     VkSources src;
     { std::lock_guard<std::recursive_mutex> g(vk_mx); src = vk_src[i]; vk_src.erase(i); }
-    p->ok = spv_build(src.s[0].c_str(), src.s[1].c_str(), p->r, p->log);
+    p->ok = p->cap.empty() ? spv_build(src.s[0].c_str(), src.s[1].c_str(), p->r, p->log) : spv_build_cs(src.s[0].c_str(), p->cap, p->r, p->log);
     if (!p->ok) return;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    if (!p->r.cs.empty()) { mi.codeSize = p->r.cs.size() * 4; mi.pCode = p->r.cs.data(); vkCreateShaderModule(vk_dev, &mi, nullptr, &p->vs); }
+    else {
     mi.codeSize = p->r.vs.size() * 4; mi.pCode = p->r.vs.data(); vkCreateShaderModule(vk_dev, &mi, nullptr, &p->vs);
     mi.codeSize = p->r.fs.size() * 4; mi.pCode = p->r.fs.data(); vkCreateShaderModule(vk_dev, &mi, nullptr, &p->fs);
+    }
+    const bool cs = !p->r.cs.empty();
+    const VkShaderStageFlags stg = cs ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     std::vector<VkDescriptorSetLayoutBinding> b;
-    if (p->r.block_binding >= 0) b.push_back({(uint32_t)p->r.block_binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
-    for (auto& s : p->r.samplers) b.push_back({(uint32_t)s.binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (uint32_t)s.count, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+    if (cs) b.push_back({SPV_OUT_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stg, nullptr});
+    if (p->r.block_binding >= 0) b.push_back({(uint32_t)p->r.block_binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, stg, nullptr});
+    for (auto& s : p->r.samplers) b.push_back({(uint32_t)s.binding, s.buf ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (uint32_t)s.count, stg, nullptr});
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; li.bindingCount = (uint32_t)b.size(); li.pBindings = b.data();
     vkCreateDescriptorSetLayout(vk_dev, &li, nullptr, &p->sl);
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; pi.setLayoutCount = 1; pi.pSetLayouts = &p->sl;
+    VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 12}; if (cs) { pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pc; }
     vkCreatePipelineLayout(vk_dev, &pi, nullptr, &p->pl);
+    if (cs) {
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.layout = p->pl;
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = p->vs; ci.stage.pName = "main";
+        if (vkCreateComputePipelines(vk_dev, vk_pcache, 1, &ci, nullptr, &p->cs) != VK_SUCCESS) { p->ok = false; p->log = "compute pipeline"; return; }
+    }
     p->block.assign((size_t)std::max(p->r.block_size, 16), 0);
     p->unit.assign(p->r.samplers.empty() ? 0 : (size_t)(p->r.samplers.back().first + p->r.samplers.back().count), 0);
     for (size_t k = 0; k < p->r.uniforms.size(); k++) for (int e = 0; e < p->r.uniforms[k].count; e++) p->loc.push_back({(int)k, e});
@@ -555,6 +592,7 @@ static void __stdcall v_glDeleteProgram(GLuint i) {
     for (auto it = vk_pipes.begin(); it != vk_pipes.end();) if (it->first.prog == i) { dead.push_back(it->second); it = vk_pipes.erase(it); } else ++it;
     for (VCtx* c : vk_ctxs) if (c->key.prog == i) c->key_ok = false;
     vk_later([p, dead] {
+        if (p->cs) vkDestroyPipeline(vk_dev, p->cs, nullptr);
         for (VkPipeline q : dead) vkDestroyPipeline(vk_dev, q, nullptr);
         if (p->vs) vkDestroyShaderModule(vk_dev, p->vs, nullptr);
         if (p->fs) vkDestroyShaderModule(vk_dev, p->fs, nullptr);
@@ -600,6 +638,18 @@ static void __stdcall v_glUniformMatrix4fv(GLint l, GLsizei n, GLboolean tr, con
 }
 static void __stdcall v_glProgramUniform1i(GLuint p, GLint l, GLint a) { vk_uniform(vt_prog.get(p), l, &a, 4, 1, true); }
 static void __stdcall v_glProgramUniform1f(GLuint p, GLint l, GLfloat a) { vk_uniform(vt_prog.get(p), l, &a, 4, 1, false); }
+
+static void __stdcall v_glTransformFeedbackVaryings(GLuint i, GLsizei n, const GLchar* const* s, GLenum) { VkProg* p = vt_prog.get(i); if (p) { p->cap.clear(); for (int k = 0; k < n; k++) p->cap.push_back(s[k]); } }
+static void vk_uniform_get(GLuint i, GLint l, void* o, bool integer) {
+    VkProg* p = vt_prog.get(i); if (!p || l < 0 || (size_t)l >= p->loc.size()) return;
+    int u = p->loc[l].first, e = p->loc[l].second;
+    if (u < 0) { if (integer) *(GLint*)o = p->unit[p->r.samplers[-1 - u].first + e]; return; }
+    const SpvUniform& q = p->r.uniforms[u];
+    int n = q.type == GL_FLOAT || q.type == 0x1404 || q.type == 0x8B56 ? 1 : q.type == 0x8B50 ? 2 : q.type == 0x8B51 ? 3 : 4;
+    memcpy(o, p->block.data() + q.offset + (size_t)e * q.stride, (size_t)n * 4);
+}
+static void __stdcall v_glGetUniformfv(GLuint p, GLint l, GLfloat* o) { vk_uniform_get(p, l, o, false); }
+static void __stdcall v_glGetUniformiv(GLuint p, GLint l, GLint* o) { vk_uniform_get(p, l, o, true); }
 
 // ---- framebuffers
 static void __stdcall v_glGenRenderbuffers(GLsizei n, GLuint* o) { std::lock_guard<std::recursive_mutex> g(vk_mx); for (int i = 0; i < n; i++) o[i] = vt_rb.add(); }
@@ -717,7 +767,6 @@ static VkFormat vk_vfmt(const VkAttr& a) {
     if (a.type == GL_BYTE) return a.norm ? VK_FORMAT_R8G8B8A8_SNORM : VK_FORMAT_R8G8B8A8_SSCALED;
     return a.norm ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_USCALED;
 }
-static VkBufMem vk_zero;
 static VkPipeline vk_pipe_make(const VkPipeKey& k, const VkProg& p) {
     VkPipelineShaderStageCreateInfo st[2]{};
     for (int i = 0; i < 2; i++) { st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st[i].module = i ? p.fs : p.vs; st[i].pName = "main"; }
@@ -748,7 +797,7 @@ static VkPipeline vk_pipe_make(const VkPipeKey& k, const VkProg& p) {
     return r;
 }
 static VkTex vk_none, vk_none_ms;
-static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd) {
+static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd, const VkBuf* out = nullptr) {
     VCtx& c = *vc; VkSlot* s = c.cur;
     if (p.r.block_binding >= 0 && (c.u_slot != s || c.u_prog != c.s.prog || c.u_gen != p.gen)) {
         VkRoom r = vk_room(p.block.size(), vk_ubo_align);
@@ -756,11 +805,19 @@ static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd) {
         c.u_slot = s; c.u_prog = c.s.prog; c.u_gen = p.gen; c.u_off = (uint32_t)r.off; c.u_buf = r.b;
     }
     size_t n = p.unit.size();
-    VkDescriptorImageInfo ii[48]; if (n > 48) return false;
+    VkDescriptorImageInfo ii[48]; VkDescriptorBufferInfo bb[49]; if (n > 48) return false;
     uint64_t h = (uint64_t)(uintptr_t)p.sl * 0x9E3779B97F4A7C15ull ^ (p.r.block_binding >= 0 ? (uint64_t)(uintptr_t)c.u_buf : 0);
+    if (out) h = (h ^ (uint64_t)(uintptr_t)out->cur.b) * 0x100000001B3ull;
     for (size_t i = 0, q = 0; i < n; i++) {
         int u = p.unit[i]; if (u < 0 || u > 47) u = 0;
         while ((int)i >= p.r.samplers[q].first + p.r.samplers[q].count) q++;
+        if (p.r.samplers[q].buf) {
+            VkTex* x = vt_tex.get(c.s.texb[u]); VkBuf* b = x ? vt_buf.get(x->tbuf) : nullptr;
+            if (b && b->cur.b) b->used = true;
+            bb[i] = {b && b->cur.b ? b->cur.b : vk_zero.b, 0, b && b->cur.b ? std::min<VkDeviceSize>(std::max<VkDeviceSize>(b->size, 16), vk_max_sbuf) : 256};
+            h = (h ^ (uint64_t)(uintptr_t)bb[i].buffer) * 0x100000001B3ull; h ^= h >> 31; h = (h ^ bb[i].range) * 0x9E3779B97F4A7C15ull; h ^= h >> 29;
+            continue;
+        }
         bool ms = p.r.samplers[q].ms;
         VkTex* t = vt_tex.get(ms ? c.s.texms[u] : c.s.tex[u]);
         if (!t || !t->img || (t->samples > 1) != ms) t = ms ? &vk_none_ms : &vk_none;
@@ -772,8 +829,8 @@ static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd) {
     if (!d) {
         for (;;) {
             if (s->dpi >= s->dp.size()) {
-                VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 512}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}};
-                VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = 512; pi.poolSizeCount = 2; pi.pPoolSizes = ps;
+                VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 512}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024}};
+                VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = 512; pi.poolSizeCount = 3; pi.pPoolSizes = ps;
                 VkDescriptorPool q; if (vkCreateDescriptorPool(vk_dev, &pi, nullptr, &q) != VK_SUCCESS) return false;
                 s->dp.push_back(q);
             }
@@ -781,12 +838,14 @@ static bool vk_bind_set(const VkProg& p, VkCommandBuffer cmd) {
             if (vkAllocateDescriptorSets(vk_dev, &ai, &d) == VK_SUCCESS) break;
             d = VK_NULL_HANDLE; s->dpi++;
         }
-        VkWriteDescriptorSet w[49]; uint32_t k = 0;
+        VkWriteDescriptorSet w[50]; uint32_t k = 0;
         VkDescriptorBufferInfo bi{c.u_buf, 0, p.block.size()};
         if (p.r.block_binding >= 0) { w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = p.r.block_binding; w[k].descriptorCount = 1; w[k].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[k++].pBufferInfo = &bi; }
-        for (size_t i = 0; i < p.r.samplers.size(); i++) { w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = p.r.samplers[i].binding; w[k].descriptorCount = (uint32_t)p.r.samplers[i].count; w[k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[k++].pImageInfo = &ii[p.r.samplers[i].first]; }
+        for (size_t i = 0; i < p.r.samplers.size(); i++) { w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = p.r.samplers[i].binding; w[k].descriptorCount = (uint32_t)p.r.samplers[i].count; w[k].descriptorType = p.r.samplers[i].buf ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[k].pBufferInfo = &bb[p.r.samplers[i].first]; w[k++].pImageInfo = &ii[p.r.samplers[i].first]; }
+        if (out) { bb[48] = {out->cur.b, 0, std::min<VkDeviceSize>(out->size, vk_max_sbuf)}; w[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[k].dstSet = d; w[k].dstBinding = SPV_OUT_BINDING; w[k].descriptorCount = 1; w[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[k++].pBufferInfo = &bb[48]; }
         vkUpdateDescriptorSets(vk_dev, k, w, 0, nullptr);
     }
+    if (out) { vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pl, 0, 1, &d, p.r.block_binding >= 0 ? 1 : 0, &c.u_off); return true; }
     if (c.set != d || c.set_pl != p.pl || (p.r.block_binding >= 0 && c.set_off != c.u_off)) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pl, 0, 1, &d, p.r.block_binding >= 0 ? 1 : 0, &c.u_off);
         c.set = d; c.set_pl = p.pl; c.set_off = c.u_off;
@@ -842,8 +901,21 @@ static bool vk_ready(bool indexed) {
     c.dyn_ok = true;
     return vk_bind_set(*p, cmd);
 }
+static void vk_capture(GLint first, GLsizei n) {
+    const VkState& s = vc->s; VkProg* p = vt_prog.get(s.prog); VkBuf* b = vt_buf.get(s.fbuf);
+    if (!p || !p->cs || !b || !b->cur.b || (VkDeviceSize)s.foff + (VkDeviceSize)n * p->r.cs_words * 4 > b->size) return;
+    VkCommandBuffer cmd = vk_xfer();
+    if (!vk_bind_set(*p, cmd, b)) return;
+    int pc[3] = {first, n, (int)(s.foff / 4)};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p->cs);
+    vkCmdPushConstants(cmd, p->pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 12, pc);
+    vkCmdDispatch(cmd, (uint32_t)(n + 63) / 64, 1, 1);
+    b->used = true; vc->wrote = true;
+}
+static void __stdcall v_glBeginTransformFeedback(GLenum) { vc->s.fon = true; }
+static void __stdcall v_glEndTransformFeedback() { vc->s.fon = false; }
 static bool vk_mode(GLenum m) { if (m == GL_TRIANGLES) return true; static int n = 0; if (n++ < 5) printf("vk: tipo de dibujo 0x%X sin soporte\n", m); return false; }
-static void __stdcall v_glDrawArrays(GLenum m, GLint f, GLsizei n) { if (n > 0 && vk_mode(m) && vk_ready(false)) vkCmdDraw(vc->cur->cmd, (uint32_t)n, 1, (uint32_t)f, 0); }
+static void __stdcall v_glDrawArrays(GLenum m, GLint f, GLsizei n) { if (n > 0 && vc->s.fon) { vk_capture(f, n); return; } if (n > 0 && vk_mode(m) && vk_ready(false)) vkCmdDraw(vc->cur->cmd, (uint32_t)n, 1, (uint32_t)f, 0); }
 static void __stdcall v_glDrawElements(GLenum m, GLsizei n, GLenum t, const void* o) { if (n > 0 && t == GL_UNSIGNED_INT && vk_mode(m) && vk_ready(true)) vkCmdDrawIndexed(vc->cur->cmd, (uint32_t)n, 1, (uint32_t)((size_t)o / 4), 0, 0); }
 
 static GLuint vk_clr_prog = 0, vk_clr_vao = 0; static GLint vk_clr_c = -1, vk_clr_z = -1;
@@ -933,6 +1005,7 @@ static void __stdcall v_glGetIntegerv(GLenum p, GLint* o) {
     case 0x80CA: *o = (GLint)s.bf[3]; return;
     case 0x8009: case 0x883D: *o = (GLint)s.be; return;
     case 0x8872: *o = 32; return;
+    case 0x8C2B: *o = (GLint)std::min<uint32_t>(vk_max_sbuf / 16, 1u << 27); return;
     case 0x0D33: *o = vk_max_tex; return;
     case 0x8D57: *o = vk_samples & 8 ? 8 : vk_samples & 4 ? 4 : vk_samples & 2 ? 2 : 1; return;
     }
@@ -987,6 +1060,37 @@ static void __stdcall v_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLe
     }
     vmaDestroyBuffer(vk_vma, b.b, b.mem);
 }
+// antialiased depth and stencil to a plain target: sample 0, as the drivers do in OpenGL
+static bool vk_depth_resolve(VkTex& a, VkTex& b, int x, int y, int w, int h) {
+    if (!vk_pass2) return false;
+    static VkRenderPass rp[4] = {}; int ri = a.samples >= 8 ? 3 : a.samples >= 4 ? 2 : 1;
+    {
+        std::lock_guard<std::recursive_mutex> g(vk_mx);
+        if (!rp[ri]) {
+            VkAttachmentDescription2KHR d[2]; VkAttachmentReference2KHR r[2];
+            for (int i = 0; i < 2; i++) {
+                d[i] = {VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2_KHR}; d[i].format = vk_depth_fmt; d[i].samples = i ? VK_SAMPLE_COUNT_1_BIT : (VkSampleCountFlagBits)a.samples;
+                d[i].loadOp = d[i].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD; d[i].storeOp = d[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE; d[i].initialLayout = d[i].finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+                r[i] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2_KHR}; r[i].attachment = (uint32_t)i; r[i].layout = VK_IMAGE_LAYOUT_GENERAL; r[i].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+            }
+            VkSubpassDescriptionDepthStencilResolveKHR z{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE_KHR}; z.depthResolveMode = z.stencilResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT_KHR; z.pDepthStencilResolveAttachment = &r[1];
+            VkSubpassDescription2KHR sp{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2_KHR}; sp.pNext = &z; sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sp.pDepthStencilAttachment = &r[0];
+            VkRenderPassCreateInfo2KHR ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2_KHR}; ci.attachmentCount = 2; ci.pAttachments = d; ci.subpassCount = 1; ci.pSubpasses = &sp;
+            if (vk_pass2(vk_dev, &ci, nullptr, &rp[ri]) != VK_SUCCESS) { rp[ri] = VK_NULL_HANDLE; return false; }
+        }
+    }
+    int x1 = std::min({x + w, a.w, b.w}), y1 = std::min({y + h, a.h, b.h}); x = std::max(0, x); y = std::max(0, y);
+    if (x1 <= x || y1 <= y) return true;
+    VkImageView v[2] = {a.att, b.att}; VkFramebuffer fb;
+    VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO}; fi.renderPass = rp[ri]; fi.attachmentCount = 2; fi.pAttachments = v; fi.width = (uint32_t)std::min(a.w, b.w); fi.height = (uint32_t)std::min(a.h, b.h); fi.layers = 1;
+    if (vkCreateFramebuffer(vk_dev, &fi, nullptr, &fb) != VK_SUCCESS) return false;
+    VkCommandBuffer cmd = vk_xfer();
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO}; bi.renderPass = rp[ri]; bi.framebuffer = fb; bi.renderArea = {{x, y}, {(uint32_t)(x1 - x), (uint32_t)(y1 - y)}};
+    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE); vkCmdEndRenderPass(cmd);
+    vc->wrote = true;
+    vk_later([=] { vkDestroyFramebuffer(vk_dev, fb, nullptr); });
+    return true;
+}
 static void vk_copy(VkTex& a, VkTex& b, int sl, int dl, int sx, int sy, int dx, int dy, int w, int h, VkImageAspectFlags as) {
     int bw = std::max(1, b.w >> dl), bh = std::max(1, b.h >> dl);
     int cx = std::max({0, -sx, -dx}), cy = std::max({0, -sy, -dy});
@@ -1023,6 +1127,7 @@ static void __stdcall v_glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint
         if (!(m & (i ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_COLOR_BUFFER_BIT))) continue;
         VkTex *a = i ? vk_dep(*rf) : vk_col(*rf), *b = i ? vk_dep(*df) : vk_col(*df);
         if (!a || !b) continue;
+        if (same && i && a->samples > 1 && b->samples == 1 && sx0 == dx0 && sy0 == dy0 && vk_depth_resolve(*a, *b, sx0, sy0, sx1 - sx0, sy1 - sy0)) continue;
         if (same) { vk_copy(*a, *b, 0, 0, sx0, sy0, dx0, dy0, sx1 - sx0, sy1 - sy0, i ? ((m & GL_DEPTH_BUFFER_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | ((m & GL_STENCIL_BUFFER_BIT) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0) : VK_IMAGE_ASPECT_COLOR_BIT); continue; }
         if (a->samples > 1 || b->samples > 1 || a->depth) { static int n = 0; if (n++ < 5) printf("vk: copia con escala sin soporte (muestras %d a %d, profundidad %d)\n", a->samples, b->samples, a->depth); continue; }
         auto cl = [](int v, int hi) { return std::max(0, std::min(v, hi)); };
@@ -1118,7 +1223,10 @@ static bool vk_surface(VkView& v, HWND h) {
 }
 static void* vkb_proc(const char* n) {
 #define X(ret, nombre, args) {#nombre, (void*)(ret (__stdcall*) args)v_##nombre},
-    static const struct { const char* n; void* p; } all[] = {TTT_GL_FUNCS {"glProgramUniform1i", (void*)v_glProgramUniform1i}, {"glProgramUniform1f", (void*)v_glProgramUniform1f}};
+    static const struct { const char* n; void* p; } all[] = {TTT_GL_FUNCS {"glProgramUniform1i", (void*)v_glProgramUniform1i}, {"glProgramUniform1f", (void*)v_glProgramUniform1f},
+        {"glTransformFeedbackVaryings", (void*)v_glTransformFeedbackVaryings}, {"glBeginTransformFeedback", (void*)v_glBeginTransformFeedback}, {"glEndTransformFeedback", (void*)v_glEndTransformFeedback},
+        {"glBindBufferRange", (void*)v_glBindBufferRange}, {"glTexBuffer", (void*)v_glTexBuffer}, {"glVertexAttribIPointer", (void*)v_glVertexAttribIPointer}, {"glCopyBufferSubData", (void*)v_glCopyBufferSubData},
+        {"glGetBufferSubData", (void*)v_glGetBufferSubData}, {"glGetUniformfv", (void*)v_glGetUniformfv}, {"glGetUniformiv", (void*)v_glGetUniformiv}};
 #undef X
     for (auto& e : all) if (!strcmp(e.n, n)) return e.p;
     return nullptr;
@@ -1132,7 +1240,7 @@ static bool vkb_init(HWND h) {
     const char* e = getenv("TTT_VSYNC"); vk_vs = e ? atoi(e) : 0;
     vk_view_size(vk_main);
     RECT r; GetClientRect(h, &r); vc->s.vp[2] = r.right; vc->s.vp[3] = r.bottom;
-    vk_buffer_make(256, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true, &vk_zero.b, &vk_zero.mem, &vk_zero.map);
+    vk_buffer_make(256, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, &vk_zero.b, &vk_zero.mem, &vk_zero.map);
     if (!vk_zero.map) { vk_close(); return false; }
     memset(vk_zero.map, 0, 256); { float one = 1.0f; memcpy(vk_zero.map + 12, &one, 4); }
     vk_tex_make(vk_none, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 1); vk_none.made = 1;
