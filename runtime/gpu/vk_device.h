@@ -47,6 +47,9 @@ static VmaAllocator vk_vma = nullptr;
 static VkPipelineCache vk_pcache = VK_NULL_HANDLE;
 static VkFormat vk_depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
 static VkDeviceSize vk_ubo_align = 256;
+static const VkDeviceSize vk_row_align = 1, vk_copy_align = 16;
+static const bool vk_local = false;   // buffers without data of their own go to memory only the card sees; here VMA already finds one both see
+static void vk_buffer_local(VkDeviceSize, VkBuffer*, VmaAllocation*) {}
 static VkSampleCountFlags vk_samples = 1;
 static float vk_max_aniso = 1.0f;
 static int vk_max_tex = 4096;

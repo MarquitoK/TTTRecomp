@@ -13,7 +13,13 @@
 #include <unordered_map>
 #include <vector>
 #include "gpu/spirv.h"
+#ifdef TTT_DX12   // the same engine over DirectX 12: see backend_dx.cpp
+#include "gpu/dx_device.h"
+#else
 #include "gpu/vk_device.h"
+#endif
+
+namespace {   // compiled twice: nothing of one may be taken by the other
 
 // Vulkan engine: the drawing functions of the port (gl.h) over one device and one queue. Every drawing thread has
 // its own state and its own command buffers; the order between threads is the order in which they are submitted.
@@ -443,14 +449,15 @@ static void vk_tex_put(VkTex& t, int l, int x, int y, int w, int h, GLenum fmt, 
     int bpp = vk_px(t.fmt), n = fmt == 0x1903 ? 1 : 4, sb = n * (type == GL_FLOAT ? 4 : type == 0x140B ? 2 : 1);
     size_t src = (size_t)(s.ur > 0 ? s.ur : w) * sb; src = (src + s.ua - 1) / s.ua * s.ua;
     VkCommandBuffer cmd = vk_xfer();
-    VkRoom r = vk_room((VkDeviceSize)w * h * bpp, 16);
+    const size_t row = ((size_t)w * bpp + vk_row_align - 1) / vk_row_align * vk_row_align;
+    VkRoom r = vk_room((VkDeviceSize)row * h, vk_copy_align);
     for (int j = 0; j < h; j++) {
-        const uint8_t* a = (const uint8_t*)px + src * j; uint8_t* d = r.p + (size_t)w * bpp * j;
+        const uint8_t* a = (const uint8_t*)px + src * j; uint8_t* d = r.p + row * j;
         if (t.fmt == VK_FORMAT_R16G16B16A16_SFLOAT && type == GL_FLOAT) { const float* q = (const float*)a; uint16_t* o = (uint16_t*)d; for (int i = 0; i < w * 4; i++) o[i] = vk_half(q[i]); }
         else if (fmt == GL_BGRA) { const uint32_t* q = (const uint32_t*)a; uint32_t* o = (uint32_t*)d; for (int i = 0; i < w; i++) { uint32_t v = q[i]; o[i] = (v & 0xFF00FF00u) | (v >> 16 & 0xFF) | (v & 0xFF) << 16; } }
         else memcpy(d, a, (size_t)w * bpp);
     }
-    VkBufferImageCopy k{}; k.bufferOffset = r.off; k.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)l, 0, 1};
+    VkBufferImageCopy k{}; k.bufferOffset = r.off; k.bufferRowLength = (uint32_t)(row / bpp); k.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)l, 0, 1};
     k.imageOffset = {x, y, 0}; k.imageExtent = {(uint32_t)w, (uint32_t)h, 1};
     vkCmdCopyBufferToImage(cmd, r.b, t.img, VK_IMAGE_LAYOUT_GENERAL, 1, &k);
     vc->wrote = true;
@@ -535,16 +542,18 @@ static void __stdcall v_glPixelStorei(GLenum p, GLint v) { if (p == GL_UNPACK_AL
 static VkBufMem vk_zero;
 static std::vector<VkBufMem> vk_spare;   // memory of deleted buffers, already out of the GPU: the port renews some at every flush
 static void vk_spare_put(const VkBufMem& m) { if (vk_spare.size() < 24 && m.cap <= (4u << 20)) vk_spare.push_back(m); else vmaDestroyBuffer(vk_vma, m.b, m.mem); }
-static void vk_buf_new(VkBuf& b, VkDeviceSize n) {
+static void vk_buf_new(VkBuf& b, VkDeviceSize n, bool local = false) {   // local: without a view for the CPU
+    auto fits = [&](const VkBufMem& q) { return q.cap >= n && !q.map == local; };
     std::lock_guard<std::recursive_mutex> g(vk_mx);
     if (b.cur.b) { b.cur.free_at = b.used ? ++vk_epoch : 0; b.old.push_back(b.cur); b.cur = VkBufMem(); }
     uint64_t m = vk_oldest();
-    for (size_t i = 0; i < b.old.size(); i++) if (b.old[i].free_at <= m && b.old[i].cap >= n) { b.cur = b.old[i]; b.old.erase(b.old.begin() + i); break; }
-    if (!b.cur.b) for (size_t i = vk_spare.size(); i-- > 0;) if (vk_spare[i].cap >= n && vk_spare[i].cap <= n * 4 + 65536) { b.cur = vk_spare[i]; vk_spare.erase(vk_spare.begin() + i); break; }
+    for (size_t i = 0; i < b.old.size(); i++) if (b.old[i].free_at <= m && fits(b.old[i])) { b.cur = b.old[i]; b.old.erase(b.old.begin() + i); break; }
+    if (!b.cur.b) for (size_t i = vk_spare.size(); i-- > 0;) if (fits(vk_spare[i]) && vk_spare[i].cap <= n * 4 + 65536) { b.cur = vk_spare[i]; vk_spare.erase(vk_spare.begin() + i); break; }
     if (!b.cur.b) {
         for (size_t i = 0; i < b.old.size();) if (b.old[i].free_at <= m) { vmaDestroyBuffer(vk_vma, b.old[i].b, b.old[i].mem); b.old.erase(b.old.begin() + i); } else i++;
         b.cur.cap = std::max<VkDeviceSize>(n + n / 2, 4096);
-        vk_buffer_make(b.cur.cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, &b.cur.b, &b.cur.mem, &b.cur.map);
+        if (local) vk_buffer_local(b.cur.cap, &b.cur.b, &b.cur.mem);
+        else vk_buffer_make(b.cur.cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, &b.cur.b, &b.cur.mem, &b.cur.map);
     }
     b.used = false;
 }
@@ -561,13 +570,18 @@ static void __stdcall v_glDeleteBuffers(GLsizei n, const GLuint* o) {
 static void __stdcall v_glBindBuffer(GLenum t, GLuint i) { if (t == GL_ARRAY_BUFFER) vc->s.abuf = i; else if (t == GL_ELEMENT_ARRAY_BUFFER) { VkVao* v = vt_vao.get(vc->s.vao); if (v) v->ibo = i; } else if (t == 0x8C2A) vc->s.tbuf = i; else if (t == 0x8F36) vc->s.crbuf = i; }
 static void __stdcall v_glBufferData(GLenum t, GLsizeiptr n, const void* p, GLenum) { VkCount cn_(VP_BUF);
     VkBuf* b = vk_buf_bound(t); if (!b) return;
-    if (!b->cur.b || b->used || b->cur.cap < (VkDeviceSize)n) vk_buf_new(*b, (VkDeviceSize)std::max<GLsizeiptr>(n, 1));
+    const bool local = vk_local && !p;
+    if (!b->cur.b || b->used || b->cur.cap < (VkDeviceSize)n || !b->cur.map != local) vk_buf_new(*b, (VkDeviceSize)std::max<GLsizeiptr>(n, 1), local);
     b->size = (VkDeviceSize)n;
     if (p && b->cur.map) memcpy(b->cur.map, p, (size_t)n);
 }
 static void __stdcall v_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, const void* p) { VkCount cn_(VP_BUF);
     VkBuf* b = vk_buf_bound(t);
-    if (!b || !b->cur.map || o < 0 || (VkDeviceSize)(o + n) > b->size) return;
+    if (!b || !b->cur.b || o < 0 || n <= 0 || (VkDeviceSize)(o + n) > b->size) return;
+    if (!b->cur.map) {   // through a copy, in order with the draws
+        VkCommandBuffer cmd = vk_xfer(); VkRoom r = vk_room((VkDeviceSize)n, 16); memcpy(r.p, p, (size_t)n);
+        VkBufferCopy k{r.off, (VkDeviceSize)o, (VkDeviceSize)n}; vkCmdCopyBuffer(cmd, r.b, b->cur.b, 1, &k); b->used = true; vc->wrote = true; return;
+    }
     if (b->used) { VkBufMem was = b->cur; vk_buf_new(*b, b->size); if (b->cur.b != was.b && b->cur.map) memcpy(b->cur.map, was.map, (size_t)b->size); }
     if (b->cur.map) memcpy(b->cur.map + o, p, (size_t)n);
 }
@@ -596,7 +610,12 @@ static void __stdcall v_glCopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, G
 }
 static void __stdcall v_glGetBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, void* p) {
     VkBuf* b = vk_buf_bound(t);
-    if (!b || !b->cur.map || o < 0 || (VkDeviceSize)(o + n) > b->size) return;
+    if (!b || !b->cur.b || o < 0 || (VkDeviceSize)(o + n) > b->size) return;
+    if (!b->cur.map) {
+        VkBufMem q; vk_buffer_make((VkDeviceSize)n, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, &q.b, &q.mem, &q.map); if (!q.map) return;
+        VkBufferCopy k{(VkDeviceSize)o, 0, (VkDeviceSize)n}; vkCmdCopyBuffer(vk_xfer(), b->cur.b, q.b, 1, &k); vk_submit_wait();
+        memcpy(p, q.map, (size_t)n); vmaDestroyBuffer(vk_vma, q.b, q.mem); return;
+    }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
     vkCmdPipelineBarrier(vk_xfer(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     vk_submit_wait();
@@ -1267,10 +1286,11 @@ static void __stdcall v_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLe
     int x0 = std::max(0, x), y0 = std::max(0, y), x1 = t ? std::min(t->w, x + w) : 0, y1 = t ? std::min(t->h, y + h) : 0;
     if (!t || t->samples > 1 || x1 <= x0 || y1 <= y0) return;
     int rw = x1 - x0, rh = y1 - y0, bpp = z ? 4 : vk_px(t->fmt);
-    VkBufMem b; vk_buffer_make((VkDeviceSize)rw * rh * bpp, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, &b.b, &b.mem, &b.map);
+    const size_t br = ((size_t)rw * bpp + vk_row_align - 1) / vk_row_align * vk_row_align;
+    VkBufMem b; vk_buffer_make((VkDeviceSize)br * rh, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, &b.b, &b.mem, &b.map);
     if (!b.map) return;
     VkCommandBuffer cmd = vk_xfer();
-    VkBufferImageCopy k{}; k.imageSubresource = {z ? (VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT : (VkImageAspectFlags)VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; k.imageOffset = {x0, y0, 0}; k.imageExtent = {(uint32_t)rw, (uint32_t)rh, 1};
+    VkBufferImageCopy k{}; k.bufferRowLength = (uint32_t)(br / bpp); k.imageSubresource = {z ? (VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT : (VkImageAspectFlags)VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; k.imageOffset = {x0, y0, 0}; k.imageExtent = {(uint32_t)rw, (uint32_t)rh, 1};
     vkCmdCopyImageToBuffer(cmd, t->img, VK_IMAGE_LAYOUT_GENERAL, b.b, 1, &k);
     vk_barrier(cmd);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -1278,7 +1298,7 @@ static void __stdcall v_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLe
     vk_submit_wait();
     vmaInvalidateAllocation(vk_vma, b.mem, 0, VK_WHOLE_SIZE);
     for (int j = 0; j < rh; j++) for (int i = 0; i < rw; i++) {
-        const uint8_t* a = b.map + ((size_t)j * rw + i) * bpp; uint8_t* o = (uint8_t*)out + row * (j + y0 - y) + (size_t)(i + x0 - x) * n * ob;
+        const uint8_t* a = b.map + (size_t)j * br + (size_t)i * bpp; uint8_t* o = (uint8_t*)out + row * (j + y0 - y) + (size_t)(i + x0 - x) * n * ob;
         float v[4] = {0, 0, 0, 1};
         if (!z && t->fmt == VK_FORMAT_R8G8B8A8_UNORM && ob == 1) { memcpy(o, a, 4); if (fmt == GL_BGRA) std::swap(o[0], o[2]); continue; }
         if (z) { if (vk_depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT) { uint32_t q; memcpy(&q, a, 4); v[0] = (float)((q & 0xFFFFFF) / 16777215.0); } else memcpy(v, a, 4); }
@@ -1289,6 +1309,13 @@ static void __stdcall v_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLe
     vmaDestroyBuffer(vk_vma, b.b, b.mem);
 }
 // antialiased depth and stencil to a plain target: sample 0, as the drivers do in OpenGL
+#ifdef TTT_DX12
+static bool vk_depth_resolve(VkTex& a, VkTex& b, int x, int y, int w, int h) {
+    int x1 = std::min({x + w, a.w, b.w}), y1 = std::min({y + h, a.h, b.h}); x = std::max(0, x); y = std::max(0, y);
+    if (x1 > x && y1 > y) { dx_depth_draw(*dx(vk_xfer()), dx(a.img), dx(b.img), x, y, x, y, x1 - x, y1 - y, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT); vc->wrote = true; }
+    return true;
+}
+#else
 static bool vk_depth_resolve(VkTex& a, VkTex& b, int x, int y, int w, int h) {
     if (!vk_pass2) return false;
     static VkRenderPass rp[4] = {}; int ri = a.samples >= 8 ? 3 : a.samples >= 4 ? 2 : 1;
@@ -1319,6 +1346,7 @@ static bool vk_depth_resolve(VkTex& a, VkTex& b, int x, int y, int w, int h) {
     vk_later([=] { vkDestroyFramebuffer(vk_dev, fb, nullptr); });
     return true;
 }
+#endif
 static void vk_copy(VkTex& a, VkTex& b, int sl, int dl, int sx, int sy, int dx, int dy, int w, int h, VkImageAspectFlags as) {
     int bw = std::max(1, b.w >> dl), bh = std::max(1, b.h >> dl);
     int cx = std::max({0, -sx, -dx}), cy = std::max({0, -sy, -dy});
@@ -1512,5 +1540,10 @@ static void vkb_second_close() {
     vkDestroySurfaceKHR(vk_inst, vk_second.surf, nullptr);
     vk_second.sc = VK_NULL_HANDLE; vk_second.surf = VK_NULL_HANDLE; vk_second.h = nullptr; vk_second.mode = -1;
 }
+}
+#ifdef TTT_DX12
+extern const GfxBackend GFX_DX12 = {"dx12", vkb_init, vkb_here, vkb_swap, vkb_vsync, vkb_proc, vkb_second_open, vkb_second_begin, vkb_second_present, vkb_second_close};
+#else
 extern const GfxBackend GFX_VULKAN = {"vulkan", vkb_init, vkb_here, vkb_swap, vkb_vsync, vkb_proc, vkb_second_open, vkb_second_begin, vkb_second_present, vkb_second_close};
+#endif
 #endif

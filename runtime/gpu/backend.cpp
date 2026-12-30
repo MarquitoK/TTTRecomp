@@ -20,9 +20,9 @@ bool gfx_load(void* (*proc)(const char*)) {
 #include "gpu/backend_gl.h"
 
 // OpenGL stays last: it is the engine every PC falls back to
-extern const GfxBackend GFX_VULKAN;
+extern const GfxBackend GFX_VULKAN, GFX_DX12;
 #include "gpu/backend_cmp.h"
-static const GfxBackend* const GFX_ALL[] = {&GFX_VULKAN, &GFX_COMPARE, &GFX_OPENGL};
+static const GfxBackend* const GFX_ALL[] = {&GFX_VULKAN, &GFX_DX12, &GFX_COMPARE, &GFX_OPENGL};
 static const GfxBackend* gfx = nullptr;
 static int gfx_vsync_early = -1;
 
