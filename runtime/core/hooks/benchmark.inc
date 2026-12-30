@@ -318,3 +318,23 @@ static void bm_tick(Ctx& c) {
     }
     }
 }
+
+// TTT_FIGHT_LOG=1 (pelea.csv): state of every fighter on every battle frame
+static void fl_tick() {
+    static int on = -1; static FILE* f = nullptr; static uint32_t lv = 0;
+    if (on < 0) { const char* e = getenv("TTT_FIGHT_LOG"); on = e && atoi(e) > 0; }
+    if (!on || psp_l32(0x08A78E14u) == lv) return;
+    lv = psp_l32(0x08A78E14u);
+    uint32_t tb = psp_l32(0x08A7DBC8u), base = guest_ptr(tb) ? psp_l32(tb + 4) : 0; int n = base ? (int)psp_l32(tb) : 0;
+    if (!guest_ptr(base)) return;
+    if (!f && !(f = fopen("pelea.csv", "w"))) { on = 0; return; }
+    if (ftell(f) == 0) fprintf(f, "vb,fps60,k,obj,act,sub,tk,x,y,z,vh,vy,yaw,hp,a34,flags,input,afr,asp,r,h\n");
+    for (int i = 0; i < n && i < 4; i++) {
+        uint32_t cb = base + i * 0x1A90u, en = entity_of(cb), pr = en ? psp_l32(en + 0x91C) : 0;
+        if (!psp_l32(cb + 0xC) || !en) continue;
+        fprintf(f, "%u,%d,%d,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.4f,%d,%.3f,%02X%02X%X,%08X,%.2f,%.3f,%.2f,%.2f\n", lv, psp_fps60(), i, psp_l32(cb + 0x2C), psp_l32(cb + 0x984), psp_l32(cb + 0x408), psp_l32(cb + 0x40C),
+                lf(cb + 0x40), lf(cb + 0x44), lf(cb + 0x48), lf(cb + 0xD8), lf(cb + 0xDC), lf(cb + 0x54), (int)psp_l32(cb + 0x1A34), lf(cb + 0xA34), psp_l8(cb + 0xDDA), psp_l8(cb + 0xF7C), psp_l32(cb + 0x400), psp_l32(cb + 0x780),
+                lf(en + 0xB60 + 0x138), lf(en + 0xB60 + 0x140), guest_ptr(pr) ? lf(pr + 0xC) : -9.0f, lf(en + 0x1034));
+    }
+    if ((lv & 63) == 0) fflush(f);
+}

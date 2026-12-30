@@ -70,12 +70,14 @@ static bool up_open(const GfxUpscale& u) {
     printf("fsr: version %s, %dx%d a %dx%d, %.0f MB\n", q ? p.versionName : "?", u.rw, u.rh, u.ow, u.oh, m.totalUsageInBytes / 1048576.0);
     return true;
 }
-static int __stdcall v_tttUpscale(const GfxUpscale* u) {   // null: only asks if it can be used
-    if (!u) return up_load();
-    if (!up_load() || !up_open(*u)) return 0;
+static int __stdcall v_tttUpscale(const GfxUpscale* u, int kind) {   // kind: 0 AMD FSR, 1 NVIDIA DLSS; null: only asks if it can be used
+    if (!u) return kind == 1 ? ng_open() : up_load();
+    if (kind == 1 ? !ng_open() : !up_load() || !up_open(*u)) return 0;
     VkTex *c = vt_tex.get(u->color), *z = vt_tex.get(u->depth), *m = vt_tex.get(u->motion), *k = vt_tex.get(u->mask), *o = vt_tex.get(u->out);
     if (!c || !z || !m || !o || !c->img || !z->img || !m->img || !o->img) return 0;
     if (!o->stor) { o->stor = true; if (!vk_tex_make(*o, o->fmt, o->w, o->h, 1, 1)) return 0; vk_view_dirty(*o); }
+    if (kind == 1) { up_close(); return ng_run(*u, *c, *z, *m, k && k->img ? k : nullptr, *o); }
+    if (ng.feat) ng_drop();   // only one keeps its memory
     VkCommandBuffer cmd = vk_xfer();
     ffxDispatchDescUpscale d{}; d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     d.color = up_res(cmd, *c, false); d.depth = up_res(cmd, *z, false); d.motionVectors = up_res(cmd, *m, false); if (k && k->img) d.reactive = up_res(cmd, *k, false); d.output = up_res(cmd, *o, true);

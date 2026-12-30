@@ -65,6 +65,8 @@ static void vk_close() {
 }
 static bool vk_fail(const char* why) { printf("vk: %s\n", why); vk_close(); return false; }
 
+static void (*vk_more)(std::vector<std::string>& in, std::vector<std::string>& de) = nullptr;   // extensions that DLSS asks for (dlss.h)
+
 static bool vk_open(HWND) {
     HMODULE dll = LoadLibraryA("vulkan-1.dll");
     vk_gipa = dll ? (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(dll, "vkGetInstanceProcAddr") : nullptr;
@@ -75,9 +77,13 @@ static bool vk_open(HWND) {
     uint32_t ver = 0;
     if (!vkCreateInstance || !vkEnumerateInstanceVersion || vkEnumerateInstanceVersion(&ver) != VK_SUCCESS || ver < VK_API_VERSION_1_1) return vk_fail("hace falta Vulkan 1.1");
     VkApplicationInfo ap{VK_STRUCTURE_TYPE_APPLICATION_INFO}; ap.pApplicationName = "TTTRecomp"; ap.apiVersion = ver >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : ver >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
-    const char* ie[] = {"VK_KHR_surface", "VK_KHR_win32_surface"};
+    std::vector<const char*> ie = {"VK_KHR_surface", "VK_KHR_win32_surface"}; std::vector<std::string> ngi, ngd; if (vk_more) vk_more(ngi, ngd);
+    if (auto eie = (PFN_vkEnumerateInstanceExtensionProperties)vk_gipa(nullptr, "vkEnumerateInstanceExtensionProperties")) {
+        uint32_t c = 0; eie(nullptr, &c, nullptr); std::vector<VkExtensionProperties> x(c); eie(nullptr, &c, x.data());
+        for (auto& s : ngi) { bool in = false, dup = false; for (auto& e : x) in |= s == e.extensionName; for (auto q : ie) dup |= s == q; if (in && !dup) ie.push_back(s.c_str()); }
+    }
     const char* dbg = getenv("TTT_VK_DEBUG"); const char* ly[] = {"VK_LAYER_KHRONOS_validation"};
-    VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo = &ap; ii.enabledExtensionCount = 2; ii.ppEnabledExtensionNames = ie;
+    VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo = &ap; ii.enabledExtensionCount = (uint32_t)ie.size(); ii.ppEnabledExtensionNames = ie.data();
     if (dbg && *dbg == '1') { ii.enabledLayerCount = 1; ii.ppEnabledLayerNames = ly; }
     if (vkCreateInstance(&ii, nullptr, &vk_inst) != VK_SUCCESS) return vk_fail("no se pudo iniciar Vulkan");
 #define X(n) n = (PFN_##n)vk_gipa(vk_inst, #n); if (!n) return vk_fail("falta " #n);
@@ -124,6 +130,7 @@ static bool vk_open(HWND) {
         if (has("VK_EXT_shader_float8")) { d2.push_back("VK_EXT_shader_float8"); add(f8); }
         VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR dv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
         for (const char* x : {"VK_KHR_compute_shader_derivatives", "VK_NV_compute_shader_derivatives"}) if (has(x)) { d2.push_back(x); add(dv); break; }
+        for (auto& s : ngd) { bool dup = s == "VK_EXT_buffer_device_address"; for (auto q : d2) dup |= s == q; if (!dup && has(s.c_str())) d2.push_back(s.c_str()); }   // that one is already in as part of Vulkan 1.2
         if (av >= VK_API_VERSION_1_3) add(v3);
         else { if (has("VK_EXT_subgroup_size_control")) { d2.push_back("VK_EXT_subgroup_size_control"); add(sg); } if (has("VK_KHR_synchronization2")) { d2.push_back("VK_KHR_synchronization2"); add(s2); } }
         add(v2); add(v1); f2.pNext = ch; gf2(vk_gpu, &f2);

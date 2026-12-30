@@ -1491,6 +1491,7 @@ static bool vk_surface(VkView& v, HWND h) {
     v.h = h;
     return ok;
 }
+#include "gpu/dlss.h"
 #include "gpu/upscale.h"
 static void* vkb_proc(const char* n) {
 #define X(ret, nombre, args) {#nombre, (void*)(ret (__stdcall*) args)v_##nombre},

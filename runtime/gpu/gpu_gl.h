@@ -422,9 +422,9 @@ static uint32_t mo_f = 0xFFFFFFF0u, mo_cf = 0xFFFFFFF0u, mo_tf = 0xFFFFFFF0u; st
 static bool mo_on() { return mo_v > 0; }
 static void mo_camera(DestGL* d); static void mo_dump(DestGL* d); static void atm_once(uint32_t dir);
 static bool lr_any = false, lr_3d = false, lr_split = false, lr_nocopy = false;
-// temporal upscaler (TTT_UPSCALE=2: AMD FSR 3/4, only in Vulkan and DirectX 12): the small 3D is drawn shifted a fraction of a pixel, different each frame
-typedef int (__stdcall* T_upf)(const GfxUpscale*); typedef void (__stdcall* T_upj)(float, float);
-static T_upf up_f = nullptr; static T_upj up_jf = nullptr; static int up_st = -1; static bool up_on = false, up_b = false;   // up_b: the batch being gathered is 3D
+// temporal upscaler (TTT_UPSCALE=2: AMD FSR 3/4, 3: NVIDIA DLSS, only in Vulkan and DirectX 12): the small 3D is drawn shifted a fraction of a pixel, different each frame
+typedef int (__stdcall* T_upf)(const GfxUpscale*, int); typedef void (__stdcall* T_upj)(float, float);
+static T_upf up_f = nullptr; static T_upj up_jf = nullptr; static int up_st[2] = {-1, -1}, up_kd = 0; static bool up_on = false, up_b = false;   // up_kd: 0 FSR, 1 DLSS; up_b: the batch being gathered is 3D
 static float up_jx = 0, up_jy = 0, up_bk[2][4], up_lod = 0; static uint32_t up_of = 0xFFFFFFF0u, up_mf = 0xFFFFFFF0u, up_lf = 0xFFFFFFF0u; static GLuint mo_z = 0;   // up_of, up_mf, up_lf: frame of the copy without effects, of the mask, last one upscaled
 static bool up_small() { return up_on && lr_any && glr_current && glr_current->w != glr_current->width; }
 static void up_shift(bool on) { static bool was = false; if (on != was && up_jf) { was = on; up_jf(on ? up_jx : 0.0f, on ? up_jy : 0.0f); } }
@@ -627,7 +627,7 @@ static void up_mask(DestGL* d) {   // what the effects changed: there the upscal
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, (GLuint)b6);
     up_mf = toon_fno;
 }
-static void up_fail() { printf("fsr: no disponible, sigue FSR 1\n"); up_st = 0; up_on = false; }
+static void up_fail() { printf("render: %s fallo, sigue el siguiente\n", up_kd ? "DLSS" : "FSR moderno"); up_st[up_kd] = 0; up_on = false; }
 static void lr_swap_copy() { std::swap(glr_copy, lr_ctex); std::swap(glr_copy_w, lr_cw); std::swap(glr_copy_h, lr_ch); }   // each size keeps its own screen copy
 static void lr_in(int i) {
     DestGL* d = &glr_dest[i]; LrDest& l = lr_d[i];
@@ -4166,11 +4166,15 @@ static void lr_drop();
 static void lr_frame() {   // between frames: the size asked for, and whether the last one was a single-view battle scene
     static int n = 0, pct = 100, ab = 0, last = -1; static auto t0 = std::chrono::steady_clock::now();
     if ((n++ & 31) == 0) { const char* e = getenv("TTT_RENDER"); pct = e && *e ? std::max(33, std::min(100, atoi(e))) : 100; e = getenv("TTT_RENDER_AB"); ab = e && *e ? atoi(e) : 0; e = getenv("TTT_MOTION"); int m = e && *e ? atoi(e) : 0;
-        if (lr_fsr() == 2 && up_st < 0 && glr_enabled()) {
-            up_f = (T_upf)gl_proc("tttUpscale"); up_jf = (T_upj)gl_proc("tttJitter"); up_st = up_f && up_jf && up_f(nullptr) ? 1 : 0;
-            printf("render: %s\n", up_st ? "FSR moderno listo" : !up_f ? "FSR moderno necesita Vulkan o DirectX 12, sigue FSR 1" : "FSR moderno no disponible, sigue FSR 1");
+        up_on = false;
+        for (int w = lr_fsr() - 2; w >= 0 && w < 2 && !up_on && glr_enabled(); w--) {   // DLSS, else FSR 3/4, else FSR 1
+            if (up_st[w] < 0) {
+                const char* nm = w ? "DLSS" : "FSR moderno"; up_f = (T_upf)gl_proc("tttUpscale"); up_jf = (T_upj)gl_proc("tttJitter"); up_st[w] = up_f && up_jf && up_f(nullptr, w) ? 1 : 0;
+                printf("render: %s %s\n", nm, up_st[w] ? "listo" : !up_f ? "necesita Vulkan o DirectX 12" : "no disponible");
+            }
+            if (up_st[w] > 0) { up_on = true; if (up_kd != w) { up_kd = w; up_lf = 0xFFFFFFF0u; } }
         }
-        up_on = lr_fsr() == 2 && up_st > 0; if (up_on) m = 1;
+        if (up_on) m = 1;
         if (m != mo_v) { mo_v = m; lr_drop(); } }
     int S = scale_int(), p = pct;
     if (ab > 0 && ((long)(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / ab) & 1) == 0) p = 100;
@@ -5682,8 +5686,8 @@ static bool up_run(DestGL* a, DestGL* b) {   // the finished scene of a at the s
     static auto t0 = std::chrono::steady_clock::now(); auto t1 = std::chrono::steady_clock::now(); float ms = std::chrono::duration<float, std::milli>(t1 - t0).count(); t0 = t1;
     static float sh = 0.3f; static int sn = 0; if ((sn++ & 31) == 0) { const char* e = getenv("TTT_SHARP"); sh = e && *e ? (float)std::max(0.0, std::min(1.0, 1.0 - atof(e) / 2.0)) : 0.3f; }
     GfxUpscale u{up_tx[0], up_tx[1], mo_out, up_mf == toon_fno ? up_tx[2] : 0, up_tx[4], rw, rh, w, h, up_jx, up_jy, std::max(1.0f, std::min(100.0f, ms)), 1.0f, 2.0f * std::atan(1.0f / std::max(0.1f, std::fabs(aw_q[29]))), sh, mo_reset || up_lf + 1 != toon_fno};
-    if (!up_f(&u)) { up_fail(); return false; }
-    static long cn[3]; cn[0]++; cn[1] += u.mask != 0; cn[2] += u.reset; if (cn[0] >= 600) { printf("render: FSR %ld cuadros, %ld con mascara de efectos, %ld reinicios\n", cn[0], cn[1], cn[2]); cn[0] = cn[1] = cn[2] = 0; }
+    if (!up_f(&u, up_kd)) { up_fail(); return false; }
+    static long cn[3]; cn[0]++; cn[1] += u.mask != 0; cn[2] += u.reset; if (cn[0] >= 600) { printf("render: %s %ld cuadros, %ld con mascara de efectos, %ld reinicios\n", up_kd ? "DLSS" : "FSR", cn[0], cn[1], cn[2]); cn[0] = cn[1] = cn[2] = 0; }
     up_lf = toon_fno;
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(b)); glViewport(0, 0, w, h); glUseProgram(up_po); glBindVertexArray(lr_vao);
     GLint b6 = 0; glActiveTexture(GL_TEXTURE0 + 6); glGetIntegerv(0x8069, &b6); glBindTexture(GL_TEXTURE_2D, a->tex);
@@ -5902,7 +5906,8 @@ static void glr_flush_queue() {
     size_t last3d = 0; for (size_t i = 0; i < queue.size(); i++) if ((queue[i].d3 && (!queue[i].cls || queue[i].cls == 2)) || fxs_job(queue[i])) last3d = i + 1;   // the screen effects wait for the last 3D job of this batch
     size_t cdk_at = (size_t)-1;   // charge darkness: the first scene job of a batch without depth-writing scene jobs after this frame's scenery batch (the effects)
     size_t wsh_at = (size_t)-1;   // Enhanced water: the first effect after the water and the fighters
-    if (battle && wat_enh && psp_map_wimm && wsh_f != toon_fno && !wat_done && !wat_split && !psp_gpu_split2()) {
+    const bool wsh_q = battle && wat_enh && psp_map_wimm && wsh_f != toon_fno && !wat_done && !wat_split && !psp_gpu_split2();
+    if (wsh_q) {
         const int mw = 480 * scale_int(); long lw = -1, lf = -1, lo = -1; int nfx = 0, bef = 0;
         for (size_t i = 0; i < queue.size(); i++) {
             const Job& q = queue[i]; const TexState& qe = states[q.st_tex];
@@ -6117,8 +6122,9 @@ static void glr_flush_queue() {
             fx_here = false; static int pe = 0, pf = -1;
             if (pe < 6 && (int)toon_fno != pf) { pe++; pf = (int)toon_fno; size_t n3 = 0; for (size_t k = i; k < last3d; k++) n3 += queue[k].d3; printf("fx: dibujo 2D 0x%08X %dx%d en medio de la escena, quedan %u trabajos 3D: los efectos esperan\n", e0.t.dir, e0.t.w, e0.t.h, (unsigned)n3); }
         }
-        if (i == wsh_at && wsf_frame > 0) {
-            DestGL* wd = glr_find(e0.f.dir, e0.f.width, e0.f.fmt);
+        const bool wsh_l = fx_here && wsh_q && wsh_f != toon_fno && wsh_at == (size_t)-1 && glr_current && (!gw_mask.empty() || !glr_wvtx.empty());   // no effect after the water and the HUD in the same batch: the water goes now, or the end pass finds no mask
+        if ((i == wsh_at || wsh_l) && wsf_frame > 0) {
+            DestGL* wd = wsh_l ? glr_current : glr_find(e0.f.dir, e0.f.width, e0.f.fmt);
             tpk(7);
             glr_draw_batch();
             if (wd->width >= mainw) wsh_pass(wd, [&]() { wmask_draw(); return true; });
