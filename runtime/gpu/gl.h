@@ -257,7 +257,7 @@ void* gl_proc(const char* n);
 // temporal upscaler of the engine (gl_proc "tttUpscale", null without one): the scene drawn small, shifted a little each frame, to the output size
 struct GfxUpscale { GLuint color, depth, motion, mask, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, sharp; bool reset; };
 // one generated picture between two real ones: first the data of the scene, then the finished picture
-struct GfxFrameGen { GLuint depth, motion, clean, color, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, eye[3], right[3], up[3], fwd[3]; bool reset; uint64_t id; };
+struct GfxFrameGen { GLuint depth, motion, clean, color, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, eye[3], right[3], up[3], fwd[3]; bool reset; uint64_t id; float mt[4][16]; };   // mt: view to clip and back, clip to the last clip and back; row vectors, the first row of the picture on top
 void gl_swap_at(int kind, double per);   // shown by a thread at its time: kind 0 the generated picture, 1 the real one, half of per seconds later
 
 // second window (local multiplayer on two monitors)

@@ -421,7 +421,7 @@ static int mo_v = 0; static GLuint mo_tex = 0, mo_out = 0, mo_ofbo = 0, mo_fbo[G
 static uint32_t mo_f = 0xFFFFFFF0u, mo_cf = 0xFFFFFFF0u, mo_tf = 0xFFFFFFF0u; static float mo_pq[40]; static bool mo_reset = true;
 static bool mo_on() { return mo_v > 0; }
 static void mo_camera(DestGL* d); static void mo_dump(DestGL* d); static void atm_once(uint32_t dir);
-static bool fg_want(); static bool fg_on = false;
+static bool fg_want(); static bool fg_on = false; static float fg_mt[4][16]; static void fg_matrices(const float* q, const float* p, int rw, int rh, float out[4][16]);
 static bool lr_any = false, lr_3d = false, lr_split = false, lr_nocopy = false;
 // temporal upscaler (TTT_UPSCALE=2: AMD FSR 3/4, 3: NVIDIA DLSS, only in Vulkan and DirectX 12): the small 3D is drawn shifted a fraction of a pixel, different each frame
 typedef int (__stdcall* T_upf)(const GfxUpscale*, int); typedef void (__stdcall* T_upj)(float, float);
@@ -628,6 +628,30 @@ static void up_mask(DestGL* d) {   // what the effects changed: there the upscal
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, (GLuint)b6);
     up_mf = toon_fno;
 }
+// TTT_OLDUMP=1: the outline step by step (mask, before, after, upscaled, shown) with five settings in a row, 10 s after the first outline of a battle
+static int od_v = -1, od_ph = -1, od_n[8]; static uint32_t od_f0 = 0, od_lo = 0xFFFFFFF0u; static bool od_now = false;
+static bool od_on() { if (od_v < 0) { const char* e = getenv("TTT_OLDUMP"); od_v = e && atoi(e) > 0; } return od_v > 0; }
+static void od_save(GLuint fbo, int w, int h, const char* k) {
+    if (!od_now || w <= 0 || h <= 0) return;
+    char nm[80]; snprintf(nm, sizeof nm, "../../oldump_%d_%s_%dx%d.raw", od_ph, k, w, h);
+    std::vector<uint8_t> b((size_t)w * h * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
+    if (FILE* o = fopen(nm, "wb")) { fwrite(b.data(), 1, b.size(), o); fclose(o); }
+}
+static void od_dest(DestGL* d, const char* k) { if (!od_now || !d) return; glr_resolve(d); GlKeep k_; od_save(d->fbo, lr_w(d), lr_h(d), k); }
+static void od_frame() {   // between frames
+    if (!od_on() || !od_f0) return;
+    static const char* const S[5][3] = {{"67", "3", "1"}, {"67", "3", "0"}, {"67", "2", "0"}, {"67", "1", "0"}, {"100", "1", "0"}};
+    const int t = (int)(toon_fno - od_f0) - 600, ph = t < 0 ? -1 : t / 180; od_now = false;
+    if (ph > 5) return;
+    if (ph != od_ph) {
+        if (od_ph >= 0) printf("oldump: fase %d, pase B %d (%d en chico), tras ampliar %d, sin caja %d, borde propio %d, ajuste %d, modo %d\n", od_ph, od_n[0], od_n[1], od_n[2], od_n[3], od_n[4], od_n[5], od_n[6]);
+        fflush(stdout); memset(od_n, 0, sizeof od_n); od_ph = ph; const char* const* v = S[ph >= 0 && ph < 5 ? ph : 0];
+        _putenv_s("TTT_RENDER", v[0]); _putenv_s("TTT_UPSCALE", v[1]); _putenv_s("TTT_FRAMEGEN", v[2]);
+        if (ph == 5) { printf("oldump: listo\n"); fflush(stdout); }
+    }
+    od_now = ph >= 0 && ph < 5 && t % 180 == 150;
+}
 static void up_fail() { printf("render: %s fallo, sigue el siguiente\n", up_kd ? "DLSS" : "FSR moderno"); up_st[up_kd] = 0; up_on = false; }
 static void lr_swap_copy() { std::swap(glr_copy, lr_ctex); std::swap(glr_copy_w, lr_cw); std::swap(glr_copy_h, lr_ch); }   // each size keeps its own screen copy
 static void lr_in(int i) {
@@ -649,6 +673,7 @@ static void lr_in(int i) {
 static void lr_out(DestGL* scr = nullptr) {   // every small target back to full size; scr: the one with the finished scene
     if (!lr_any) return;
     if (!scr) scr = glr_current;
+    if (od_on()) { od_lo = toon_fno; od_dest(scr, "entra"); }
     if (mo_on() && scr && scr->small) { up_mask(scr); mo_camera(scr); mo_dump(scr); }
     GqZone gqz_(GQ_FX);
     lr_any = false; lr_split = true; lr_dep = 0; lr_n[0]++;
@@ -661,6 +686,7 @@ static void lr_out(DestGL* scr = nullptr) {   // every small target back to full
         { GlKeep k_; glBindFramebuffer(GL_FRAMEBUFFER, dfbo(&glr_dest[i])); glStencilMask(0xFF); glClearStencil(0); glClear(GL_STENCIL_BUFFER_BIT); }
         lr_dep |= 1u << i;
     }
+    if (od_now) od_dest(scr, "sale");
 }
 static GLuint lr_zcopy(DestGL* a) {   // the depth of a small target as a texture
     if (a->dtex) return a->dtex;
@@ -1342,7 +1368,7 @@ static const char* GLR_FS =
     "  }\n"
     "  float oa = col.a;\n"
     "  if(alfa_doble == 1) oa = min(col.a*2.0, 1.0);\n"
-    "  oa *= 1.0 - ol_c;\n"
+    "  if(ol_c < 0.0) col.rgb = mix(vec3(1.0), col.rgb, -ol_c); else oa *= 1.0 - ol_c;\n"
     "  salida_mezcla = vec4(oa);\n"
     "  if(st_on == 1) oa = st_ref;\n"
     "  salida = vec4(col.rgb, oa);\n"
@@ -1395,7 +1421,7 @@ static const char* GLR_FS_LITE =
     "  }\n"
     "  float oa = col.a;\n"
     "  if(alfa_doble == 1) oa = min(col.a*2.0, 1.0);\n"
-    "  oa *= 1.0 - ol_c;\n"
+    "  if(ol_c < 0.0) col.rgb = mix(vec3(1.0), col.rgb, -ol_c); else oa *= 1.0 - ol_c;\n"
     "  salida_mezcla = vec4(oa);\n"
     "  if(st_on == 1) oa = st_ref;\n"
     "  salida = vec4(col.rgb, oa);\n"
@@ -1746,8 +1772,17 @@ static bool glr_mask_partial(uint32_t m) {
 
 static bool kk_rec = false; static GLuint kk_fbo = 0; static DestGL* kk_d = nullptr;   // bars behind: their draws again on the layer target
 static uint64_t glr_db_acc[4];   // copy, upload, draw, vertices (for the slow flush log)
+static bool ol_snap = false;
+static void ol_whole() {   // the game compares the layers half a pixel apart: in the small picture that is the same pixel and no line comes out, so whole pixels there
+    const float k = lr_k(glr_current), S[2] = {(float)glr_current->width, (float)glr_current->h / k};
+    for (VtxGL& g : glr_vtx) {
+        const float X[2] = {(g.x / g.w + 1.0f) * 0.5f, (g.y / g.w + 1.0f) * 0.5f}; float* T[2] = {&g.u, &g.v};
+        for (int j = 0; j < 2; j++) { float d = (*T[j] - X[j]) * S[j]; if (std::fabs(d) > 0.05f) *T[j] = X[j] + std::copysign(std::max(1.0f, std::floor(std::fabs(d) * k + 0.5f)), d) / k / S[j]; }
+    }
+}
 static void glr_draw_batch() {
     if (glr_vtx.empty()) return;
+    if (ol_snap && glr_current) ol_whole();
     const bool cpe = cp_on();
     uint64_t c0 = cpe ? perf_clock() : 0;
     uint64_t q0 = perf_clock();
@@ -1982,10 +2017,12 @@ static void glr_state(const TexState& e) {
             glBlendFuncSeparate(s1(gs), s1(gd), GL_ONE, GL_ZERO);
         } else glBlendFunc(gs, gd);
     } else glDisable(GL_BLEND);
+    ol_snap = lr_any && !cleared && d->small && d->w != d->width && olb_pass(e, 480 * scale_int()) == 1;
     float olc = 0.0f;   // outline over the small 3D: a line cannot be thinner than one of its pixels, so it is drawn lighter in the same measure
     if (lr_any && !cleared && !prog && d->w != d->width && olb_pass(e, 480 * scale_int()) == 2) {
         float cv = lr_line(d); bool sa = e.blend && (e.bmode & 15) == 2 && ((e.bmode >> 4) & 15) == 3;
         if (sa) olc = 1.0f - cv;
+        else if (e.blend && (e.bmode & 15) == 0) olc = -cv;   // the game multiplies the screen by the line
         else if (!e.blend) { glEnable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBlendColor(cv, cv, cv, 1.0f); glBlendFuncSeparate(0x8001, 0x8002, GL_ONE, GL_ZERO); }
         static int nl = 0; if (nl < 2) { nl++; printf("render: delineado al %.0f%% de fuerza en el 3D reducido (mezcla %d, modo 0x%03X)\n", cv * 100.0f, (int)e.blend, (unsigned)e.bmode); }
     }
@@ -4196,7 +4233,7 @@ static void lr_frame() {   // between frames: the size asked for, and whether th
     if (lr_n[0] >= 600) { printf("render: %ld cuadros ampliados, %ld copias previas, %ld con profundidad en el HUD\n", lr_n[0], lr_n[1], lr_n[2]); lr_n[0] = lr_n[1] = lr_n[2] = 0; }
 }
 static void toon_frame() {
-    glr_fx_late(); lr_out(); lr_frame();
+    glr_fx_late(); lr_out(); od_frame(); lr_frame();
     wat_frame();
     vfx_prev = vfx_cur; vfx_cur = {}; toon_ground.clear();
     map_light_frame();
@@ -4535,15 +4572,6 @@ static void toon_normals() {
         vR = 0.6f * std::fabs(vL[2]) + 1e-3f; vE = (float)std::min(1.0, vw * 8.0) * TOON_VFX;
     }
     if (any3 && b3fx > 0 && vE > 0.05f) { static int n = 0; static uint32_t lf = 0; if (n < 8 && toon_fno - lf > 120) { n++; lf = toon_fno; printf("cel: luz de VFX en Cel BT3, color (%.2f %.2f %.2f), energia %.2f, fuerza %.2f\n", vC[0], vC[1], vC[2], vE, b3fx); } }
-    {   // GE depth vs view depth of the fighters (z = A + B / vz): linear depth for the absolute outline
-        double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
-        for (const Job& t : queue) {
-            if (!t.fig || t.cls) continue;
-            for (int k = 0; k < 3; k++) { float vz = t.v[k].vp[2]; if (std::fabs(vz) < 1e-4f) continue; double x = 1.0 / vz, y = t.v[k].z; n++; sx += x; sy += y; sxx += x * x; sxy += x * y; }
-        }
-        double dn = n * sxx - sx * sx;
-        if (n > 30 && std::fabs(dn) > 1e-12 * n * n) { ol_B = (float)((n * sxy - sx * sy) / dn); ol_A = (float)((sy - ol_B * sx) / n); ol_fit = true; }
-    }
     for (size_t i = 0; i < queue.size(); i++) {
         const Job& t = queue[i];
         if (!t.toon || t.cls) continue;
@@ -4617,6 +4645,37 @@ template <class KT, class HT> struct TnMap {   // open addressing, cleared by ge
     }
 };
 struct TnH32 { size_t operator()(uint32_t a) const { return (size_t)(a * 2654435761u); } };
+static int ol_mode();
+static void ol_depth() {   // GE depth against view depth of the fighters (z = A + B / vz), for the absolute outline: never tied to the shader of the fighters
+    if (ol_mode() <= 0 || outline_width() <= 0.0f) return;
+    {
+        double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (const Job& t : queue) {
+            if (!t.fig || t.cls == 1) continue;
+            if (!t.cls) { for (int k = 0; k < 3; k++) { float vz = t.v[k].vp[2]; if (std::fabs(vz) < 1e-4f) continue; double x = 1.0 / vz, y = t.v[k].z; n++; sx += x; sy += y; sxx += x * x; sxy += x * y; } continue; }
+            if (t.gr >= 0) {   // resident: the bone box centres through the same projection and viewport
+                const float* P = gr_pt.data() + (size_t)t.gr * GR_PT * 4; const float* T = gr_ct.data() + (size_t)P[148 + 19] * GR_CT * 4;
+                const float* S = gr_smp.data() + (size_t)gr_so[t.gr] * 4;
+                for (uint32_t k = 0; k < gr_sn[t.gr]; k++) {
+                    const float* c = S + 4 * k; float vz = c[2];
+                    float ow = P[120 + 3] * c[0] + P[124 + 3] * c[1] + P[128 + 3] * c[2] + P[132 + 3], oz = P[120 + 2] * c[0] + P[124 + 2] * c[1] + P[128 + 2] * c[2] + P[132 + 2];
+                    if (std::fabs(vz) < 1e-4f || !(ow > 1e-4f)) continue;
+                    double sz = T[26] + T[30] * oz / ow;
+                    if (T[23] > 0) { int zf = (int)T[27]; if (zf == 6 || zf == 7) sz += T[23]; else if (zf == 4 || zf == 5) sz -= T[23]; }
+                    double x = 1.0 / vz; n++; sx += x; sy += sz; sxx += x * x; sxy += x * sz;
+                }
+                continue;
+            }
+            for (int v = t.x0; v < t.x0 + t.x1; v++) {
+                const VtxGL& g = gv_vtx[v]; float vz = g.pz;
+                if (std::fabs(vz) < 1e-4f || !(g.w > 1e-4f)) continue;
+                double x = 1.0 / vz, y = (g.z / g.w + 1.0) * 0.5 * 65535.0; n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
+            }
+        }
+        double dn = n * sxx - sx * sx;
+        if (n > 30 && std::fabs(dn) > 1e-12 * n * n) { ol_B = (float)((n * sxy - sx * sy) / dn); ol_A = (float)((sy - ol_B * sx) / n); ol_fit = true; }
+    }
+}
 static void toon_normals_gv() {
     bool any = false;
     for (const Job& t : queue) if (t.cls == 2 && t.toon) { any = true; break; }
@@ -4776,32 +4835,6 @@ static void toon_normals_gv() {
     if (vw > 1e-4 && TOON_VFX > 0.0f) {
         for (int j = 0; j < 3; j++) { vL[j] = (float)(vfx_prev.p[j] / vw); vC[j] = (float)(vfx_prev.c[j] / vw); }
         vR = 0.6f * std::fabs(vL[2]) + 1e-3f; vE = (float)std::min(1.0, vw * 8.0) * TOON_VFX;
-    }
-    {
-        double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
-        for (const Job& t : queue) {
-            if (t.cls != 2 || !t.fig) continue;
-            if (t.gr >= 0) {   // resident: the bone box centres through the same projection and viewport
-                const float* P = gr_pt.data() + (size_t)t.gr * GR_PT * 4; const float* T = gr_ct.data() + (size_t)P[148 + 19] * GR_CT * 4;
-                const float* S = gr_smp.data() + (size_t)gr_so[t.gr] * 4;
-                for (uint32_t k = 0; k < gr_sn[t.gr]; k++) {
-                    const float* c = S + 4 * k; float vz = c[2];
-                    float ow = P[120 + 3] * c[0] + P[124 + 3] * c[1] + P[128 + 3] * c[2] + P[132 + 3], oz = P[120 + 2] * c[0] + P[124 + 2] * c[1] + P[128 + 2] * c[2] + P[132 + 2];
-                    if (std::fabs(vz) < 1e-4f || !(ow > 1e-4f)) continue;
-                    double sz = T[26] + T[30] * oz / ow;
-                    if (T[23] > 0) { int zf = (int)T[27]; if (zf == 6 || zf == 7) sz += T[23]; else if (zf == 4 || zf == 5) sz -= T[23]; }
-                    double x = 1.0 / vz; n++; sx += x; sy += sz; sxx += x * x; sxy += x * sz;
-                }
-                continue;
-            }
-            for (int v = t.x0; v < t.x0 + t.x1; v++) {
-                const VtxGL& g = gv_vtx[v]; float vz = g.pz;
-                if (std::fabs(vz) < 1e-4f || !(g.w > 1e-4f)) continue;
-                double x = 1.0 / vz, y = (g.z / g.w + 1.0) * 0.5 * 65535.0; n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
-            }
-        }
-        double dn = n * sxx - sx * sx;
-        if (n > 30 && std::fabs(dn) > 1e-12 * n * n) { ol_B = (float)((n * sxy - sx * sy) / dn); ol_A = (float)((sy - ol_B * sx) / n); ol_fit = true; }
     }
     gr_tu[0] = 0.0f; gr_tu[1] = fnv ? 1.0f : 0.0f; gr_tu[2] = TOON_FILL; gr_tu[3] = TOON_WRAP;
     gr_tu[4] = TOON_BOUNCE; gr_tu[5] = bolt_k > 0 ? bolt_k : 0.0f; gr_tu[6] = vE; gr_tu[7] = vR;
@@ -5664,6 +5697,7 @@ static void mo_camera(DestGL* d) {
         mo_reset = de > 200.0f * 200.0f || dt < 0.866f;
     }
     if (mo_reset) { memcpy(mo_pq, q, sizeof(q)); mo_st[3]++; }
+    if (fg_on) fg_matrices(q, mo_pq, lr_w(d), lr_h(d), fg_mt);
     glActiveTexture(GL_TEXTURE0 + 7); GLuint z = mo_z = lr_zcopy(d);
     GLint b6 = 0; glActiveTexture(GL_TEXTURE0 + 6); glGetIntegerv(0x8069, &b6); glBindTexture(GL_TEXTURE_2D, mo_tex);
     glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, z);
@@ -5677,31 +5711,62 @@ static void mo_camera(DestGL* d) {
     if (mo_st[2] >= 600) { printf("movimiento: %ld cuadros, %ld piezas de luchador, %.1f%% con pareja, %ld cortes de camara\n", mo_st[2], mo_st[0], mo_st[0] ? 100.0 * mo_st[1] / mo_st[0] : 0.0, mo_st[3]); memset(mo_st, 0, sizeof(mo_st)); }
 }
 // ---- generated pictures (TTT_FRAMEGEN=1): the scene without HUD, its depth and its motion give the picture between two real ones
-typedef int (__stdcall* T_fgf)(const GfxFrameGen*);
-static T_fgf fg_f = nullptr; static int fg_st = -1; static GfxFrameGen fg_g{}; static uint32_t fg_pf = 0xFFFFFFF0u; static uint64_t fg_id = 0;
+typedef int (__stdcall* T_fgf)(const GfxFrameGen*, int);
+static T_fgf fg_f = nullptr; static int fg_st[2] = {-1, -1}, fg_kd = 0;   // fg_kd: 0 AMD, 1 NVIDIA
+static GfxFrameGen fg_g{}; static uint32_t fg_pf = 0xFFFFFFF0u; static uint64_t fg_id = 0;
 static GLuint fg_tx[3], fg_fb[3], fg_cp = 0; static int fg_sz[4] = {0, 0, 0, 0};   // finished picture, generated one, and that one at the size the window expects
 int psp_window_hz(); int psp_present_nvb();
 static bool fg_want() {   // the monitor has to show at least one and a half times the pictures of the game
     static int v = 0, n = 0, last = -1; if ((n++ & 31) == 0) { const char* e = getenv("TTT_FRAMEGEN"); v = e && *e ? atoi(e) : 0; }
     if (v <= 0 || !glr_enabled()) return false;
-    if (fg_st < 0) { fg_f = (T_fgf)gl_proc("tttFrameGen"); fg_st = fg_f && fg_f(nullptr) ? 1 : 0; printf("generacion de cuadros: %s\n", fg_st ? "lista" : !fg_f ? "necesita Vulkan o DirectX 12" : "no disponible"); }
-    if (!fg_st) return false;
+    static int only = -1; if (only < 0) { const char* e = getenv("TTT_FG_KIND"); only = e && *e == '0' ? 0 : 1; }   // tests: 0 leaves the one of AMD also on NVIDIA
+    int w = only;   // each card its own; AMD's works on all of them
+    for (; w >= 0; w--) {
+        if (fg_st[w] < 0) {
+            fg_f = (T_fgf)gl_proc("tttFrameGen"); fg_st[w] = fg_f && fg_f(nullptr, w) ? 1 : 0;
+            if (fg_st[w] || !w) printf("generacion de cuadros: %s\n", fg_st[w] ? w ? "lista la de NVIDIA" : "lista la de AMD" : !fg_f ? "necesita Vulkan o DirectX 12" : "no disponible");
+        }
+        if (fg_st[w]) break;
+    }
+    if (w < 0) return false;
+    if (w != fg_kd) { fg_kd = w; fg_pf = 0xFFFFFFF0u; }
     int hz = psp_window_hz(), fps = 60 / std::max(1, psp_present_nvb()), ok = v > 1 || hz >= fps * 3 / 2;
     if (ok != last) { last = ok; printf("generacion de cuadros: monitor a %d Hz, juego a %d%s\n", hz, fps, ok ? "" : ", el monitor no puede mostrar mas"); }
     return ok;
+}
+static void fg_fail() { printf("generacion de cuadros: la de %s se apaga\n", fg_kd ? "NVIDIA" : "AMD"); fg_st[fg_kd] = 0; fg_on = false; }
+// the two cameras as matrices of row vectors, from the same numbers that give the motion of the scenery (MO_CS); clip y goes up from the last row of the picture
+static void fg_matrices(const float* q, const float* p, int rw, int rh, float out[4][16]) {
+    typedef std::array<double, 16> M;
+    auto mul = [](const M& a, const M& b) { M r; for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { double s = 0; for (int k = 0; k < 4; k++) s += a[4 * i + k] * b[4 * k + j]; r[4 * i + j] = s; } return r; };
+    auto inv = [](M a) { M r{}; for (int i = 0; i < 4; i++) r[5 * i] = 1;
+        for (int c = 0; c < 4; c++) {
+            int b = c; for (int i = c + 1; i < 4; i++) if (std::fabs(a[4 * i + c]) > std::fabs(a[4 * b + c])) b = i;
+            for (int j = 0; j < 4; j++) { std::swap(a[4 * c + j], a[4 * b + j]); std::swap(r[4 * c + j], r[4 * b + j]); }
+            double d = a[5 * c]; if (std::fabs(d) < 1e-30) d = 1e-30;
+            for (int j = 0; j < 4; j++) { a[4 * c + j] /= d; r[4 * c + j] /= d; }
+            for (int i = 0; i < 4; i++) if (i != c) { double f = a[4 * i + c]; for (int j = 0; j < 4; j++) { a[4 * i + j] -= f * a[4 * c + j]; r[4 * i + j] -= f * r[4 * c + j]; } }
+        }
+        return r; };
+    auto proj = [&](const float* v) { double kx = 2.0 * v[15] * v[36] * v[34] / rw, ky = -2.0 * v[15] * v[37] * v[35] / rh, cx = 2.0 * v[15] * v[38] / rw - 1.0, cy = 1.0 - 2.0 * v[15] * v[39] / rh;
+        return M{kx * v[28], 0, 0, 0, 0, ky * v[29], 0, 0, kx * v[30] - cx, ky * v[31] - cy, 0, -1, kx * v[32], ky * v[33], 1, 0}; };
+    auto view = [&](const float* v) { M a{}, b{}; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { a[4 * i + j] = v[4 * i + j]; b[4 * i + j] = v[4 * (4 + i) + j]; } for (int j = 0; j < 3; j++) { a[12 + j] = v[12 + j]; b[12 + j] = v[4 * (4 + j) + 3]; } a[15] = b[15] = 1; return mul(a, b); };   // world to view
+    const M V = proj(q), Vi = inv(V), W = view(q), P = mul(view(p), proj(p)), C = mul(mul(Vi, inv(W)), P), Ci = inv(C);
+    int n = 0; for (const M* m : {&V, &Vi, &C, &Ci}) { for (int i = 0; i < 16; i++) out[n][i] = (float)(*m)[i]; n++; }
 }
 static void fg_scene(const GfxUpscale& u) {
     if (!fg_on) return;
     fg_g = GfxFrameGen{u.depth, u.motion, u.out, 0, 0, u.rw, u.rh, u.ow, u.oh, u.jx, u.jy, u.ms, u.znear, u.fov};
     for (int r = 0; r < 3; r++) { fg_g.right[r] = aw_q[4 * r]; fg_g.up[r] = aw_q[4 * r + 1]; fg_g.fwd[r] = -aw_q[4 * r + 2]; fg_g.eye[r] = aw_q[4 * r + 3]; }
     fg_g.reset = u.reset || fg_pf + 1 != toon_fno; fg_g.id = ++fg_id;
-    if (!fg_f(&fg_g)) { printf("generacion de cuadros: apagada\n"); fg_st = 0; fg_on = false; return; }
+    memcpy(fg_g.mt, fg_mt, sizeof fg_mt);
+    if (!fg_f(&fg_g, fg_kd)) { fg_fail(); return; }
     fg_pf = toon_fno;
 }
 static GLuint fg_present(DestGL* d, GLuint fin) {   // the finished picture is fin; gives the generated one, or 0
     if (!fg_on || fg_pf + 1 != toon_fno) return 0;
     GqZone gqz_(GQ_SM); GlKeep k_;
-    if (!fg_cp) { fg_cp = gl_program(LR_VS, "#version 330 core\nuniform sampler2D src; out vec4 o;\nvoid main(){ o = vec4(texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n"); if (!fg_cp) { fg_on = false; fg_st = 0; return 0; } glGenTextures(3, fg_tx); glGenFramebuffers(3, fg_fb); }
+    if (!fg_cp) { fg_cp = gl_program(LR_VS, "#version 330 core\nuniform sampler2D src; out vec4 o;\nvoid main(){ o = vec4(texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n"); if (!fg_cp) { fg_on = false; fg_st[0] = fg_st[1] = 0; return 0; } glGenTextures(3, fg_tx); glGenFramebuffers(3, fg_fb); }
     int z[4] = {fg_g.ow, fg_g.oh, d->w, d->h};
     glActiveTexture(GL_TEXTURE0 + 7);
     if (memcmp(z, fg_sz, sizeof z)) {
@@ -5715,7 +5780,7 @@ static GLuint fg_present(DestGL* d, GLuint fin) {   // the finished picture is f
     auto copy = [&](GLuint from, int to) { glBindFramebuffer(GL_FRAMEBUFFER, fg_fb[to]); glViewport(0, 0, z[0], z[1]); glUseProgram(fg_cp); glBindVertexArray(lr_vao); glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, from); glUniform1i(glGetUniformLocation(fg_cp, "src"), 7); glDrawArrays(GL_TRIANGLES, 0, 3); };
     copy(fin, 0);
     fg_g.color = fg_tx[0]; fg_g.out = fg_tx[1];
-    if (!fg_f(&fg_g)) { printf("generacion de cuadros: apagada\n"); fg_st = 0; fg_on = false; return 0; }
+    if (!fg_f(&fg_g, fg_kd)) { fg_fail(); return 0; }
     if (fg_g.reset) return 0;   // nothing to go from: a cut or the first picture
     copy(fg_tx[1], 2);
     return fg_tx[2];
@@ -5835,7 +5900,7 @@ static void glr_flush_queue() {
     glr_bolt_w = bolt_k * TOON_BOLTMAP;
     auto pt0 = std::chrono::steady_clock::now();
     { GvTime g_(2); toon_scene(); }
-    { GvTime g_(3); PERF_SUB("cel normales"); toon_normals(); toon_normals_gv(); }
+    { GvTime g_(3); PERF_SUB("cel normales"); toon_normals(); toon_normals_gv(); ol_depth(); }
     {
         static double us = 0; static long nf = 0, tris = 0; static uint32_t lfno = 0; static int logs = 0;
         us += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - pt0).count(); nf++; tris += (long)queue.size();
@@ -6211,11 +6276,16 @@ static void glr_flush_queue() {
             DestGL* sd = glr_find(e0.f.dir, e0.f.width, e0.f.fmt);
             if (sd->width >= mainw) { tpk(7); glr_draw_batch(); sm_scene_copy(sd); st_prev = 0xFFFFFFFFu; tpk(2); }
         }
+        if (od_on() && battle && t.st_tex != st_prev && olb_pass(e0, mainw) == 2) {
+            if (!od_f0) { od_f0 = toon_fno; printf("oldump: empieza en 10 s\n"); fflush(stdout); }
+            DestGL* dd = glr_find(e0.f.dir, e0.f.width, e0.f.fmt); od_n[0]++; od_n[1] += dd->small; od_n[2] += od_lo == toon_fno; od_n[3] += !olb_any; od_n[5] += ol_fit; od_n[6] += ol_mode() > 0;
+            static uint32_t odl = 0; if (od_now && odl != toon_fno) { odl = toon_fno; tpk(7); glr_draw_batch(); od_dest(dd, "antes"); for (int k = 0; k < glr_dest_n; k++) if (glr_dest[k].tex == lr_tex(e0.gltex)) od_dest(&glr_dest[k], "mascara"); st_prev = 0xFFFFFFFFu; }
+        }
         if (t.st_tex != st_prev && e0.texture && e0.gltex_clut && e0.t.fmt == 6 && ((e0.clutf >> 2) & 0x1F) == 5 && ((e0.clutf >> 8) & 0xFF) == 0xFF && e0.f.width >= mainw && ol_fit && ol_mode() > 0 && outline_width() > 0.0f) {
             DestGL* dd = glr_find(e0.f.dir, e0.f.width, e0.f.fmt), *b = nullptr;   // second pass of the game outline: its texture is the edge mask
             for (int k = 0; k < glr_dest_n && !b; k++) if (glr_dest[k].tex == lr_tex(e0.gltex)) b = &glr_dest[k];
             if (!b) { static int nl = 0; if (nl < 3) { nl++; printf("borde: la mascara del delineado (textura 0x%08X) no es un destino de GL\n", e0.t.dir); } }
-            else if (b != dd && (ol_dirty || ol_last_b != b)) { tpk(7); ol_last_b = b; ol_dirty = false; glr_draw_batch(); ol_pass(dd, b); st_prev = 0xFFFFFFFFu; tpk(3); }
+            else if (b != dd && (ol_dirty || ol_last_b != b)) { tpk(7); ol_last_b = b; ol_dirty = false; glr_draw_batch(); ol_pass(dd, b); od_n[4]++; if (od_now) od_dest(b, "borde"); st_prev = 0xFFFFFFFFu; tpk(3); }
         }
         if (ljt_.t0) { ljt_.ex = cp_tj[0] + cp_tj[1] + cp_tj[2] + cp_tj[3] + cp_tj[7] - ljp; cp_lj[2] += perf_clock() - ljt_.t0 - ljt_.ex; }
         jsg[0] = perf_clock() - wjt_.t0;
@@ -7264,6 +7334,7 @@ static bool glr_present(uint32_t dir) {
     else if (glr_fxaa() > 0 && !(lr_fsr() && lr_low_f[d - glr_dest] + 1 == toon_fno)) { GLuint f = fxaa_pass(d, 480 * ke, 272 * ke); if (f) pt = f; }
     GLuint mid = fg_on && !pb ? fg_present(d, pt) : 0; const int fgm = mid ? 3 : 0;
     if (!mid && sm_on && !pb && !fg_on) mid = sm_present(d, pt, ke);
+    if (od_now) { GlKeep k_; od_save(d->fbo, 480 * ke, 272 * ke, "final"); if (mid && fg_on) od_save(fg_fb[2], 480 * ke, 272 * ke, "generado"); }
     void* v = nullptr;
     gq_frame();
     { static long ef = 0; static int en = 0; if ((++ef & 31) == 0 && en < 20) { GLenum er = glGetError(); if (er) { en++; printf("gl: error 0x%X visto en el cuadro %ld\n", er, ef); } } }

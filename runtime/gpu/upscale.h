@@ -99,10 +99,11 @@ static int __stdcall v_tttUpscale(const GfxUpscale* u, int kind) {   // kind: 0 
 }
 // ---- AMD frame generation: only the picture in between; the port shows it itself
 static ffxContext fg_ctx = nullptr; static int fg_sz[4] = {0, 0, 0, 0};
+static void fg_close() { if (!fg_ctx) return; vk_submit(); vk_idle(); up_destroy(&fg_ctx, nullptr); fg_ctx = nullptr; }
 static bool fg_open(const GfxFrameGen& g) {
     int z[4] = {g.rw, g.rh, g.ow, g.oh};
     if (fg_ctx && !memcmp(z, fg_sz, sizeof z)) return true;
-    if (fg_ctx) { vk_submit(); vk_idle(); up_destroy(&fg_ctx, nullptr); fg_ctx = nullptr; }
+    fg_close(); ng_fg_drop();
     UpBackend b; up_backend(b);
     ffxCreateContextDescFrameGeneration d{}; d.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; d.header.pNext = &b.header;
     d.displaySize = {(uint32_t)g.ow, (uint32_t)g.oh}; d.maxRenderSize = {(uint32_t)g.rw, (uint32_t)g.rh}; d.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
@@ -127,7 +128,15 @@ static bool fg_do(VkCommandBuffer cmd, ffxDispatchDescHeader* h, void** cl) {
     if (r != FFX_API_RETURN_OK) { static int n = 0; if (n++ < 3) printf("generacion de cuadros: fallo (%u)\n", (unsigned)r); }
     return r == FFX_API_RETURN_OK;
 }
-static int __stdcall v_tttFrameGen(const GfxFrameGen* g) {   // null: only asks if it can be used; without color: the data of the scene
+static int __stdcall v_tttFrameGen(const GfxFrameGen* g, int kind) {   // kind: 0 AMD, 1 NVIDIA; null: only asks if it can be used; without color: the data of the scene
+    if (kind == 1) {   // that one takes everything at once, with the finished picture
+        if (!g) return ng_fg_open();
+        if (!g->color) return 1;
+        VkTex *c = vt_tex.get(g->color), *z = vt_tex.get(g->depth), *m = vt_tex.get(g->motion), *k = vt_tex.get(g->clean), *o = vt_tex.get(g->out);
+        if (!c || !z || !m || !k || !o || !c->img || !z->img || !m->img || !k->img || !o->img) return 0;
+        if (!o->stor) { o->stor = true; if (!vk_tex_make(*o, o->fmt, o->w, o->h, 1, 1)) return 0; vk_view_dirty(*o); }
+        fg_close(); return ng_fg_run(*g, *c, *z, *m, *k, *o);
+    }
     if (!up_load() || !up_conf) return 0;
     if (!g) {
         uint64_t n = 0; UpBackend b; up_backend(b); ffxQueryDescGetVersions q{}; q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS; q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; q.device = up_device(b); q.outputCount = &n;
