@@ -219,7 +219,7 @@ static void vmaInvalidateAllocation(void*, VmaAllocation, VkDeviceSize, VkDevice
 static VkResult vmaCreateImage(void*, const VkImageCreateInfo* ii, const VmaAllocationCreateInfo*, VkImage* img, VmaAllocation* m, void*) {
     DxImg* o = new DxImg; o->f = ii->format; o->w = (int)ii->extent.width; o->h = (int)ii->extent.height; o->lv = (int)ii->mipLevels; o->sm = (int)ii->samples; o->dep = ii->format == VK_FORMAT_D24_UNORM_S8_UINT;
     D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = o->w; d.Height = o->h; d.DepthOrArraySize = 1; d.MipLevels = (UINT16)o->lv; d.SampleDesc.Count = o->sm;
-    d.Format = o->dep ? DXGI_FORMAT_R24G8_TYPELESS : dx_fmt(o->f); d.Flags = o->dep ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    d.Format = o->dep ? DXGI_FORMAT_R24G8_TYPELESS : dx_fmt(o->f); d.Flags = o->dep ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : (ii->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_CLEAR_VALUE cv{}; cv.Format = o->dep ? DXGI_FORMAT_D24_UNORM_S8_UINT : d.Format;
     const int st = o->dep ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET; for (int& s : o->st) s = st;   // the engine clears every new texture first
     *img = VK_NULL_HANDLE; *m = nullptr;

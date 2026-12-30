@@ -254,6 +254,9 @@ GLuint gl_program(const char* vs, const char* fs);
 void gl_prewarm(const char* vs, const char* fs);
 void* gl_proc(const char* n);
 
+// temporal upscaler of the engine (gl_proc "tttUpscale", null without one): the scene drawn small, shifted a little each frame, to the output size
+struct GfxUpscale { GLuint color, depth, motion, mask, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, sharp; bool reset; };
+
 // second window (local multiplayer on two monitors)
 bool gfx_second_open(HWND h);
 bool gfx_second_begin();

@@ -30,7 +30,7 @@ struct VkTex {
     VkImageView view = VK_NULL_HANDLE, att = VK_NULL_HANDLE; uint64_t vser = 0;   // vser: number of the view, never repeated
     VkFormat fmt = VK_FORMAT_UNDEFINED;
     int w = 0, h = 0, levels = 0, made = 0, samples = 1;
-    bool depth = false;
+    bool depth = false, stor = false;   // stor: also written by compute programs
     int minf = 0x2702, magf = GL_LINEAR, wraps = GL_REPEAT, wrapt = GL_REPEAT, maxl = 1000;
     float aniso = 1.0f, bias = 0.0f;
     VkSampler smp = VK_NULL_HANDLE;
@@ -112,6 +112,7 @@ struct VkState {
     GLuint prog = 0, vao = 0, dfb = 0, rfb = 0, abuf = 0, rb = 0, tbuf = 0, crbuf = 0, fbuf = 0; GLintptr foff = 0; bool fon = false;
     int at = 0; GLuint tex[48] = {}, texms[48] = {}, texb[48] = {};
     int ua = 4, ur = 0, pa = 4;
+    float jt[2] = {0, 0};   // shift of the viewport, less than a pixel
 };
 struct VkChunk { VkBuffer b; VmaAllocation mem; uint8_t* map; VkDeviceSize cap, at; };
 struct VkSlot {
@@ -341,6 +342,7 @@ static VkFormat vk_format(GLint f) {
     case GL_RGBA8: case GL_RGBA: return VK_FORMAT_R8G8B8A8_UNORM;
     case 0x881A: return VK_FORMAT_R16G16B16A16_SFLOAT;
     case 0x8229: return VK_FORMAT_R8_UNORM;
+    case 0x822E: return VK_FORMAT_R32_SFLOAT;
     case GL_DEPTH24_STENCIL8: return vk_depth_fmt;
     }
     static int n = 0; if (n++ < 10) printf("vk: formato de textura 0x%X sin equivalente\n", f);
@@ -368,7 +370,7 @@ static bool vk_tex_make(VkTex& t, VkFormat f, int w, int h, int levels, int samp
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = f; ii.extent = {(uint32_t)w, (uint32_t)h, 1}; ii.mipLevels = levels; ii.arrayLayers = 1;
     ii.samples = (VkSampleCountFlagBits)samples; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-               (t.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+               (t.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) | (t.stor ? VK_IMAGE_USAGE_STORAGE_BIT : 0);
     VmaAllocationCreateInfo ai{}; ai.usage = VMA_MEMORY_USAGE_AUTO;
     VkResult r = vmaCreateImage(vk_vma, &ii, &ai, &t.img, &t.mem, nullptr);
     if (r != VK_SUCCESS) { printf("vk: sin memoria para una textura de %dx%d (%d)\n", w, h, (int)r); t.img = VK_NULL_HANDLE; vk_tex_drop(old); return false; }
@@ -840,7 +842,7 @@ static VkRenderPass vk_pass_of(uint32_t k, VkFormat cf, int samples, bool dep) {
     vkCreateRenderPass(vk_dev, &ri, nullptr, &r);
     return r;
 }
-static VkRenderPass vk_pass_key(uint32_t k) { return vk_pass_of(k, (k & 3) == 1 ? VK_FORMAT_R8G8B8A8_UNORM : (k & 3) == 2 ? VK_FORMAT_R16G16B16A16_SFLOAT : (k & 3) == 3 ? VK_FORMAT_R8_UNORM : VK_FORMAT_UNDEFINED, (int)(k >> 3), (k & 4) != 0); }
+static VkRenderPass vk_pass_key(uint32_t k) { return vk_pass_of(k, k & 256 ? VK_FORMAT_R32_SFLOAT : (k & 3) == 1 ? VK_FORMAT_R8G8B8A8_UNORM : (k & 3) == 2 ? VK_FORMAT_R16G16B16A16_SFLOAT : (k & 3) == 3 ? VK_FORMAT_R8_UNORM : VK_FORMAT_UNDEFINED, (int)(k >> 3 & 31), (k & 4) != 0); }
 static bool vk_pass_begin() {
     VCtx& c = *vc;
     GLuint id = vk_fb_id(c.s.dfb);
@@ -850,7 +852,7 @@ static bool vk_pass_begin() {
     VkTex *co = vk_col(*f), *de = vk_dep(*f);
     if ((!co && !de) || (co && de && co->samples != de->samples)) return false;
     int samples = co ? co->samples : de->samples;
-    uint32_t key = (co ? co->fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 2 : co->fmt == VK_FORMAT_R8_UNORM ? 3 : 1 : 0) | (de ? 4 : 0) | samples << 3;
+    uint32_t key = (co ? co->fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 2 : co->fmt == VK_FORMAT_R8_UNORM ? 3 : co->fmt == VK_FORMAT_R32_SFLOAT ? 257 : 1 : 0) | (de ? 4 : 0) | samples << 3;
     VkRenderPass rp = vk_pass_of(key, co ? co->fmt : VK_FORMAT_UNDEFINED, samples, de != nullptr);
     uint32_t gc = co ? co->gen : 0, gd = de ? de->gen : 0;
     if (!f->fb || f->gc != gc || f->gd != gd) {
@@ -916,7 +918,7 @@ static VkPipeline vk_pipe_make(const VkPipeKey& k, const VkProg& p) {
     VkPipelineViewportStateCreateInfo vs{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vs.viewportCount = vs.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; rs.lineWidth = 1.0f; rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = (k.state >> 1) & 3; rs.frontFace = k.state & 8 ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE; rs.depthClampEnable = (k.state >> 4) & 1;
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = (VkSampleCountFlagBits)(k.pass >> 3);
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = (VkSampleCountFlagBits)(k.pass >> 3 & 31);
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable = (k.state >> 5) & 1; ds.depthWriteEnable = (k.state >> 6) & 1; ds.depthCompareOp = (VkCompareOp)((k.state >> 7) & 7); ds.stencilTestEnable = (k.state >> 10) & 1;
     ds.front.compareOp = (VkCompareOp)(k.sten[0] & 7); ds.front.failOp = (VkStencilOp)(k.sten[0] >> 3 & 7); ds.front.depthFailOp = (VkStencilOp)(k.sten[0] >> 6 & 7); ds.front.passOp = (VkStencilOp)(k.sten[0] >> 9 & 7); ds.back = ds.front;
@@ -1016,7 +1018,7 @@ static void vk_warm_open() {
     }
     auto add = [](const uint8_t* q, size_t n) {
         for (size_t i = 0; i + sizeof(VkSeen) <= n; i += sizeof(VkSeen)) {
-            VkSeen s; memcpy(&s, q + i, sizeof s); uint32_t m = s.k.pass >> 3;
+            VkSeen s; memcpy(&s, q + i, sizeof s); uint32_t m = s.k.pass >> 3 & 31;
             if (s.k.prog || s.k.nb > 17 || s.k.na > 16 || !(s.k.pass & 7) || (m != 1 && !(m & vk_samples)) || (m & (m - 1)) || ((s.k.state & 16) && !vk_clamp)) continue;
             auto e = vk_warm.by.equal_range(s.h); bool dup = false;
             for (auto j = e.first; j != e.second; ++j) dup |= vk_warm.seen[j->second].k == s.k;
@@ -1147,7 +1149,7 @@ static bool vk_ready(bool indexed) { VkCount cn_(VP_DRAW);
     }
     if (k.nb) vkCmdBindVertexBuffers(cmd, 0, k.nb, bb, bo);
     if (indexed) { VkBuf* i = vt_buf.get(v->ibo); if (!i || !i->cur.b) return false; i->used = true; vkCmdBindIndexBuffer(cmd, i->cur.b, 0, VK_INDEX_TYPE_UINT32); }
-    VkViewport vp{(float)s.vp[0], (float)s.vp[1], (float)s.vp[2], (float)s.vp[3], 0.0f, 1.0f};
+    VkViewport vp{(float)s.vp[0] + s.jt[0], (float)s.vp[1] + s.jt[1], (float)s.vp[2], (float)s.vp[3], 0.0f, 1.0f};
     if (!c.dyn_ok || memcmp(&vp, &c.vp, sizeof(vp))) { vkCmdSetViewport(cmd, 0, 1, &vp); c.vp = vp; }
     if (!c.dyn_ok || memcmp(&rc, &c.rc, sizeof(rc))) { vkCmdSetScissor(cmd, 0, 1, &rc); c.rc = rc; }
     if (!c.dyn_ok || memcmp(s.bc, c.bc, sizeof(s.bc))) { vkCmdSetBlendConstants(cmd, s.bc); memcpy(c.bc, s.bc, sizeof(s.bc)); }
@@ -1314,6 +1316,7 @@ static void __stdcall v_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLe
         if (!z && t->fmt == VK_FORMAT_R8G8B8A8_UNORM && ob == 1) { memcpy(o, a, 4); if (fmt == GL_BGRA) std::swap(o[0], o[2]); continue; }
         if (z) { if (vk_depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT) { uint32_t q; memcpy(&q, a, 4); v[0] = (float)((q & 0xFFFFFF) / 16777215.0); } else memcpy(v, a, 4); }
         else if (t->fmt == VK_FORMAT_R16G16B16A16_SFLOAT) { uint16_t q[4]; memcpy(q, a, 8); for (int e = 0; e < 4; e++) v[e] = vk_unhalf(q[e]); }
+        else if (t->fmt == VK_FORMAT_R32_SFLOAT) memcpy(v, a, 4);
         else for (int e = 0; e < bpp; e++) v[e] = a[e] / 255.0f;
         for (int e = 0; e < n; e++) if (ob == 4) memcpy(o + 4 * e, &v[e], 4); else o[e] = (uint8_t)(std::max(0.0f, std::min(1.0f, v[e])) * 255.0f + 0.5f);
     }
@@ -1488,13 +1491,15 @@ static bool vk_surface(VkView& v, HWND h) {
     v.h = h;
     return ok;
 }
+#include "gpu/upscale.h"
 static void* vkb_proc(const char* n) {
 #define X(ret, nombre, args) {#nombre, (void*)(ret (__stdcall*) args)v_##nombre},
     static const struct { const char* n; void* p; } all[] = {TTT_GL_FUNCS {"glProgramUniform1i", (void*)v_glProgramUniform1i}, {"glProgramUniform1f", (void*)v_glProgramUniform1f},
         {"glTransformFeedbackVaryings", (void*)v_glTransformFeedbackVaryings}, {"glBeginTransformFeedback", (void*)v_glBeginTransformFeedback}, {"glEndTransformFeedback", (void*)v_glEndTransformFeedback},
         {"glBindBufferRange", (void*)v_glBindBufferRange}, {"glTexBuffer", (void*)v_glTexBuffer}, {"glVertexAttribIPointer", (void*)v_glVertexAttribIPointer}, {"glCopyBufferSubData", (void*)v_glCopyBufferSubData},
         {"glGetBufferSubData", (void*)v_glGetBufferSubData}, {"glGenQueries", (void*)v_glGenQueries}, {"glQueryCounter", (void*)v_glQueryCounter}, {"glBeginQuery", (void*)v_glBeginQuery}, {"glEndQuery", (void*)v_glEndQuery},
-        {"glGetQueryObjectiv", (void*)v_glGetQueryObjectiv}, {"glGetQueryObjectui64v", (void*)v_glGetQueryObjectui64v}, {"glGetUniformfv", (void*)v_glGetUniformfv}, {"glGetUniformiv", (void*)v_glGetUniformiv}};
+        {"glGetQueryObjectiv", (void*)v_glGetQueryObjectiv}, {"glGetQueryObjectui64v", (void*)v_glGetQueryObjectui64v}, {"glGetUniformfv", (void*)v_glGetUniformfv}, {"glGetUniformiv", (void*)v_glGetUniformiv},
+        {"tttUpscale", (void*)v_tttUpscale}, {"tttJitter", (void*)v_tttJitter}};
 #undef X
     for (auto& e : all) if (!strcmp(e.n, n)) return e.p;
     return nullptr;

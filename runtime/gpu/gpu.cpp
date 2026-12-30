@@ -2582,6 +2582,7 @@ struct Job {
     float vi[12], eye[3]; uint8_t sv, wsf;   // wsf: a BT3 water surface triangle (surf_draw), for the water mask
     int ag = -1;   // per-prim sums computed by the vertex workers (gv_agv)
     int gr = -1;   // GPU resident draw: its prim in gr_pt
+    uint32_t gk = 0;   // which mesh it is, the same every frame (motion data)
 };
 static int surf_now = 0;   // BT3 animated surface being drawn: 1 = water plane, 2 = another one (waterfall, mist)
 
@@ -5344,7 +5345,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)(surf_now == 1); t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = g->slot * 2u + 1u;
     t.st_tex = tex_state_index(e);
     t.gr = (int)pi;
     t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
@@ -5628,7 +5629,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     t.tint = 0; t.kai = 0; t.grp = 0; t.tp = 0; t.who = 0; t.aura = (uint8_t)toon_aura; t.face = 0;
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = 0; t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = g->slot * 2u + 1u;
     t.st_tex = tex_state_index(e);
     t.gr = (int)pi;
     t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
@@ -5966,7 +5967,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)(surf_now == 1); t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)nv; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)nv; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = v_addr * 2u;
     t.st_tex = tex_state_index(e);
     qt(7);
     uint64_t gq7 = perf_clock();
@@ -6942,7 +6943,7 @@ static void ptcl_upto(int key);
 static void surf_draw(const LyBlk& b, uint32_t scr, uint32_t scr_end) {
     if (!b.ok(0, 32) || memcmp(b.p, "BSRF", 4)) return;
     uint32_t nm = b.u(4), nt = b.u(8), total = b.u(24);
-    if (!nm || nm > 4096 || !nt || nt > 32 || !total) return;
+    if (!nm || nm > 4096 || nt > 32 || !total) return;
     float wy = b.f(12);
     bool hw = b.u(16) != 0;
     size_t mt = 32 + 8 * (size_t)nt;
@@ -8950,7 +8951,7 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)(surf_now == 1); t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = g->slot * 2u + 1u;
     t.st_tex = tex_state_index(e);
     t.gr = (int)pi;
     t.ag = (int)gv_agv.size(); gv_agv.push_back(a);

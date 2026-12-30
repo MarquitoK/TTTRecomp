@@ -74,7 +74,7 @@ static bool vk_open(HWND) {
 #undef X
     uint32_t ver = 0;
     if (!vkCreateInstance || !vkEnumerateInstanceVersion || vkEnumerateInstanceVersion(&ver) != VK_SUCCESS || ver < VK_API_VERSION_1_1) return vk_fail("hace falta Vulkan 1.1");
-    VkApplicationInfo ap{VK_STRUCTURE_TYPE_APPLICATION_INFO}; ap.pApplicationName = "TTTRecomp"; ap.apiVersion = VK_API_VERSION_1_1;
+    VkApplicationInfo ap{VK_STRUCTURE_TYPE_APPLICATION_INFO}; ap.pApplicationName = "TTTRecomp"; ap.apiVersion = ver >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : ver >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
     const char* ie[] = {"VK_KHR_surface", "VK_KHR_win32_surface"};
     const char* dbg = getenv("TTT_VK_DEBUG"); const char* ly[] = {"VK_LAYER_KHRONOS_validation"};
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo = &ap; ii.enabledExtensionCount = 2; ii.ppEnabledExtensionNames = ie;
@@ -111,7 +111,31 @@ static bool vk_open(HWND) {
     bool dres = has("VK_KHR_create_renderpass2") && has("VK_KHR_depth_stencil_resolve");
     if (dres) { de.push_back("VK_KHR_create_renderpass2"); de.push_back("VK_KHR_depth_stencil_resolve"); }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = (uint32_t)de.size(); di.ppEnabledExtensionNames = de.data(); di.pEnabledFeatures = &on;
-    if (vkCreateDevice(vk_gpu, &di, nullptr, &vk_dev) != VK_SUCCESS) return vk_fail("la tarjeta no acepta los requisitos del port");
+    // what the upscalers may use of a newer card; if it does not go through, the device is made with the basics
+    const uint32_t av = std::min(ap.apiVersion, p.apiVersion); auto gf2 = (PFN_vkGetPhysicalDeviceFeatures2)vk_gipa(vk_inst, "vkGetPhysicalDeviceFeatures2"); bool made = false;
+    if (av >= VK_API_VERSION_1_2 && gf2) {
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR}; VkPhysicalDeviceShaderFloat8FeaturesEXT f8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+        VkPhysicalDeviceSubgroupSizeControlFeatures sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES}; VkPhysicalDeviceSynchronization2Features s2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES};
+        VkPhysicalDeviceVulkan13Features v3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES}; VkPhysicalDeviceVulkan12Features v2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES}; VkPhysicalDeviceVulkan11Features v1{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+        VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; void* ch = nullptr; auto add = [&](auto& x) { x.pNext = ch; ch = &x; };
+        std::vector<const char*> d2 = de;
+        for (const char* x : {"VK_KHR_get_memory_requirements2", "VK_KHR_dedicated_allocation"}) if (has(x)) d2.push_back(x);   // the FSR of AMD asks for them by their old names
+        if (has("VK_KHR_cooperative_matrix")) { d2.push_back("VK_KHR_cooperative_matrix"); add(cm); }
+        if (has("VK_EXT_shader_float8")) { d2.push_back("VK_EXT_shader_float8"); add(f8); }
+        VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR dv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+        for (const char* x : {"VK_KHR_compute_shader_derivatives", "VK_NV_compute_shader_derivatives"}) if (has(x)) { d2.push_back(x); add(dv); break; }
+        if (av >= VK_API_VERSION_1_3) add(v3);
+        else { if (has("VK_EXT_subgroup_size_control")) { d2.push_back("VK_EXT_subgroup_size_control"); add(sg); } if (has("VK_KHR_synchronization2")) { d2.push_back("VK_KHR_synchronization2"); add(s2); } }
+        add(v2); add(v1); f2.pNext = ch; gf2(vk_gpu, &f2);
+        cm.cooperativeMatrixRobustBufferAccess = VK_FALSE; v1.protectedMemory = VK_FALSE; v1.multiview = v1.multiviewGeometryShader = v1.multiviewTessellationShader = VK_FALSE; v2.bufferDeviceAddressCaptureReplay = v2.bufferDeviceAddressMultiDevice = VK_FALSE; v3.robustImageAccess = v3.privateData = VK_FALSE;
+        VkPhysicalDeviceFeatures b = f2.features; f2.features = on;
+        f2.features.shaderInt16 = b.shaderInt16; f2.features.shaderInt64 = b.shaderInt64; f2.features.shaderStorageImageExtendedFormats = b.shaderStorageImageExtendedFormats;
+        f2.features.shaderStorageImageReadWithoutFormat = b.shaderStorageImageReadWithoutFormat; f2.features.shaderStorageImageWriteWithoutFormat = b.shaderStorageImageWriteWithoutFormat;
+        f2.features.shaderStorageImageArrayDynamicIndexing = b.shaderStorageImageArrayDynamicIndexing; f2.features.shaderStorageBufferArrayDynamicIndexing = b.shaderStorageBufferArrayDynamicIndexing; f2.features.shaderUniformBufferArrayDynamicIndexing = b.shaderUniformBufferArrayDynamicIndexing;
+        VkDeviceCreateInfo d3 = di; d3.pNext = &f2; d3.pEnabledFeatures = nullptr; d3.enabledExtensionCount = (uint32_t)d2.size(); d3.ppEnabledExtensionNames = d2.data();
+        made = vkCreateDevice(vk_gpu, &d3, nullptr, &vk_dev) == VK_SUCCESS; if (!made) { vk_dev = VK_NULL_HANDLE; printf("vk: sin las funciones extra de la tarjeta\n"); }
+    }
+    if (!made && vkCreateDevice(vk_gpu, &di, nullptr, &vk_dev) != VK_SUCCESS) return vk_fail("la tarjeta no acepta los requisitos del port");
 #define X(n) n = (PFN_##n)vkGetDeviceProcAddr(vk_dev, #n); if (!n) return vk_fail("falta " #n);
     VKF_DEV(X)
 #undef X
