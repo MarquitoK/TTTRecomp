@@ -629,6 +629,14 @@ static void lr_depth(DestGL* d) {   // a depth test after the HUD began: the sce
     lr_draw(lr_dprog, a, t, d);
 }
 static bool lr_want();
+void psp_window_target(int* w, int* h); static float outline_width();
+static float lr_line(const DestGL* d) {   // width the outline should have over the width it gets, compared with the full resolution
+    int dw = 0, dh = 0; psp_window_target(&dw, &dh);
+    if (dw <= 0) return 1.0f;
+    auto rel = [&](float w) { float x = outline_width() * 0.5f * w / dw; return x / std::max(1.0f, std::floor(x + 0.5f)); };
+    return std::max(0.2f, std::min(1.0f, rel((float)lr_w(d)) / std::min(1.0f, rel(480.0f * scale_int()))));
+}
+struct TexState; static int olb_pass(const TexState& e, int mainw);
 static DestGL* lr_go(int i) {   // first use of a screen-sized target in the frame
     if (lr_d[i].seen == toon_fno + 1) return &glr_dest[i];
     lr_d[i].seen = toon_fno + 1;
@@ -1093,7 +1101,7 @@ static const char* GLR_FS =
     "uniform int at_on, at_fn, at_ref, at_msk;\n"
     "uniform int st_on; uniform float st_ref;\n"
     "uniform int alfa_doble;\n"
-    "uniform int rt_fmt, clut_desp, clut_masc;\n"
+    "uniform int rt_fmt, clut_desp, clut_masc; uniform float ol_c;\n"
     "uniform sampler2D dst0;\n"
     "uniform int mezcla_prog;\n"
     "uniform int ver_lod;\n"
@@ -1256,6 +1264,7 @@ static const char* GLR_FS =
     "  }\n"
     "  float oa = col.a;\n"
     "  if(alfa_doble == 1) oa = min(col.a*2.0, 1.0);\n"
+    "  oa *= 1.0 - ol_c;\n"
     "  salida_mezcla = vec4(oa);\n"
     "  if(st_on == 1) oa = st_ref;\n"
     "  salida = vec4(col.rgb, oa);\n"
@@ -1269,7 +1278,7 @@ static const char* GLR_FS_LITE =
     "vec4 tex_m(vec2 q){ int s = int(vwat.w + 0.5); if(s <= 0) return texture(tex0, q); vec2 gx = dFdx(q), gy = dFdy(q);\n"
     "  if(s == 1) return textureGrad(texm[0], q, gx, gy); if(s == 2) return textureGrad(texm[1], q, gx, gy); if(s == 3) return textureGrad(texm[2], q, gx, gy);\n"
     "  if(s == 4) return textureGrad(texm[3], q, gx, gy); if(s == 5) return textureGrad(texm[4], q, gx, gy); if(s == 6) return textureGrad(texm[5], q, gx, gy); return textureGrad(texm[6], q, gx, gy); }\n"
-    "uniform int usar_tex; uniform int tf_modo, tf_alfa, tf_dbl; uniform int at_on, at_fn, at_ref, at_msk; uniform int st_on; uniform float st_ref; uniform int alfa_doble;\n"
+    "uniform int usar_tex; uniform int tf_modo, tf_alfa, tf_dbl; uniform int at_on, at_fn, at_ref, at_msk; uniform int st_on; uniform float st_ref; uniform int alfa_doble; uniform float ol_c;\n"
     "uniform sampler2D pal0; uniform int lt_clut, lt_fmt, lt_desp, lt_masc, lt_bl; uniform float lt_soft, lt_pkx, lt_pky;\n"
     "const vec2 LSOFT[12] = vec2[12](vec2(-0.326,-0.406),vec2(-0.840,-0.074),vec2(-0.696,0.457),vec2(-0.203,0.621),vec2(0.962,-0.195),vec2(0.473,-0.480),\n"
     "  vec2(0.519,0.767),vec2(0.185,-0.893),vec2(0.507,0.064),vec2(0.896,0.412),vec2(-0.322,-0.933),vec2(-0.792,-0.598));\n"
@@ -1308,6 +1317,7 @@ static const char* GLR_FS_LITE =
     "  }\n"
     "  float oa = col.a;\n"
     "  if(alfa_doble == 1) oa = min(col.a*2.0, 1.0);\n"
+    "  oa *= 1.0 - ol_c;\n"
     "  salida_mezcla = vec4(oa);\n"
     "  if(st_on == 1) oa = st_ref;\n"
     "  salida = vec4(col.rgb, oa);\n"
@@ -1319,6 +1329,7 @@ static GLuint glr_lite = 0;
 static GLuint gd_prog = 0, gd_vao = 0; static GLint gd_map[256]; static int gd_ok = -1, gd_var = -1; static bool gd_act = false; static size_t gd_S = 0;
 static std::vector<uint8_t> gd_fl; static long gd_n[3] = {0, 0, 0};
 static inline bool gd_at(size_t k) { return gd_act && k < gd_fl.size() && gd_fl[k]; }
+static GLint glu_olc = -1, gll_olc = -1;
 static GLint gll_use, gll_mode, gll_alpha, gll_dbl, gll_aton, gll_atfn, gll_atref, gll_atmsk, gll_ston, gll_stref, gll_adouble, gll_clut = -1, gll_fmt = -1, gll_desp = -1, gll_masc = -1, gll_soft = -1, gll_bl = -1, gll_pkx = -1, gll_pky = -1; static GLint glu_pkx = -1, glu_pky = -1;
 static bool glr_lclut_on() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_LITE_CLUT"); v = e && *e ? atoi(e) : 1; } return v > 0; }   // CLUT target reads (screen effects) by the light program
 static bool glr_st_lite = false;   // the current state has no CLUT target, soft taps, ABSDIFF, pixel mask or LOD view
@@ -1501,7 +1512,7 @@ static bool glr_init() {
         gll_ston = glGetUniformLocation(glr_lite, "st_on"); gll_stref = glGetUniformLocation(glr_lite, "st_ref"); gll_adouble = glGetUniformLocation(glr_lite, "alfa_doble");
         gl_pu1i(glr_lite, glGetUniformLocation(glr_lite, "tex0"), 0);
         gl_pu1i(glr_lite, glGetUniformLocation(glr_lite, "pal0"), 1);
-        gll_clut = glGetUniformLocation(glr_lite, "lt_clut"); gll_fmt = glGetUniformLocation(glr_lite, "lt_fmt"); gll_desp = glGetUniformLocation(glr_lite, "lt_desp"); gll_masc = glGetUniformLocation(glr_lite, "lt_masc"); gll_soft = glGetUniformLocation(glr_lite, "lt_soft"); gll_bl = glGetUniformLocation(glr_lite, "lt_bl"); gll_pkx = glGetUniformLocation(glr_lite, "lt_pkx"); gll_pky = glGetUniformLocation(glr_lite, "lt_pky");
+        gll_olc = glGetUniformLocation(glr_lite, "ol_c"); gll_clut = glGetUniformLocation(glr_lite, "lt_clut"); gll_fmt = glGetUniformLocation(glr_lite, "lt_fmt"); gll_desp = glGetUniformLocation(glr_lite, "lt_desp"); gll_masc = glGetUniformLocation(glr_lite, "lt_masc"); gll_soft = glGetUniformLocation(glr_lite, "lt_soft"); gll_bl = glGetUniformLocation(glr_lite, "lt_bl"); gll_pkx = glGetUniformLocation(glr_lite, "lt_pkx"); gll_pky = glGetUniformLocation(glr_lite, "lt_pky");
     }
     printf("gl: programa ligero %s\n", glr_lite ? "listo" : "no disponible (sin glProgramUniform)");
     glGenVertexArrays(1, &glr_vao);
@@ -1579,7 +1590,7 @@ static bool glr_init() {
     glu_tpx = glGetUniformLocation(glr_prog, "toon_tpx");
     glu_bolt = glGetUniformLocation(glr_prog, "toon_bolt");
     glu_tpix = glGetUniformLocation(glr_prog, "toon_px");
-    glu_softbl = glGetUniformLocation(glr_prog, "soft_bl");
+    glu_softbl = glGetUniformLocation(glr_prog, "soft_bl"); glu_olc = glGetUniformLocation(glr_prog, "ol_c");
     glu_fxlp = glGetUniformLocation(glr_prog, "fx_lp");
     glu_fxlc = glGetUniformLocation(glr_prog, "fx_lc");
     glu_wc = glGetUniformLocation(glr_prog, "water_c");
@@ -1891,6 +1902,14 @@ static void glr_state(const TexState& e) {
             glBlendFuncSeparate(s1(gs), s1(gd), GL_ONE, GL_ZERO);
         } else glBlendFunc(gs, gd);
     } else glDisable(GL_BLEND);
+    float olc = 0.0f;   // outline over the small 3D: a line cannot be thinner than one of its pixels, so it is drawn lighter in the same measure
+    if (lr_any && !cleared && !prog && d->w != d->width && olb_pass(e, 480 * scale_int()) == 2) {
+        float cv = lr_line(d); bool sa = e.blend && (e.bmode & 15) == 2 && ((e.bmode >> 4) & 15) == 3;
+        if (sa) olc = 1.0f - cv;
+        else if (!e.blend) { glEnable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBlendColor(cv, cv, cv, 1.0f); glBlendFuncSeparate(0x8001, 0x8002, GL_ONE, GL_ZERO); }
+        static int nl = 0; if (nl < 2) { nl++; printf("render: delineado al %.0f%% de fuerza en el 3D reducido (mezcla %d, modo 0x%03X)\n", cv * 100.0f, (int)e.blend, (unsigned)e.bmode); }
+    }
+    glm_1f(glu_olc, olc); gll_1f(gll_olc, olc);
 
     glm_1i(glu_aton, (!cleared && e.atest) ? 1 : 0); gll_1i(gll_aton, (!cleared && e.atest) ? 1 : 0);
     glm_1i(glu_atfn, e.atst & 7); gll_1i(gll_atfn, e.atst & 7);
@@ -3076,7 +3095,6 @@ struct LrUnits {   // screen data of gpu.cpp (output pixels) in the pixels of th
     ~LrUnits() { if (!on) return; for (int j = 0; j < 2; j++) at_sun[j] = su[j]; for (int i = 0; i < 48; i++) for (int j = 0; j < 3; j++) spk_gpu[i][j] = fl[i][j]; aw_q[15] = q15; }
 };
 static void atm_pass(DestGL* d, int w, int h, bool only = false) {   // only: the Enhanced water and nothing else
-    LrUnits lru_(d);
     const int nqa = nq_mode(); const uint64_t nqt = perf_clock();
     struct NqA { int m; uint64_t t; ~NqA() { nq_st[m][6] += perf_clock() - t; } } nqa_{nqa, nqt};
     ApT apt_;
@@ -3091,7 +3109,10 @@ static void atm_pass(DestGL* d, int w, int h, bool only = false) {   // only: th
     glActiveTexture(GL_TEXTURE0 + 9);
     nq_st[nqa][4]++; nq_st[nqa][5] += perf_clock() - nqt; apt_.cut(0);
     int lv = at_level(), gm = at_glare();
-    atm_pick(d->dir & 0x0FFFFFFFu);
+    static uint32_t pick_f = 0xFFFFFFF0u;
+    if (only || pick_f != toon_fno) atm_pick(d->dir & 0x0FFFFFFFu);   // once per frame: its easing must not run twice
+    if (only) pick_f = toon_fno;
+    LrUnits lru_(d);   // after the pick, which writes these values
     bool gon = gm > 0 && psp_map_glare[6] && at_on_flag(psp_map_glare[0]);
     bool wenh = wat_enh && psp_map_wimm && wsf_frame > 0 && aw_ok && !psp_gpu_split2();
     bool wson = (ws_on() && aw_ok && wat_stale < 30) || wenh;
