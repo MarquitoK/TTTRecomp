@@ -260,5 +260,9 @@ bool gfx_second_begin();
 void gfx_second_present();
 void gfx_second_close();
 const char* gfx_engine();
+const char* gfx_failed();   // the engine of the settings that could not start (OpenGL took its place), or null
+bool gfx_lost();            // the card stopped answering in the middle of the game
+void gfx_device_lost(const char* why);
+void gfx_settled();         // the engine works, or the player is leaving
 
 #endif

@@ -164,7 +164,7 @@ static void vk_send_thread() {
         if (s.signal) { si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s.signal; }
         VkResult r;
         { VkCount t(VP_CARD); vkEndCommandBuffer(s.cmd); std::lock_guard<std::mutex> g(vk_qmx); r = vkQueueSubmit(vk_queue, 1, &si, s.fence); }
-        if (r != VK_SUCCESS) { static int n = 0; if (n++ < 5) printf("vk: envio fallido (%d)\n", (int)r); }
+        if (r != VK_SUCCESS) { static int n = 0; if (n++ < 5) printf("vk: envio fallido (%d)\n", (int)r); if (r == VK_ERROR_DEVICE_LOST) gfx_device_lost("envio"); }
         l.lock();
         vk_send.out++;
         if (vk_send.waiting) vk_send.done.notify_all();
@@ -328,6 +328,11 @@ static VkRoom vk_room(VkDeviceSize n, VkDeviceSize align) {
     return {c.b, 0, c.map};
 }
 
+static void vk_unknown(const char* what, GLenum v) {   // nothing of OpenGL may be ignored in silence
+    static std::mutex m; static std::vector<std::pair<const char*, GLenum>> seen; std::lock_guard<std::mutex> g(m);
+    for (auto& s : seen) if (s.second == v && !strcmp(s.first, what)) return;
+    seen.push_back({what, v}); printf("vk: %s 0x%X sin equivalente\n", what, v);
+}
 // ---- textures
 static VkImageAspectFlags vk_aspect(const VkTex& t) { return t.depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT; }
 static int vk_px(VkFormat f) { return f == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : f == VK_FORMAT_R8_UNORM ? 1 : 4; }
@@ -513,7 +518,7 @@ static void __stdcall v_glTexParameteri(GLenum tg, GLenum p, GLint v) {
     case GL_TEXTURE_WRAP_S: if (!set(t->wraps)) return; break;
     case GL_TEXTURE_WRAP_T: if (!set(t->wrapt)) return; break;
     case GL_TEXTURE_MAX_LEVEL: if (t->maxl != v) { t->maxl = v; vk_view_dirty(*t); } return;
-    default: return;
+    default: vk_unknown("ajuste de textura", p); return;
     }
     t->smp = VK_NULL_HANDLE; vk_xgen++;
 }
@@ -878,16 +883,20 @@ static VkBlendFactor vk_bfac(GLenum f) {
     case 0x0308: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
     case 0x8001: return VK_BLEND_FACTOR_CONSTANT_COLOR; case 0x8002: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
     case 0x8003: return VK_BLEND_FACTOR_CONSTANT_ALPHA; case 0x8004: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    case 0x88F9: return VK_BLEND_FACTOR_SRC1_COLOR; case 0x88FA: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+    case 0x8589: return VK_BLEND_FACTOR_SRC1_ALPHA; case 0x88FB: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;   // second output of the shader
     }
+    vk_unknown("factor de mezcla", f);
     return VK_BLEND_FACTOR_ONE;
 }
-static uint32_t vk_beq(GLenum e) { return e == GL_FUNC_SUBTRACT ? VK_BLEND_OP_SUBTRACT : e == GL_FUNC_REVERSE_SUBTRACT ? VK_BLEND_OP_REVERSE_SUBTRACT : e == GL_MIN ? VK_BLEND_OP_MIN : e == GL_MAX ? VK_BLEND_OP_MAX : VK_BLEND_OP_ADD; }
+static uint32_t vk_beq(GLenum e) { if (e != GL_FUNC_ADD && e != GL_FUNC_SUBTRACT && e != GL_FUNC_REVERSE_SUBTRACT && e != GL_MIN && e != GL_MAX) vk_unknown("operacion de mezcla", e); return e == GL_FUNC_SUBTRACT ? VK_BLEND_OP_SUBTRACT : e == GL_FUNC_REVERSE_SUBTRACT ? VK_BLEND_OP_REVERSE_SUBTRACT : e == GL_MIN ? VK_BLEND_OP_MIN : e == GL_MAX ? VK_BLEND_OP_MAX : VK_BLEND_OP_ADD; }
 static uint32_t vk_cmp(GLenum f) { return f >= GL_NEVER && f <= GL_ALWAYS ? f - GL_NEVER : (uint32_t)VK_COMPARE_OP_ALWAYS; }
 static uint32_t vk_sop(GLenum o) {
     switch (o) {
     case 0: return VK_STENCIL_OP_ZERO; case 0x1E01: return VK_STENCIL_OP_REPLACE; case 0x1E02: return VK_STENCIL_OP_INCREMENT_AND_CLAMP; case 0x1E03: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
-    case 0x150A: return VK_STENCIL_OP_INVERT; case 0x8507: return VK_STENCIL_OP_INCREMENT_AND_WRAP; case 0x8508: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+    case 0x150A: return VK_STENCIL_OP_INVERT; case 0x8507: return VK_STENCIL_OP_INCREMENT_AND_WRAP; case 0x8508: return VK_STENCIL_OP_DECREMENT_AND_WRAP; case GL_KEEP: return VK_STENCIL_OP_KEEP;
     }
+    vk_unknown("operacion de plantilla", o);
     return VK_STENCIL_OP_KEEP;
 }
 static VkFormat vk_vfmt(const VkAttr& a) {
@@ -1211,6 +1220,7 @@ static bool* vk_cap(GLenum c) {
     case GL_SCISSOR_TEST: return &s.scissor; case GL_DEPTH_TEST: return &s.depth; case GL_BLEND: return &s.blend; case GL_STENCIL_TEST: return &s.stencil;
     case GL_CULL_FACE: return &s.cull; case 0x864F: return &s.clamp; case 0x8C89: return &s.discard;
     }
+    if (c != 0x809D && c != 0x0BD0) vk_unknown("opcion", c);   // antialiasing and dither: always as OpenGL has them
     return nullptr;
 }
 static void __stdcall v_glEnable(GLenum c) { bool* b = vk_cap(c); if (b) *b = true; }
@@ -1256,6 +1266,7 @@ static void __stdcall v_glGetIntegerv(GLenum p, GLint* o) {
     case 0x0D33: *o = vk_max_tex; return;
     case 0x8D57: *o = vk_samples & 8 ? 8 : vk_samples & 4 ? 4 : vk_samples & 2 ? 2 : 1; return;
     }
+    vk_unknown("consulta", p);
     *o = 0;
 }
 static void __stdcall v_glGetFloatv(GLenum p, GLfloat* o) {
@@ -1431,7 +1442,7 @@ static bool vk_chain_make(VkView& v) {
     VkSwapchainKHR sc = VK_NULL_HANDLE; VkResult r = vkCreateSwapchainKHR(vk_dev, &si, nullptr, &sc);
     if (v.sc) vkDestroySwapchainKHR(vk_dev, v.sc, nullptr);
     v.sc = sc;
-    if (r != VK_SUCCESS) { printf("vk: no se pudo crear la imagen de la ventana (%d)\n", (int)r); v.sc = VK_NULL_HANDLE; return false; }
+    if (r != VK_SUCCESS) { static int bad = 0; if (bad++ < 5) printf("vk: no se pudo crear la imagen de la ventana (%d)\n", (int)r); if (bad == 60 || r == VK_ERROR_DEVICE_LOST) gfx_device_lost("imagen de la ventana"); v.sc = VK_NULL_HANDLE; return false; }
     vkGetSwapchainImagesKHR(vk_dev, sc, &n, nullptr); v.img.resize(n); vkGetSwapchainImagesKHR(vk_dev, sc, &n, v.img.data());
     while (v.done.size() < n) { VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VkSemaphore s; vkCreateSemaphore(vk_dev, &ci, nullptr, &s); v.done.push_back(s); }
     v.w = (int)cp.currentExtent.width; v.h_ = (int)cp.currentExtent.height;
@@ -1467,7 +1478,7 @@ static void vk_present(VkView& v) {
     VkSlot* own = vc->cur; vk_submit(a, v.done[i]); { VkCount t(VP_WAIT); vk_sent(own->ticket); }
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR}; pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &v.done[i]; pi.swapchainCount = 1; pi.pSwapchains = &v.sc; pi.pImageIndices = &i;
     { std::lock_guard<std::mutex> g(vk_qmx); r = vkQueuePresentKHR(vk_queue, &pi); }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) v.w = 0;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) v.w = 0; else if (r == VK_ERROR_DEVICE_LOST) gfx_device_lost("ventana");
     vk_view_size(v);
 }
 static bool vk_surface(VkView& v, HWND h) {

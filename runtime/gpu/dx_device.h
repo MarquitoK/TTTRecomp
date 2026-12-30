@@ -65,6 +65,7 @@ template <class T> static void dx_free(T*& p) { if (p) p->Release(); p = nullptr
 static bool dx_ok(HRESULT r, const char* what) {
     if (SUCCEEDED(r)) return true;
     static std::atomic<int> n{0}; if (n++ < 20) printf("dx: %s fallo (0x%08lX)%s\n", what, (unsigned long)r, r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_HUNG || r == DXGI_ERROR_DEVICE_RESET ? ", la tarjeta dejo de responder" : "");
+    if (r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_HUNG || r == DXGI_ERROR_DEVICE_RESET) gfx_device_lost(what);
     static std::atomic<bool> told{false}; if (dx_dev && r == DXGI_ERROR_DEVICE_REMOVED && !told.exchange(true)) printf("dx: motivo 0x%08lX\n", (unsigned long)dx_dev->GetDeviceRemovedReason());
     return false;
 }
@@ -327,6 +328,8 @@ static D3D12_BLEND dx_blend(VkBlendFactor f, bool a) {
     case VK_BLEND_FACTOR_DST_ALPHA: return D3D12_BLEND_DEST_ALPHA; case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return D3D12_BLEND_INV_DEST_ALPHA;
     case VK_BLEND_FACTOR_CONSTANT_COLOR: case VK_BLEND_FACTOR_CONSTANT_ALPHA: return D3D12_BLEND_BLEND_FACTOR;
     case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return D3D12_BLEND_INV_BLEND_FACTOR;
+    case VK_BLEND_FACTOR_SRC1_COLOR: return a ? D3D12_BLEND_SRC1_ALPHA : D3D12_BLEND_SRC1_COLOR; case VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR: return a ? D3D12_BLEND_INV_SRC1_ALPHA : D3D12_BLEND_INV_SRC1_COLOR;
+    case VK_BLEND_FACTOR_SRC1_ALPHA: return D3D12_BLEND_SRC1_ALPHA; case VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA: return D3D12_BLEND_INV_SRC1_ALPHA;
     case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE: return a ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_ALPHA_SAT;
     default: return D3D12_BLEND_ONE;
     }

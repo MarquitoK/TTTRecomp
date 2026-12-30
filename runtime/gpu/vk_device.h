@@ -102,7 +102,7 @@ static bool vk_open(HWND) {
     for (uint32_t i = 0; i < n; i++) if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) { vk_family = i; break; }
     if (vk_family == n) return vk_fail("la tarjeta no dibuja");
     VkPhysicalDeviceFeatures fe, on{}; vkGetPhysicalDeviceFeatures(vk_gpu, &fe);
-    on.samplerAnisotropy = fe.samplerAnisotropy; on.depthClamp = fe.depthClamp; on.shaderSampledImageArrayDynamicIndexing = fe.shaderSampledImageArrayDynamicIndexing; vk_clamp = fe.depthClamp;
+    on.samplerAnisotropy = fe.samplerAnisotropy; on.depthClamp = fe.depthClamp; on.dualSrcBlend = fe.dualSrcBlend; if (!fe.dualSrcBlend) printf("vk: la tarjeta no mezcla con dos salidas\n"); on.shaderSampledImageArrayDynamicIndexing = fe.shaderSampledImageArrayDynamicIndexing; vk_clamp = fe.depthClamp;
     float pr = 1.0f; VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; qi.queueFamilyIndex = vk_family; qi.queueCount = 1; qi.pQueuePriorities = &pr;
     std::vector<const char*> de = {"VK_KHR_swapchain"};
     vkEnumerateDeviceExtensionProperties(vk_gpu, nullptr, &n, nullptr);

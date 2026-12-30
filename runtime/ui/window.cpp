@@ -937,7 +937,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (osk_activo && m == WM_KEYDOWN && w == VK_ESCAPE) { osk_tecla(27); return 0; }
     if (m == WM_KEYDOWN && !(l & 0x40000000)) ck_key(w);   // main menu code (not the key repeat)
     { LRESULT r; if (menu_proc(h, m, w, l, &r)) return r; }
-    if (m == WM_DESTROY || m == WM_CLOSE) { input_shortcuts_restore(); abierta = false; PostQuitMessage(0); return 0; }
+    if (m == WM_DESTROY || m == WM_CLOSE) { input_shortcuts_restore(); gfx_settled(); abierta = false; PostQuitMessage(0); return 0; }
     {   // title bar drag moved by hand: the Windows move loop would stop the game while the button is held (TTT_DRAG_FAST=0: old)
         static int fast = -1; static bool drag = false; static POINT p0; static RECT r0;
         if (fast < 0) { const char* e = getenv("TTT_DRAG_FAST"); fast = e && *e ? atoi(e) : 1; }
@@ -1127,6 +1127,34 @@ static void leer_teclado() {
 }
 
 void psp_boot_mark(const char* what);
+// a graphics engine that fails gives way to OpenGL
+static const wchar_t* engine_name(const char* id) { return !strcmp(id, "vulkan") ? L"Vulkan" : !strcmp(id, "dx12") ? L"DirectX 12" : L"OpenGL"; }
+static void engine_failed(const char* id) {   // it did not start: the settings go back to OpenGL
+    std::string out; bool put = false;
+    if (FILE* f = fopen("graphics.cfg", "r")) {
+        char l[512]; while (fgets(l, sizeof(l), f)) { if (!strncmp(l, "TTT_ENGINE=", 11)) { out += "TTT_ENGINE=opengl\n"; put = true; } else out += l; }
+        fclose(f);
+    }
+    if (!put) out += "TTT_ENGINE=opengl\n";
+    if (FILE* f = fopen("graphics.cfg", "w")) { fputs(out.c_str(), f); fclose(f); }
+    _putenv_s("TTT_ENGINE", "opengl");
+    if (sw_hidden) return;
+    std::wstring n = engine_name(id);
+    std::wstring m = psp_window_language() == 3 ? n + L" no pudo iniciar en este equipo.\n\nEl juego usará OpenGL. Puedes volver a elegirlo en Ajustes > Gráficos > Rendimiento."
+                                                : n + L" could not start on this PC.\n\nThe game will use OpenGL. You can choose it again in Settings > Graphics > Performance.";
+    MessageBoxW(nullptr, m.c_str(), L"TTTRecomp", MB_OK | MB_ICONWARNING);
+}
+static void engine_lost() {   // the card stopped answering in the middle of the game: a new start with OpenGL, only for this time
+    std::wstring n = engine_name(gfx_engine());
+    std::wstring m = psp_window_language() == 3 ? L"La tarjeta gráfica dejó de responder con " + n + L".\n\nEl juego se abrirá de nuevo con OpenGL."
+                                                : L"The graphics card stopped responding with " + n + L".\n\nThe game will open again with OpenGL.";
+    pause_begin();
+    MessageBoxW(ventana, m.c_str(), L"TTTRecomp", MB_OK | MB_ICONWARNING);
+    pause_end();
+    _putenv_s("TTT_GFX", "opengl"); _putenv_s("TTT_GFX_FAIL", "");
+    restart();
+}
+
 bool psp_window_init(int esc) {
     escala = esc < 1 ? 1 : esc;
     sw_boot();
@@ -1173,6 +1201,7 @@ bool psp_window_init(int esc) {
     {   // TTT_GL=0 vuelve al blit por GDI
         const char* e = getenv("TTT_GL");
         if (!e || atoi(e) != 0) usar_gl = gl_init(ventana) && gl_recursos();
+        if (!usar_gl && strcmp(gfx_engine(), "opengl") && strcmp(gfx_engine(), "none")) gfx_device_lost("preparacion");
         if (usar_gl) escala = psp_scale_refine((const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER));
         if (!usar_gl) printf("gl: presentacion por GDI\n");
     }
@@ -1185,6 +1214,7 @@ bool psp_window_init(int esc) {
                                                  : L"Your graphics card does not support OpenGL 3.3, which the game needs.\n\nThe game will open but run very slowly. Update your graphics driver; if it is already up to date, your PC does not meet the minimum requirements.",
                         L"TTTRecomp", MB_OK | MB_ICONWARNING);
     }
+    if (gfx_failed()) engine_failed(gfx_failed());
     if (sw_hidden) sw_place();
     else {
         ShowWindow(ventana, SW_SHOW);
@@ -1332,6 +1362,7 @@ void psp_window_paint() {
     notice_show();
     if (sw_reveal) sw_show();
     if (sw_req) { sw_run(); if (!abierta) return; }
+    if (gfx_lost()) { engine_lost(); return; }
     if (restart_requested) { restart_requested = false; restart(); return; }
     if (psp_render_editor_take()) { render_editor(); if (!abierta) return; }
     if (psp_map_chooser_take()) { map_chooser(); if (!abierta) return; }

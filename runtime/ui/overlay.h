@@ -777,6 +777,7 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_act("Map renders", "Renders de mapas", ov_queued[1] ? q1 : q0, [] { char nb[16]; snprintf(nb, sizeof(nb), "%d", gw_env("TTT_GEN_MAP_RENDERS_GO", 0) + 1); _putenv_s("TTT_GEN_MAP_RENDERS_GO", nb); ov_queued[1] = true; }, g.genm != 0));
     } else {
         r.push_back(ov_head("Performance", "Rendimiento"));
+        r.push_back(ov_gw("Graphics engine", "Motor gráfico", &g.engine, lv({{"OpenGL", "OpenGL"}, {"Vulkan", "Vulkan"}, {"DirectX 12", "DirectX 12"}}), true));
         r.push_back(ov_gw("GPU rendering", "Dibujo por GPU", &g.gpu, OFF(), true));
         r.push_back(ov_norec(ov_gw("Vertical sync", "Sincronía vertical", &g.vsync, OFF())));
         r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60", "60"}})));
@@ -862,6 +863,7 @@ static const OvDesc OV_DESC[] = {
     {"3D map in select", "Shows the 3D map in the map select.", "Muestra el mapa 3D en la selección de mapa."},
     {"Character select style", "Layout of the select. BT3: both sides on one screen. Sparking: map first.", "Diseño de la selección. BT3: ambos lados en una sola pantalla. Sparking: primero el mapa."},
     {"Names as text", "Draws the names in the select screens as text instead of pictures.", "Dibuja los nombres en las pantallas de selección como texto en lugar de imágenes."},
+    {"Graphics engine", "How the game talks to the graphics card. All of them look the same: try another one if the game runs badly or fails.", "La forma en que el juego usa la tarjeta gráfica. Todos se ven igual: prueba otro si el juego va mal o falla."},
     {"GPU rendering", "Draws the game with the graphics card. Needed by most effects.", "Dibuja el juego con la tarjeta gráfica. La necesitan la mayoría de los efectos."},
     {"Vertical sync", "Syncs the image with the monitor to avoid tearing. Not recommended: it still shows problems.", "Sincroniza la imagen con el monitor para evitar cortes. No recomendado: aún presenta problemas."},
     {"FPS counter", "Shows the frames per second in a corner of the screen.", "Muestra los cuadros por segundo en una esquina de la pantalla."},

@@ -26,16 +26,39 @@ static const GfxBackend* const GFX_ALL[] = {&GFX_VULKAN, &GFX_DX12, &GFX_COMPARE
 static const GfxBackend* gfx = nullptr;
 static int gfx_vsync_early = -1;
 
+// an engine chosen in the settings is watched while it starts: the file goes away after its first frames, so finding it means that it hung or closed the game
+static const char* const GFX_TRY = "engine_start.txt";
+static int gfx_try_n = -1; static std::string gfx_bad; static std::atomic<bool> gfx_lost_v{false};
+static unsigned long long gfx_born(HANDLE h) { FILETIME c, x, y, z; return GetProcessTimes(h, &c, &x, &y, &z) ? (unsigned long long)c.dwHighDateTime << 32 | c.dwLowDateTime : 0; }   // a process number is used again, its birth is not
+static bool gfx_try_failed(const char* id) {
+    FILE* f = fopen(GFX_TRY, "r"); if (!f) return false;
+    char n[32] = ""; unsigned long pid = 0; unsigned long long born = 0; int k = fscanf(f, "%31s %lu %llu", n, &pid, &born); fclose(f);
+    if (k != 3 || strcmp(n, id)) return false;
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);   // another copy of the game that is starting right now
+    if (h) { bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT && gfx_born(h) == born; CloseHandle(h); if (alive) return false; }
+    return true;
+}
+void gfx_settled() { if (gfx_try_n >= 0) { gfx_try_n = -1; remove(GFX_TRY); } }
+const char* gfx_failed() { return gfx_bad.empty() ? nullptr : gfx_bad.c_str(); }
+bool gfx_lost() { return gfx_lost_v; }
+void gfx_device_lost(const char* why) { if (!gfx_lost_v.exchange(true)) { printf("gfx: la tarjeta dejo de responder (%s)\n", why); fflush(stdout); } }
+static int gfx_fake() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_GFX_FAIL"); v = !e ? 0 : !strcmp(e, "init") ? 1 : !strcmp(e, "start") ? 2 : !strcmp(e, "lost") ? 3 : 0; } return v; }   // failures on purpose, to test the way back to OpenGL
+
 bool gl_init(HWND h) {
     printf("gfx: runtime compilado %s %s\n", __DATE__, __TIME__);
-    const char* want = getenv("TTT_GFX");
+    const char* want = getenv("TTT_GFX"); const bool forced = want && *want;   // TTT_GFX: tests; TTT_ENGINE: the settings
+    if (!forced) want = getenv("TTT_ENGINE");
     if (!want || !*want) want = "opengl";
+    const bool watch = !forced && strcmp(want, "opengl");
+    if (watch && gfx_try_failed(want)) { printf("gfx: el motor %s no termino de arrancar la vez anterior, uso opengl\n", want); gfx_bad = want; want = "opengl"; remove(GFX_TRY); }
+    else if (watch) { if (FILE* f = fopen(GFX_TRY, "w")) { fprintf(f, "%s %lu %llu\n", want, (unsigned long)GetCurrentProcessId(), gfx_born(GetCurrentProcess())); fclose(f); gfx_try_n = 0; } }
     const GfxBackend* first = nullptr;
     for (const GfxBackend* b : GFX_ALL) if (!strcmp(b->id, want)) first = b;
     if (!first) printf("gfx: motor \"%s\" desconocido, uso opengl\n", want);
-    if (first && first->init(h)) gfx = first;
+    if (first && !(gfx_fake() == 1 && first != &GFX_OPENGL) && first->init(h)) gfx = first;
     if (!gfx && first != &GFX_OPENGL) {
-        if (first) printf("gfx: el motor %s no arranco, uso opengl\n", first->id);
+        if (first) { printf("gfx: el motor %s no arranco, uso opengl\n", first->id); gfx_bad = first->id; }
+        gfx_settled();
         if (GFX_OPENGL.init(h)) gfx = &GFX_OPENGL;
     }
     if (!gfx) { printf("gfx: ningun motor disponible\n"); return false; }
@@ -47,7 +70,12 @@ bool gl_init(HWND h) {
 const char* gfx_engine() { return gfx ? gfx->id : "none"; }
 bool gl_ready() { return gfx != nullptr; }
 bool gl_here() { return gfx && gfx->here(); }
-void gl_swap() { if (gfx) gfx->swap(); }
+void gl_swap() {
+    if (!gfx) return;
+    gfx->swap();
+    static int n = 0; if (gfx_fake() > 1 && gfx != &GFX_OPENGL) { n++; if (gfx_fake() == 2 && n == 30) TerminateProcess(GetCurrentProcess(), 3); if (gfx_fake() == 3 && n == 900) gfx_device_lost("a proposito"); }
+    if (gfx_try_n >= 0 && !gfx_lost_v && ++gfx_try_n >= 120) gfx_settled();
+}
 void gl_vsync_set(int v) { if (gfx) gfx->vsync(v); else gfx_vsync_early = v; }
 void* gl_proc(const char* n) { return gfx ? gfx->proc(n) : nullptr; }
 bool gfx_second_open(HWND h) { return gfx && gfx->second_open(h); }
