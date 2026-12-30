@@ -1453,7 +1453,17 @@ static bool vk_chain_make(VkView& v) {
     v.mode = want;
     return true;
 }
-static void vk_present(VkView& v) {
+// ---- generated pictures: a thread shows them, so the game never waits for the time of each one
+struct VkPace { std::mutex mx; std::condition_variable cv, done; struct It { int i, kind; double per; }; std::deque<It> q; bool on = false, busy = false; VkTex ring[6]; int at = 0; long n[3] = {0, 0, 0}; double sum = 0, worst = 0; };
+static VkPace& vk_pace = *new VkPace;
+static double vk_clock() { static LARGE_INTEGER f = {}; if (!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)t.QuadPart / (double)f.QuadPart; }
+static void vk_pace_until(size_t left) {   // the window keeps answering: showing a picture may need it
+    std::unique_lock<std::mutex> l(vk_pace.mx);
+    while (vk_pace.q.size() + (vk_pace.busy ? 1 : 0) > left && !gfx_lost()) { if (vk_pace.done.wait_for(l, std::chrono::milliseconds(4)) == std::cv_status::timeout) { l.unlock(); MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE); l.lock(); } }
+}
+static void vk_present(VkView& v, VkTex* pic = nullptr, double due = 0, double* shown = nullptr) {
+    double tm[7]; tm[0] = vk_clock();   // a slow picture tells which step waited
+    if (!pic && vk_pace.on && &v == &vk_main) vk_pace_until(0);
     static std::vector<VkSemaphore> acq; static size_t ai = 0;
     if (acq.empty()) for (int i = 0; i < 32; i++) { VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VkSemaphore s; vkCreateSemaphore(vk_dev, &ci, nullptr, &s); acq.push_back(s); }
     vk_submit();
@@ -1463,11 +1473,13 @@ static void vk_present(VkView& v) {
     int busy = 0; VkSlot* old = nullptr;   // at most 2 frames of this window waiting in the GPU
     for (VkSlot* s : vc->slots) if (s->flying && s->begun && !vk_slot_done(s)) { busy++; if (!old || s->begun < old->begun) old = s; }
     if (busy > 4) vk_slot_wait(old);
+    tm[1] = vk_clock();
     uint32_t i = 0; VkSemaphore a = acq[ai++ % acq.size()];
     VkResult r = vkAcquireNextImageKHR(vk_dev, v.sc, UINT64_MAX, a, VK_NULL_HANDLE, &i);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { if (!vk_chain_make(v)) return; r = vkAcquireNextImageKHR(vk_dev, v.sc, UINT64_MAX, a, VK_NULL_HANDLE, &i); }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return;
-    VkTex* t = vt_tex.get(v.tex);
+    tm[2] = vk_clock();
+    VkTex* t = pic ? pic : vt_tex.get(v.tex);
     VkCommandBuffer cmd = vk_xfer();
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.image = v.img[i]; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}; b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1480,8 +1492,45 @@ static void vk_present(VkView& v) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     VkSlot* own = vc->cur; vk_submit(a, v.done[i]); { VkCount t(VP_WAIT); vk_sent(own->ticket); }
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR}; pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &v.done[i]; pi.swapchainCount = 1; pi.pSwapchains = &v.sc; pi.pImageIndices = &i;
+    tm[3] = tm[4] = tm[5] = vk_clock();
+    if (pic) {   // the time counts from the moment the card has the picture
+        vk_slot_wait(own); tm[4] = vk_clock();
+        for (double d; (d = due - vk_clock()) > 0;) { if (d > 0.002) Sleep((DWORD)((d - 0.001) * 1000)); else SwitchToThread(); }
+        *shown = tm[5] = vk_clock();
+    }
     { std::lock_guard<std::mutex> g(vk_qmx); r = vkQueuePresentKHR(vk_queue, &pi); }
+    tm[6] = vk_clock();
+    if (double tot = (tm[6] - tm[0] - (tm[5] - tm[4])) * 1000; tot >= 25.0) {
+        static std::atomic<int> n{0}; static const double born = tm[0];
+        if (n++ < 80) { printf("vk: imagen lenta %.0f ms a los %.1f s (%s): cola %.0f, turno %.0f, envio %.0f, tarjeta %.0f, mostrar %.0f | al frente %d\n", tot, tm[6] - born, pic ? "generados" : "juego", (tm[1] - tm[0]) * 1000, (tm[2] - tm[1]) * 1000, (tm[3] - tm[2]) * 1000, (tm[4] - tm[3]) * 1000, (tm[6] - tm[5]) * 1000, (int)(GetForegroundWindow() == v.h)); fflush(stdout); }
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) v.w = 0; else if (r == VK_ERROR_DEVICE_LOST) gfx_device_lost("ventana");
+    if (!pic) vk_view_size(v);
+}
+static void vk_pace_thread() {
+    vk_tls_set(vk_ctx_new()); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    double last = 0; std::unique_lock<std::mutex> l(vk_pace.mx);
+    for (;;) {
+        while (vk_pace.q.empty()) vk_pace.cv.wait(l);
+        VkPace::It it = vk_pace.q.front(); vk_pace.q.pop_front(); vk_pace.busy = true; l.unlock();
+        double now = 0; if (!gfx_lost()) vk_present(vk_main, &vk_pace.ring[it.i], last + it.per * (it.kind ? 0.5 : 0.35), &now);
+        l.lock(); vk_pace.busy = false;
+        if (now > 0) { vk_pace.n[it.kind]++; if (it.kind && last > 0) { double e = std::fabs(now - last - it.per * 0.5) * 1000; vk_pace.sum += e; vk_pace.worst = std::max(vk_pace.worst, e); } last = now; }
+        if (vk_pace.n[1] >= 600) { printf("cuadros: %ld del juego y %ld generados, desvio %.2f ms (peor %.1f), %ld descartados\n", vk_pace.n[1], vk_pace.n[0], vk_pace.sum / vk_pace.n[1], vk_pace.worst, vk_pace.n[2]); fflush(stdout); vk_pace.n[0] = vk_pace.n[1] = vk_pace.n[2] = 0; vk_pace.sum = vk_pace.worst = 0; }
+        vk_pace.done.notify_all();
+    }
+}
+static void vk_present_at(int kind, double per) {
+    VkView& v = vk_main;
+    if (!vk_pace.on) { vk_pace.on = true; std::thread(vk_pace_thread).detach(); }
+    { std::lock_guard<std::mutex> l(vk_pace.mx); if (!kind && vk_pace.q.size() >= 2) { vk_pace.n[2]++; return; } }   // late: only the real one
+    vk_pace_until(4);
+    VkTex *t = vt_tex.get(v.tex), &o = vk_pace.ring[vk_pace.at];
+    if (!o.img || o.w != t->w || o.h != t->h) { vk_pace_until(0); vk_tex_drop(o); if (!vk_tex_make(o, VK_FORMAT_R8G8B8A8_UNORM, t->w, t->h, 1, 1)) return; o.made = 1; }
+    vk_copy(*t, o, 0, 0, 0, 0, 0, 0, t->w, t->h, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkSlot* own = vc->cur; vk_submit(); vk_sent(own->ticket);
+    { std::lock_guard<std::mutex> l(vk_pace.mx); vk_pace.q.push_back({vk_pace.at, kind, per}); } vk_pace.cv.notify_one();
+    vk_pace.at = (vk_pace.at + 1) % 6;
     vk_view_size(v);
 }
 static bool vk_surface(VkView& v, HWND h) {
@@ -1500,7 +1549,7 @@ static void* vkb_proc(const char* n) {
         {"glBindBufferRange", (void*)v_glBindBufferRange}, {"glTexBuffer", (void*)v_glTexBuffer}, {"glVertexAttribIPointer", (void*)v_glVertexAttribIPointer}, {"glCopyBufferSubData", (void*)v_glCopyBufferSubData},
         {"glGetBufferSubData", (void*)v_glGetBufferSubData}, {"glGenQueries", (void*)v_glGenQueries}, {"glQueryCounter", (void*)v_glQueryCounter}, {"glBeginQuery", (void*)v_glBeginQuery}, {"glEndQuery", (void*)v_glEndQuery},
         {"glGetQueryObjectiv", (void*)v_glGetQueryObjectiv}, {"glGetQueryObjectui64v", (void*)v_glGetQueryObjectui64v}, {"glGetUniformfv", (void*)v_glGetUniformfv}, {"glGetUniformiv", (void*)v_glGetUniformiv},
-        {"tttUpscale", (void*)v_tttUpscale}, {"tttJitter", (void*)v_tttJitter}};
+        {"tttUpscale", (void*)v_tttUpscale}, {"tttFrameGen", (void*)v_tttFrameGen}, {"tttJitter", (void*)v_tttJitter}};
 #undef X
     for (auto& e : all) if (!strcmp(e.n, n)) return e.p;
     return nullptr;
@@ -1531,7 +1580,7 @@ static bool vkb_init(HWND h) {
     return true;
 }
 static bool vkb_here() { if (!vk_tls_get()) { vk_tls_set(vk_ctx_new()); printf("vk: grabacion propia para el hilo %lu\n", (unsigned long)GetCurrentThreadId()); } return true; }
-static void vkb_swap() { if (vk_tls_get() && vk_tls_get()->view) vk_present(vk_main);
+static void vkb_tick() {
     vk_warm_tick();
     static int vf = 0;
     if (vp_on && ++vf == 300) {
@@ -1542,6 +1591,8 @@ static void vkb_swap() { if (vk_tls_get() && vk_tls_get()->view) vk_present(vk_m
     static int n = 0, logs = 0;
     if (++n == 600) { n = 0; if (logs++ < 30) { std::lock_guard<std::recursive_mutex> g(vk_mx); size_t k = 0; for (VCtx* c : vk_ctxs) k += c->slots.size(); printf("vk: %zu estados de dibujo, %zu listas de comandos, %zu por liberar\n", vk_pipes.size(), k, vk_trash.size()); } }
 }
+static void vkb_swap() { if (vk_tls_get() && vk_tls_get()->view) vk_present(vk_main); vkb_tick(); }
+static void vkb_swap_at(int kind, double per) { if (vk_tls_get() && vk_tls_get()->view) vk_present_at(kind, per); if (kind) vkb_tick(); }
 static bool vkb_second_open(HWND h) {
     if (!vk_surface(vk_second, h)) { printf("vk: la segunda ventana no se puede usar\n"); return false; }
     vk_view_size(vk_second);
@@ -1559,8 +1610,8 @@ static void vkb_second_close() {
 }
 }
 #ifdef TTT_DX12
-extern const GfxBackend GFX_DX12 = {"dx12", vkb_init, vkb_here, vkb_swap, vkb_vsync, vkb_proc, vkb_second_open, vkb_second_begin, vkb_second_present, vkb_second_close};
+extern const GfxBackend GFX_DX12 = {"dx12", vkb_init, vkb_here, vkb_swap, vkb_vsync, vkb_proc, vkb_second_open, vkb_second_begin, vkb_second_present, vkb_second_close, vkb_swap_at};
 #else
-extern const GfxBackend GFX_VULKAN = {"vulkan", vkb_init, vkb_here, vkb_swap, vkb_vsync, vkb_proc, vkb_second_open, vkb_second_begin, vkb_second_present, vkb_second_close};
+extern const GfxBackend GFX_VULKAN = {"vulkan", vkb_init, vkb_here, vkb_swap, vkb_vsync, vkb_proc, vkb_second_open, vkb_second_begin, vkb_second_present, vkb_second_close, vkb_swap_at};
 #endif
 #endif

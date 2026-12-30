@@ -1,8 +1,9 @@
 // AMD FSR (upscaler of the FidelityFX SDK 2.4, MIT licence): signed DLLs taken at run time. Without them, or if the card refuses, the port keeps FSR 1.
 // Part of backend_vk.cpp: compiled once for Vulkan and once for DirectX 12
 #include "third_party/fsr/upscalers/include/ffx_upscale.h"
+#include "third_party/fsr/framegeneration/include/ffx_framegeneration.h"
 
-static PfnFfxCreateContext up_create = nullptr; static PfnFfxDestroyContext up_destroy = nullptr; static PfnFfxQuery up_query = nullptr; static PfnFfxDispatch up_run = nullptr;
+static PfnFfxCreateContext up_create = nullptr; static PfnFfxDestroyContext up_destroy = nullptr; static PfnFfxQuery up_query = nullptr; static PfnFfxDispatch up_run = nullptr; static PfnFfxConfigure up_conf = nullptr;
 static ffxContext up_ctx = nullptr; static int up_sz[4] = {0, 0, 0, 0};
 static void up_msg(uint32_t t, const wchar_t* m) { static int n = 0; if (n++ < 20) printf("fsr: %s %ls\n", t == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "aviso", m); }
 
@@ -22,7 +23,7 @@ static bool up_load() {
     }
     if (!h) { if (er) printf("fsr: no pude cargar los archivos de AMD (error %lu)\n", er); else printf("fsr: faltan los archivos de AMD\n"); return false; }
     up_create = (PfnFfxCreateContext)(void*)GetProcAddress(h, "ffxCreateContext"); up_destroy = (PfnFfxDestroyContext)(void*)GetProcAddress(h, "ffxDestroyContext");
-    up_query = (PfnFfxQuery)(void*)GetProcAddress(h, "ffxQuery"); up_run = (PfnFfxDispatch)(void*)GetProcAddress(h, "ffxDispatch");
+    up_query = (PfnFfxQuery)(void*)GetProcAddress(h, "ffxQuery"); up_run = (PfnFfxDispatch)(void*)GetProcAddress(h, "ffxDispatch"); up_conf = (PfnFfxConfigure)(void*)GetProcAddress(h, "ffxConfigure");
     if (!up_create || !up_destroy || !up_query || !up_run) { printf("fsr: archivos de AMD de otra version\n"); return false; }
     st = 1; return true;
 }
@@ -95,5 +96,62 @@ static int __stdcall v_tttUpscale(const GfxUpscale* u, int kind) {   // kind: 0 
     vc->wrote = true;
     if (r != FFX_API_RETURN_OK) { static int n = 0; if (n++ < 3) printf("fsr: el cuadro no se pudo ampliar (%u)\n", (unsigned)r); return 0; }
     return 1;
+}
+// ---- AMD frame generation: only the picture in between; the port shows it itself
+static ffxContext fg_ctx = nullptr; static int fg_sz[4] = {0, 0, 0, 0};
+static bool fg_open(const GfxFrameGen& g) {
+    int z[4] = {g.rw, g.rh, g.ow, g.oh};
+    if (fg_ctx && !memcmp(z, fg_sz, sizeof z)) return true;
+    if (fg_ctx) { vk_submit(); vk_idle(); up_destroy(&fg_ctx, nullptr); fg_ctx = nullptr; }
+    UpBackend b; up_backend(b);
+    ffxCreateContextDescFrameGeneration d{}; d.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; d.header.pNext = &b.header;
+    d.displaySize = {(uint32_t)g.ow, (uint32_t)g.oh}; d.maxRenderSize = {(uint32_t)g.rw, (uint32_t)g.rh}; d.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    d.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE;
+    ffxCreateContextDescFrameGenerationVersion v{}; v.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION; v.version = FFX_FRAMEGENERATION_VERSION; b.header.pNext = &v.header;
+    ffxReturnCode_t r = up_create(&fg_ctx, &d.header, nullptr);
+    if (r != FFX_API_RETURN_OK) { printf("generacion de cuadros: la tarjeta no lo acepta (%u)\n", (unsigned)r); fg_ctx = nullptr; return false; }
+    memcpy(fg_sz, z, sizeof z);
+    ffxQueryGetProviderVersion p{}; p.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION; bool q = up_query(&fg_ctx, &p.header) == FFX_API_RETURN_OK && p.versionName;
+    FfxApiEffectMemoryUsage m{}; ffxQueryDescFrameGenerationGetGPUMemoryUsage u{}; u.header.type = FFX_API_QUERY_DESC_TYPE_FRAMEGENERATION_GPU_MEMORY_USAGE; u.gpuMemoryUsageFrameGeneration = &m; up_query(&fg_ctx, &u.header);
+    printf("generacion de cuadros: AMD version %s, %dx%d, %.0f MB\n", q ? p.versionName : "?", g.ow, g.oh, m.totalUsageInBytes / 1048576.0); fflush(stdout);
+    return true;
+}
+static bool fg_do(VkCommandBuffer cmd, ffxDispatchDescHeader* h, void** cl) {
+#ifdef TTT_DX12
+    DxCmd& q = *dx(cmd); dx_flush(q); *cl = q.l; ffxReturnCode_t r = up_run(&fg_ctx, h); dx_forget(q);
+#else
+    *cl = (void*)cmd; ffxReturnCode_t r = up_run(&fg_ctx, h);
+    vc->pipe = VK_NULL_HANDLE; vc->key_ok = false; vc->dyn_ok = false; vc->set = VK_NULL_HANDLE;
+#endif
+    vc->wrote = true;
+    if (r != FFX_API_RETURN_OK) { static int n = 0; if (n++ < 3) printf("generacion de cuadros: fallo (%u)\n", (unsigned)r); }
+    return r == FFX_API_RETURN_OK;
+}
+static int __stdcall v_tttFrameGen(const GfxFrameGen* g) {   // null: only asks if it can be used; without color: the data of the scene
+    if (!up_load() || !up_conf) return 0;
+    if (!g) {
+        uint64_t n = 0; UpBackend b; up_backend(b); ffxQueryDescGetVersions q{}; q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS; q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; q.device = up_device(b); q.outputCount = &n;
+        ffxReturnCode_t r = up_query(nullptr, &q.header); if (r || !n) { printf("generacion de cuadros: falta el archivo de AMD\n"); return 0; }
+        return 1;
+    }
+    if (!g->color) {
+        if (!fg_open(*g)) return 0;
+        VkTex *z = vt_tex.get(g->depth), *m = vt_tex.get(g->motion), *k = vt_tex.get(g->clean); if (!z || !m || !k || !z->img || !m->img || !k->img) return 0;
+        VkCommandBuffer cmd = vk_xfer();
+        ffxConfigureDescFrameGeneration c{}; c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION; c.frameGenerationEnabled = true; c.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
+        c.HUDLessColor = up_res(cmd, *k, false); c.generationRect = {0, 0, g->ow, g->oh}; c.frameID = g->id;
+        ffxReturnCode_t r = up_conf(&fg_ctx, &c.header); if (r != FFX_API_RETURN_OK) { printf("generacion de cuadros: sin configurar (%u)\n", (unsigned)r); return 0; }
+        ffxDispatchDescFrameGenerationPrepareV2 d{}; d.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2; d.frameID = g->id; d.flags = c.flags;
+        d.renderSize = {(uint32_t)g->rw, (uint32_t)g->rh}; d.jitterOffset = {g->jx, g->jy}; d.motionVectorScale = {1.0f, 1.0f}; d.frameTimeDelta = g->ms; d.reset = g->reset;
+        d.cameraNear = g->znear; d.cameraFar = 1e6f; d.cameraFovAngleVertical = g->fov; d.viewSpaceToMetersFactor = 1.0f; d.depth = up_res(cmd, *z, false); d.motionVectors = up_res(cmd, *m, false);
+        for (int i = 0; i < 3; i++) { d.cameraPosition[i] = g->eye[i]; d.cameraRight[i] = g->right[i]; d.cameraUp[i] = g->up[i]; d.cameraForward[i] = g->fwd[i]; }
+        return fg_do(cmd, &d.header, &d.commandList);
+    }
+    VkTex *c = vt_tex.get(g->color), *o = vt_tex.get(g->out); if (!fg_ctx || !c || !o || !c->img || !o->img) return 0;
+    if (!o->stor) { o->stor = true; if (!vk_tex_make(*o, o->fmt, o->w, o->h, 1, 1)) return 0; vk_view_dirty(*o); }
+    VkCommandBuffer cmd = vk_xfer();
+    ffxDispatchDescFrameGeneration d{}; d.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION; d.presentColor = up_res(cmd, *c, false); d.outputs[0] = up_res(cmd, *o, true); d.numGeneratedFrames = 1;
+    d.reset = g->reset; d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = 200.0f; d.generationRect = {0, 0, g->ow, g->oh}; d.frameID = g->id;
+    return fg_do(cmd, &d.header, &d.commandList);
 }
 static void __stdcall v_tttJitter(float x, float y) { vc->s.jt[0] = x; vc->s.jt[1] = y; }

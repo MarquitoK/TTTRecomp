@@ -76,6 +76,10 @@ void gl_swap() {
     static int n = 0; if (gfx_fake() > 1 && gfx != &GFX_OPENGL) { n++; if (gfx_fake() == 2 && n == 30) TerminateProcess(GetCurrentProcess(), 3); if (gfx_fake() == 3 && n == 900) gfx_device_lost("a proposito"); }
     if (gfx_try_n >= 0 && !gfx_lost_v && ++gfx_try_n >= 120) gfx_settled();
 }
+void gl_swap_at(int kind, double per) {
+    if (!gfx || !gfx->swap_at) { gl_swap(); return; }
+    gfx->swap_at(kind, per);
+}
 void gl_vsync_set(int v) { if (gfx) gfx->vsync(v); else gfx_vsync_early = v; }
 void* gl_proc(const char* n) { return gfx ? gfx->proc(n) : nullptr; }
 bool gfx_second_open(HWND h) { return gfx && gfx->second_open(h); }

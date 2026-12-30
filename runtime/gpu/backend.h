@@ -13,6 +13,7 @@ struct GfxBackend {
     bool (*second_begin)();
     void (*second_present)();
     void (*second_close)();
+    void (*swap_at)(int, double);      // null: no thread that shows the pictures
 };
 
 bool gfx_load(void* (*proc)(const char*));   // fills the function table; false if one is missing

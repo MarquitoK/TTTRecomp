@@ -118,6 +118,7 @@ static int repetir_n = 1;
 static LARGE_INTEGER frec_rep = {}, t_rep = {};
 // smooth motion: the in-between picture shown half a game frame before (mode 1) or after (mode 2) the real one
 static GLuint tex_mid = 0; static int mid_mode = 0; static bool mid_pend = false, mid_show = false;
+static int mid_kind = -1;   // generated pictures: 0 that one, 1 the real one, both painted at once and shown by their thread
 static double mid_due = 0, mid_prev = 0, mid_per = 1.0 / 30.0, mid_lat = 0, mid_lmax = 0; static int mid_n = 0;
 static GLint u_escuv = -1, u_tamtex = -1, u_razon = -1, u_nitidez = -1, u_modo = -1, u_tramo = -1, u_velo = -1;
 
@@ -513,7 +514,7 @@ static void pintar_gl() {
     pq_mark(0);
     dibujar_tramo(cli_w, cli_h, fuente, 0.0f, mitad ? 0.5f : 1.0f, true);
     pq_mark(3);
-    { PERF(PZ_SWAP); gl_swap(); }
+    { PERF(PZ_SWAP); if (mid_kind >= 0) gl_swap_at(mid_kind, mid_per); else gl_swap(); }
     if (dual_w && gfx_second_begin()) {
         dibujar_tramo(dual_cw, dual_ch, seg ? seg : fuente, mitad ? 0.5f : 0.0f, mitad ? 0.5f : 1.0f, false);
         gfx_second_present();
@@ -1296,6 +1297,7 @@ static void mid_begin() {
     double now = psp_window_clock();
     if (mid_prev > 0) { double d = now - mid_prev; if (d > 0.010 && d < 0.1) mid_per += (d - mid_per) * 0.2; }
     mid_prev = now;
+    if (mid_mode == 3) { mid_pend = mid_show = false; return; }
     mid_pend = mid_mode && tex_ext && tex_mid && usar_gl;
     mid_show = mid_pend && mid_mode == 1;
     mid_due = now + mid_per * 0.5;
@@ -1383,7 +1385,11 @@ void psp_window_paint() {
         if (cuadro_nuevo) { QueryPerformanceCounter(&t_rep); mid_begin(); }
         cuadro_nuevo = false;
         PERF(PZ_PRES);
-        if (usar_gl) pintar_gl();
+        if (usar_gl && mid_mode == 3 && tex_ext && tex_mid && !repite && !dual_w) {
+            mid_show = true; mid_kind = 0; n_fps++; pintar_gl();
+            mid_show = false; mid_kind = 1; pintar_gl(); mid_kind = -1; tex_mid = 0; mid_mode = 0;
+        }
+        else if (usar_gl) pintar_gl();
         else { HDC dc = GetDC(ventana); pintar_en(dc); ReleaseDC(ventana, dc); }
     }
     hp.mark();
@@ -1393,6 +1399,14 @@ void psp_window_paint() {
 void psp_window_frame_ready() { cuadro_nuevo = true; n_fps++; }
 bool psp_window_hook_due() { return ventana && (cuadro_nuevo || (mid_pend && psp_window_clock() >= mid_due)); }
 
+int psp_window_hz() {
+    static int hz = 60; static DWORD t = 0; DWORD now = GetTickCount();
+    if (ventana && (!t || now - t > 2000)) {
+        t = now ? now : 1; MONITORINFOEXA mi; mi.cbSize = sizeof mi; DEVMODEA dm = {}; dm.dmSize = sizeof dm;
+        if (GetMonitorInfoA(MonitorFromWindow(ventana, MONITOR_DEFAULTTONEAREST), &mi) && EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = (int)dm.dmDisplayFrequency;
+    }
+    return hz;
+}
 void psp_window_repeat(int n) { repetir_n = n < 1 ? 1 : n; }
 
 void psp_window_texture(unsigned t, int tw, int th, int uw, int uh, void* valla) {

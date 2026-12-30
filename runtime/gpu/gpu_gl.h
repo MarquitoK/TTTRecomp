@@ -153,7 +153,7 @@ static void glr_warning(const char* q, int v) {
 }
 
 // render targets: one RGBA8 texture and one 16-bit depth per game buffer
-struct DestGL { uint32_t dir; int width, fmt, w, h; GLuint fbo, tex, depth; GLuint mfbo, mcol, mdep; int mh; bool dirty; GLuint dtex, cfbo; };
+struct DestGL { uint32_t dir; int width, fmt, w, h; GLuint fbo, tex, depth; GLuint mfbo, mcol, mdep; int mh; bool dirty; GLuint dtex, cfbo; bool small; };   // small: the twin where the 3D scene is drawn, also at 100%
 #define GLR_DEST 12
 static DestGL glr_dest[GLR_DEST];
 static int glr_dest_n = 0;
@@ -390,7 +390,7 @@ static void glr_make(DestGL& d, uint32_t dir, int width, int fmt, int w, int h) 
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { printf("gl: destino 0x%08X sin destino de solo color\n", dir); glDeleteFramebuffers(1, &d.cfbo); d.cfbo = 0; }
     }
     d.mfbo = 0; d.dirty = false; d.mh = d.h;
-    int ms = w != width && mo_on() ? 0 : glr_msaa();   // the temporal upscalers take the place of the antialiasing
+    int ms = d.small && mo_on() ? 0 : glr_msaa();   // the temporal upscalers take the place of the antialiasing
     if (ms && fmt == 3 && width >= 480 * scale_int()) {
         d.mh = std::min(d.h, (d.h * 280 + 511) / 512);
         glGenTextures(1, &d.mcol); glGenRenderbuffers(1, &d.mdep);
@@ -421,12 +421,13 @@ static int mo_v = 0; static GLuint mo_tex = 0, mo_out = 0, mo_ofbo = 0, mo_fbo[G
 static uint32_t mo_f = 0xFFFFFFF0u, mo_cf = 0xFFFFFFF0u, mo_tf = 0xFFFFFFF0u; static float mo_pq[40]; static bool mo_reset = true;
 static bool mo_on() { return mo_v > 0; }
 static void mo_camera(DestGL* d); static void mo_dump(DestGL* d); static void atm_once(uint32_t dir);
+static bool fg_want(); static bool fg_on = false;
 static bool lr_any = false, lr_3d = false, lr_split = false, lr_nocopy = false;
 // temporal upscaler (TTT_UPSCALE=2: AMD FSR 3/4, 3: NVIDIA DLSS, only in Vulkan and DirectX 12): the small 3D is drawn shifted a fraction of a pixel, different each frame
 typedef int (__stdcall* T_upf)(const GfxUpscale*, int); typedef void (__stdcall* T_upj)(float, float);
 static T_upf up_f = nullptr; static T_upj up_jf = nullptr; static int up_st[2] = {-1, -1}, up_kd = 0; static bool up_on = false, up_b = false;   // up_kd: 0 FSR, 1 DLSS; up_b: the batch being gathered is 3D
 static float up_jx = 0, up_jy = 0, up_bk[2][4], up_lod = 0; static uint32_t up_of = 0xFFFFFFF0u, up_mf = 0xFFFFFFF0u, up_lf = 0xFFFFFFF0u; static GLuint mo_z = 0;   // up_of, up_mf, up_lf: frame of the copy without effects, of the mask, last one upscaled
-static bool up_small() { return up_on && lr_any && glr_current && glr_current->w != glr_current->width; }
+static bool up_small() { return up_on && lr_any && glr_current && glr_current->small; }
 static void up_shift(bool on) { static bool was = false; if (on != was && up_jf) { was = on; up_jf(on ? up_jx : 0.0f, on ? up_jy : 0.0f); } }
 static bool up_run(DestGL* a, DestGL* b);
 static uint32_t lr_low_f[GLR_DEST];   // last frame drawn on the small twin
@@ -610,13 +611,13 @@ static bool up_make(int rw, int rh, int w, int h) {
 }
 static void up_grab(DestGL* d, GLuint t) { glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo); glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, t); glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, lr_w(d), lr_h(d)); }
 static void up_before(DestGL* d) {   // the scene before its first effect
-    if (d->w == d->width || d->mfbo) return;
+    if (!d->small || d->mfbo) return;
     GqZone gqz_(GQ_SM); GlKeep k_;
     if (!up_make(lr_w(d), lr_h(d), 480 * scale_int(), 272 * scale_int())) return;
     up_grab(d, up_tx[3]); up_of = toon_fno;
 }
 static void up_mask(DestGL* d) {   // what the effects changed: there the upscaler trusts the current frame more. Before the screen effects, which change everything
-    if (!up_on || !d || d->w == d->width || d->mfbo || up_of != toon_fno || up_mf == toon_fno) return;
+    if (!up_on || !d || !d->small || d->mfbo || up_of != toon_fno || up_mf == toon_fno) return;
     GqZone gqz_(GQ_SM); GlKeep k_;
     GLint b6 = 0; glActiveTexture(GL_TEXTURE0 + 6); glGetIntegerv(0x8069, &b6); glBindTexture(GL_TEXTURE_2D, up_tx[3]);
     glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, d->tex);
@@ -636,7 +637,7 @@ static void lr_in(int i) {
     if (fresh) {
         GlKeep k_;
         GLint b7 = 0; glActiveTexture(GL_TEXTURE0 + 7); glGetIntegerv(0x8069, &b7);
-        glr_make(l.lo, d->dir, d->width, d->fmt, lr_sz, lr_sz);
+        l.lo.small = true; glr_make(l.lo, d->dir, d->width, d->fmt, lr_sz, lr_sz);
         printf("render: destino 0x%08X, 3D a %dx%d, salida %dx%d\n", d->dir, lr_w(&l.lo), lr_h(&l.lo), lr_w(d), lr_h(d));
         glBindTexture(GL_TEXTURE_2D, (GLuint)b7);
     }
@@ -648,7 +649,7 @@ static void lr_in(int i) {
 static void lr_out(DestGL* scr = nullptr) {   // every small target back to full size; scr: the one with the finished scene
     if (!lr_any) return;
     if (!scr) scr = glr_current;
-    if (mo_on() && scr && scr->w != scr->width) { up_mask(scr); mo_camera(scr); mo_dump(scr); }
+    if (mo_on() && scr && scr->small) { up_mask(scr); mo_camera(scr); mo_dump(scr); }
     GqZone gqz_(GQ_FX);
     lr_any = false; lr_split = true; lr_dep = 0; lr_n[0]++;
     lr_swap_copy();
@@ -726,7 +727,7 @@ static DestGL* glr_find(uint32_t dir, int width, int fmt) {
         if (glr_dest[i].dir == dir && glr_dest[i].width == width) return lr_go(i);
     if (glr_dest_n >= GLR_DEST) return &glr_dest[0];
     DestGL& d = glr_dest[glr_dest_n++];
-    glr_make(d, dir, width, fmt, width, 512 * scale_int());
+    d.small = false; glr_make(d, dir, width, fmt, width, 512 * scale_int());
     return &d;
 }
 
@@ -4177,9 +4178,10 @@ static void lr_frame() {   // between frames: the size asked for, and whether th
         if (up_on) m = 1;
         if (m != mo_v) { mo_v = m; lr_drop(); } }
     int S = scale_int(), p = pct;
+    fg_on = up_on && S > 1 && fg_want();
     if (ab > 0 && ((long)(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / ab) & 1) == 0) p = 100;
     int sz = p >= 100 ? 0 : (512 * S * p / 100 + 16) / 32 * 32;
-    if (sz >= 512 * S) sz = 0;
+    if (sz >= 512 * S || p >= 100) sz = fg_on ? 512 * S : 0;   // at 100% the upscaler only smooths, and gives the motion that the generated pictures need
     if (sz && (sz != lr_sz || S != lr_szs) && lr_szs) lr_drop();
     lr_sz = sz; if (sz) lr_szs = S;
     up_jx = up_jy = up_lod = 0; memset(up_bk, 0, sizeof up_bk);
@@ -5674,6 +5676,50 @@ static void mo_camera(DestGL* d) {
     memcpy(mo_pq, q, sizeof(q)); mo_cf = toon_fno; mo_st[2]++;
     if (mo_st[2] >= 600) { printf("movimiento: %ld cuadros, %ld piezas de luchador, %.1f%% con pareja, %ld cortes de camara\n", mo_st[2], mo_st[0], mo_st[0] ? 100.0 * mo_st[1] / mo_st[0] : 0.0, mo_st[3]); memset(mo_st, 0, sizeof(mo_st)); }
 }
+// ---- generated pictures (TTT_FRAMEGEN=1): the scene without HUD, its depth and its motion give the picture between two real ones
+typedef int (__stdcall* T_fgf)(const GfxFrameGen*);
+static T_fgf fg_f = nullptr; static int fg_st = -1; static GfxFrameGen fg_g{}; static uint32_t fg_pf = 0xFFFFFFF0u; static uint64_t fg_id = 0;
+static GLuint fg_tx[3], fg_fb[3], fg_cp = 0; static int fg_sz[4] = {0, 0, 0, 0};   // finished picture, generated one, and that one at the size the window expects
+int psp_window_hz(); int psp_present_nvb();
+static bool fg_want() {   // the monitor has to show at least one and a half times the pictures of the game
+    static int v = 0, n = 0, last = -1; if ((n++ & 31) == 0) { const char* e = getenv("TTT_FRAMEGEN"); v = e && *e ? atoi(e) : 0; }
+    if (v <= 0 || !glr_enabled()) return false;
+    if (fg_st < 0) { fg_f = (T_fgf)gl_proc("tttFrameGen"); fg_st = fg_f && fg_f(nullptr) ? 1 : 0; printf("generacion de cuadros: %s\n", fg_st ? "lista" : !fg_f ? "necesita Vulkan o DirectX 12" : "no disponible"); }
+    if (!fg_st) return false;
+    int hz = psp_window_hz(), fps = 60 / std::max(1, psp_present_nvb()), ok = v > 1 || hz >= fps * 3 / 2;
+    if (ok != last) { last = ok; printf("generacion de cuadros: monitor a %d Hz, juego a %d%s\n", hz, fps, ok ? "" : ", el monitor no puede mostrar mas"); }
+    return ok;
+}
+static void fg_scene(const GfxUpscale& u) {
+    if (!fg_on) return;
+    fg_g = GfxFrameGen{u.depth, u.motion, u.out, 0, 0, u.rw, u.rh, u.ow, u.oh, u.jx, u.jy, u.ms, u.znear, u.fov};
+    for (int r = 0; r < 3; r++) { fg_g.right[r] = aw_q[4 * r]; fg_g.up[r] = aw_q[4 * r + 1]; fg_g.fwd[r] = -aw_q[4 * r + 2]; fg_g.eye[r] = aw_q[4 * r + 3]; }
+    fg_g.reset = u.reset || fg_pf + 1 != toon_fno; fg_g.id = ++fg_id;
+    if (!fg_f(&fg_g)) { printf("generacion de cuadros: apagada\n"); fg_st = 0; fg_on = false; return; }
+    fg_pf = toon_fno;
+}
+static GLuint fg_present(DestGL* d, GLuint fin) {   // the finished picture is fin; gives the generated one, or 0
+    if (!fg_on || fg_pf + 1 != toon_fno) return 0;
+    GqZone gqz_(GQ_SM); GlKeep k_;
+    if (!fg_cp) { fg_cp = gl_program(LR_VS, "#version 330 core\nuniform sampler2D src; out vec4 o;\nvoid main(){ o = vec4(texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n"); if (!fg_cp) { fg_on = false; fg_st = 0; return 0; } glGenTextures(3, fg_tx); glGenFramebuffers(3, fg_fb); }
+    int z[4] = {fg_g.ow, fg_g.oh, d->w, d->h};
+    glActiveTexture(GL_TEXTURE0 + 7);
+    if (memcmp(z, fg_sz, sizeof z)) {
+        for (int i = 0; i < 3; i++) {
+            glBindTexture(GL_TEXTURE_2D, fg_tx[i]); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, i == 2 ? z[2] : z[0], i == 2 ? z[3] : z[1], 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER, fg_fb[i]); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fg_tx[i], 0);
+        }
+        memcpy(fg_sz, z, sizeof z);
+    }
+    auto copy = [&](GLuint from, int to) { glBindFramebuffer(GL_FRAMEBUFFER, fg_fb[to]); glViewport(0, 0, z[0], z[1]); glUseProgram(fg_cp); glBindVertexArray(lr_vao); glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, from); glUniform1i(glGetUniformLocation(fg_cp, "src"), 7); glDrawArrays(GL_TRIANGLES, 0, 3); };
+    copy(fin, 0);
+    fg_g.color = fg_tx[0]; fg_g.out = fg_tx[1];
+    if (!fg_f(&fg_g)) { printf("generacion de cuadros: apagada\n"); fg_st = 0; fg_on = false; return 0; }
+    if (fg_g.reset) return 0;   // nothing to go from: a cut or the first picture
+    copy(fg_tx[1], 2);
+    return fg_tx[2];
+}
 static bool up_run(DestGL* a, DestGL* b) {   // the finished scene of a at the size of b
     if (a->mfbo || mo_cf != toon_fno || !mo_z) return false;
     GlKeep k_;
@@ -5688,7 +5734,7 @@ static bool up_run(DestGL* a, DestGL* b) {   // the finished scene of a at the s
     GfxUpscale u{up_tx[0], up_tx[1], mo_out, up_mf == toon_fno ? up_tx[2] : 0, up_tx[4], rw, rh, w, h, up_jx, up_jy, std::max(1.0f, std::min(100.0f, ms)), 1.0f, 2.0f * std::atan(1.0f / std::max(0.1f, std::fabs(aw_q[29]))), sh, mo_reset || up_lf + 1 != toon_fno};
     if (!up_f(&u, up_kd)) { up_fail(); return false; }
     static long cn[3]; cn[0]++; cn[1] += u.mask != 0; cn[2] += u.reset; if (cn[0] >= 600) { printf("render: %s %ld cuadros, %ld con mascara de efectos, %ld reinicios\n", up_kd ? "DLSS" : "FSR", cn[0], cn[1], cn[2]); cn[0] = cn[1] = cn[2] = 0; }
-    up_lf = toon_fno;
+    up_lf = toon_fno; fg_scene(u);
     glBindFramebuffer(GL_FRAMEBUFFER, dfbo(b)); glViewport(0, 0, w, h); glUseProgram(up_po); glBindVertexArray(lr_vao);
     GLint b6 = 0; glActiveTexture(GL_TEXTURE0 + 6); glGetIntegerv(0x8069, &b6); glBindTexture(GL_TEXTURE_2D, a->tex);
     glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, up_tx[4]);
@@ -7216,14 +7262,15 @@ static bool glr_present(uint32_t dir) {
     GLuint pt = d->tex, pb = pb_present(d, ke);
     if (pb) pt = pb;
     else if (glr_fxaa() > 0 && !(lr_fsr() && lr_low_f[d - glr_dest] + 1 == toon_fno)) { GLuint f = fxaa_pass(d, 480 * ke, 272 * ke); if (f) pt = f; }
-    GLuint mid = sm_on && !pb ? sm_present(d, pt, ke) : 0;
+    GLuint mid = fg_on && !pb ? fg_present(d, pt) : 0; const int fgm = mid ? 3 : 0;
+    if (!mid && sm_on && !pb && !fg_on) mid = sm_present(d, pt, ke);
     void* v = nullptr;
     gq_frame();
     { static long ef = 0; static int en = 0; if ((++ef & 31) == 0 && en < 20) { GLenum er = glGetError(); if (er) { en++; printf("gl: error 0x%X visto en el cuadro %ld\n", er, ef); } } }
     if (glr_fence_var) { v = (void*)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); glFlush(); }
     else glFinish();
     psp_window_texture(pt, d->w, d->h, 480 * ke, 272 * ke, v);
-    psp_window_texture_mid(mid, mid ? sm_mode() : 0);
+    psp_window_texture_mid(mid, fgm ? fgm : mid ? sm_mode() : 0);
     return true;
 }
 
