@@ -36,6 +36,7 @@ static uint32_t botones = 0;
 static int cli_w = 480 * 2, cli_h = 272 * 2;
 static bool completa = false;
 static RECT antes_completa;
+static bool window_centered = false;   // "Center window" of the settings menu
 static LONG estilo_antes = 0;
 static int vista_var = -1;
 
@@ -604,6 +605,21 @@ static void alternar_completa() {
     }
 }
 
+// middle of the work area of the monitor the window is on; in fullscreen it is the place the window comes back to
+static void window_center() {
+    if (!ventana || (!completa && (IsZoomed(ventana) || IsIconic(ventana)))) return;
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfo(MonitorFromWindow(ventana, MONITOR_DEFAULTTONEAREST), &mi);
+    RECT o = antes_completa;
+    if (!completa) GetWindowRect(ventana, &o);
+    int w = o.right - o.left, h = o.bottom - o.top;
+    int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2;
+    int y = std::max((int)mi.rcWork.top, (int)mi.rcWork.top + ((int)(mi.rcWork.bottom - mi.rcWork.top) - h) / 2);   // the title bar stays reachable
+    if (completa) antes_completa = {x, y, x + w, y + h};
+    else SetWindowPos(ventana, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    printf("ventana: centrada en %d,%d%s\n", x, y, completa ? " (al salir de pantalla completa)" : "");
+}
+
 // Window size of the settings menu; in fullscreen it is the size the window comes back with
 static void window_resize(int vw, int vh) {
     if (!ventana || vw < 64 || vh < 64) return;
@@ -622,6 +638,7 @@ static void window_resize(int vw, int vh) {
     if (completa) antes_completa = {x, y, x + w, y + h};
     else SetWindowPos(ventana, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     printf("ventana: tamano %dx%d%s\n", vw, vh, completa ? " (al salir de pantalla completa)" : "");
+    if (window_centered) window_center();
 }
 
 // teclado en pantalla dibujado dentro del juego: panel azul al estilo de los dialogos
@@ -1219,6 +1236,7 @@ bool psp_window_init(int esc) {
     if (gfx_failed()) engine_failed(gfx_failed());
     if (sw_hidden) sw_place();
     else {
+        if (window_centered) window_center();
         ShowWindow(ventana, SW_SHOW);
         if (saved_fullscreen) alternar_completa();
     }

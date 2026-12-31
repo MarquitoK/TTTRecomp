@@ -4,6 +4,7 @@
 #include "patches/all.h"
 #include "gpu/gl.h"
 #include "disc/render_frame.h"
+#include "gpu/image.h"
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -20,6 +21,9 @@
 #include <atomic>
 #include <memory>
 #include <set>
+#include <string>
+#include <cmath>
+#include "disc/fonttext.h"
 
 // Software GE executor. Direct mode (sprites, triangles, points) and 3D mode:
 // bone skinning, world/view/projection matrices, diffuse lighting, near clipping,
@@ -2045,6 +2049,7 @@ std::string psp_gpu_bm_tex() {
     bmk_txn = 0; bmk_txc = 0;
     return o;
 }
+#include "gpu/font_hd.inc"
 static const Chain* chain_of(const Tex& t) {
     if (forget_n.load(std::memory_order_relaxed)) forget_run();
     uint64_t q0 = ((R[0x12] >> 23) & 1) && cp_on() ? perf_clock() : 0;
@@ -2073,6 +2078,9 @@ static const Chain* chain_of(const Tex& t) {
     }
     bool tint = !force && !live && prim_mat >= 0 && patch_char_textures.val == 2;   // TTT_CHAR_TEXTURES=2: each material tinted to show its number
     if (tint) k = k * 1000003u + 0x7B7B000000ull + (uint64_t)prim_mat;
+    const bool font = !force && !live && !tint && font_glyph(t);   // letter of the game's text
+    const uint32_t fcode = font ? font_code(t) : 0;
+    if (font) k = k * 1000003u + 0x6F6F00000000ull + fcode;
     // png textures: the same served image under another address or content signature reuses its entry (alias)
     static std::unordered_map<uint64_t, std::pair<int, uint64_t>> cache_alias;
     static std::unordered_map<const uint32_t*, std::pair<int, uint64_t>> cache_by_px;
@@ -2122,7 +2130,7 @@ static const Chain* chain_of(const Tex& t) {
     }
     bool dyn = false; int reuse = -1;
     TexDyn* di = nullptr;
-    if (tf_mode() && !from_png && !live && !tint && !force) {
+    if (tf_mode() && !from_png && !live && !tint && !force && !font) {
         if (tex_dyn.size() > 4096) tex_dyn.clear();
         di = &tex_dyn[(uint64_t)t.dir << 24 ^ (uint64_t)t.w << 12 ^ (uint64_t)t.h ^ (uint64_t)t.fmt << 60];
         di->hits = di->frame && sc_frame - di->frame <= 8 ? di->hits + 1 : 0;
@@ -2166,6 +2174,7 @@ static const Chain* chain_of(const Tex& t) {
         } else
         for (int y = 0; y < t.h; y++)
             for (int x = 0; x < t.w; x++) c.px[0][(size_t)y * t.w + x] = texel_n(t, 0, x, y);
+        if (font) font_hd(fcode, c.px[0], c.aw[0], c.ah[0]);
         if (t0) psp_stall_note(1, st_us() - t0, (uint32_t)t.w * t.h);
     }
     if (tint) {
