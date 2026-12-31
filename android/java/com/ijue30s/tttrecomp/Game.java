@@ -19,9 +19,19 @@ public class Game extends Activity implements SurfaceHolder.Callback {
     static native void surface(Surface s, int w, int h, int hz);
     static native void pad(int slot, boolean on, int buttons, float lt, float rt, float lx, float ly, float rx, float ry);
     static native void away(boolean on);
+    static native int action(String id);
+    static native void touch(int code, float v);
+    static native void look(float yaw, float pitch, float zoom);
+    static native void wheel(int d);
+    static native void tap(float x, float y);
+    static native String forms();
+    static native boolean face(int id, int[] px, int n);
+    static native void state(int[] i, float[] f);
+    static native String names();
     static native void quit();
     static native void mute(boolean on);
     static native double fps();
+    static final boolean TESTS = true;   // the number of frames beside the pause, while the port is being made
     static Vibrator vib; static boolean begun; static volatile Game now;
 
     // the game ended: its screen closes first, then the process goes
@@ -40,8 +50,18 @@ public class Game extends Activity implements SurfaceHolder.Callback {
         super.onCreate(b); now = this; am = (AudioManager) getSystemService(Context.AUDIO_SERVICE); setVolumeControlStream(AudioManager.STREAM_MUSIC); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         SurfaceView s = new SurfaceView(this); s.getHolder().addCallback(this); FrameLayout f = new FrameLayout(this); f.addView(s); f.addView(new Touch(this)); setContentView(f); hide();
         if (!begun) {
-            begun = true; start(getIntent().getStringExtra("dir"), getIntent().getStringExtra("env"), Locale.getDefault().getLanguage().equals("es") ? 3 : 1);
+            begun = true; pictures(getIntent().getStringExtra("dir")); start(getIntent().getStringExtra("dir"), getIntent().getStringExtra("env"), Locale.getDefault().getLanguage().equals("es") ? 3 : 1);
         }
+    }
+    // the pictures of the screen controls inside the game's texts and bars
+    void pictures(String dir) {
+        try {
+            final File d = new File(dir, "assets/Icons"), v = new File(d, ".tactil"); d.mkdirs(); if (Tests.read(v, 40).equals(Tests.ver())) return;
+            try (java.util.zip.ZipInputStream i = new java.util.zip.ZipInputStream(getAssets().open("iconos.zip"))) {
+                final byte[] b = new byte[8192]; for (java.util.zip.ZipEntry e; (e = i.getNextEntry()) != null; ) try (java.io.FileOutputStream o = new java.io.FileOutputStream(new File(d, new File(e.getName()).getName()))) { for (int k; (k = i.read(b)) > 0; ) o.write(b, 0, k); }
+            }
+            Main.text(v, Tests.ver());
+        } catch (java.io.IOException e) { }
     }
     void hide() { getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION); }
     @Override public void onWindowFocusChanged(boolean on) { super.onWindowFocusChanged(on); if (on) hide(); }

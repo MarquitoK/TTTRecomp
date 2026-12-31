@@ -165,6 +165,9 @@ static void cfg_default_tab(Config& c, int tab) {
 
 static const uint32_t* binds_of(int a, bool pad) {
     int f = pad ? ACT[a].from_pad : ACT[a].from_kb;
+#ifndef _WIN32
+    if (!pad) f = -1;
+#endif
     if (f >= 0) a = f;
     return pad ? cfg.pad[a] : cfg.kb[a];
 }
@@ -557,9 +560,11 @@ static void pad_update(bool focused) {
 
 static void pad_update_locked(bool focused) { EnterCriticalSection(&input_cs); pad_update(focused); LeaveCriticalSection(&input_cs); }
 
+#include "input/touch.h"
 static float code_strength(uint32_t code, bool focused, bool mouse_ok) {
     uint32_t t = code >> 24, v = code & 0xFFFFFF;
     if (t == 5) return v < N_PADCODES ? padv[v] : 0.0f;
+    if (t == 6) return touch_value(v);
     if (!focused) return 0.0f;
     if (t == 1) return (GetAsyncKeyState((int)v) & 0x8000) ? 1.0f : 0.0f;
     if (t == 2) {
@@ -573,7 +578,11 @@ static float code_strength(uint32_t code, bool focused, bool mouse_ok) {
 
 // action engine: holds, sticks, taps, double taps and timed sequences (50 ms per step, inside the game's 7-tick windows)
 struct Macro { uint32_t base, out, off; int dir, mk; bool center, hold; int src, dev; double t0; };
+#ifdef _WIN32
 static const double STEP_MS = 40.0;
+#else
+static double STEP_MS = 40.0;   // never shorter than a frame of the game: each step of a sequence has to be read
+#endif
 struct Engine {
     Macro mac, mac_next; bool mac_on, mac_pending;
     float act_v[N_ACTIONS][2]; bool act_prev[N_ACTIONS][2]; double act_last_press[N_ACTIONS][2]; bool relmod_used[N_ACTIONS];
@@ -677,14 +686,22 @@ static bool prompt_dirs() {
 extern volatile int tw_ready, tw_pages, tw_act[3][4], tw_shown, tw_ok[3][4];
 int input_wheel_on() { const char* e = getenv("TTT_TR_WHEEL"); return e && *e && atoi(e) ? 1 : 0; }
 static int tw_open_dev = -1, tw_page_cur = 0;
+#ifdef _WIN32
+static const uint32_t TW_KEYS[6] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1'), C_MOUSE(6), C_MOUSE(7)};   // left, up, right, down, pages
+#else
+static const uint32_t TW_KEYS[6] = {C_TOUCH(TC_WHEEL), C_TOUCH(TC_WHEEL + 1), C_TOUCH(TC_WHEEL + 2), C_TOUCH(TC_WHEEL + 3), C_TOUCH(TC_WNEXT), C_TOUCH(TC_WPREV)};
+#endif
 int input_wheel_open() { return tw_open_dev >= 0 ? 1 : 0; }
 int input_wheel_page() { return tw_page_cur; }
 int input_wheel_dev() { return tw_open_dev; }
 uint32_t input_wheel_code(int pos) {   // control of a wheel position (left, up, right, down) for the device that opened it
-    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
+    const uint32_t* K = TW_KEYS; static const uint32_t P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
     return pos < 0 || pos > 3 ? 0 : tw_open_dev ? K[pos] : P[pos];
 }
 static bool tw_skip(int a, int d, bool zk, bool r3) {
+#ifndef _WIN32
+    if (d == 1 && a >= A_S_FU1 && a <= A_S_DETR && !zk && !r3) return false;   // the screen asks for each one directly
+#endif
     if (a == A_B_TRANSF || (a >= A_S_FU1 && a <= A_S_DETR) || zk || r3) return true;   // wheel held: nothing else answers
     if (d == 1) return zk && (a == A_B_HIT || a == A_B_GRAB || a == A_B_PLEFT || a == A_B_PRIGHT);
     return r3 && (a == A_B_UP || a == A_B_DOWN || a == A_B_LEFT || a == A_B_RIGHT || a == A_B_TARGET || a == A_B_RISE || a == A_B_RISEF || a == A_B_FALL || a == A_B_FALLF);
@@ -692,10 +709,10 @@ static bool tw_skip(int a, int d, bool zk, bool r3) {
 static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) {
     static bool kp[4], wp[2], lp[2];
     static int dp = D_NONE;
-    const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
+    const uint32_t* KEYS = TW_KEYS;
     bool k[4], w[2], l[2];
     for (int i = 0; i < 4; i++) k[i] = code_strength(KEYS[i], focused, mouse_ok) >= 0.5f;
-    w[0] = code_strength(C_MOUSE(6), focused, mouse_ok) >= 0.5f; w[1] = code_strength(C_MOUSE(7), focused, mouse_ok) >= 0.5f;
+    w[0] = code_strength(TW_KEYS[4], focused, mouse_ok) >= 0.5f; w[1] = code_strength(TW_KEYS[5], focused, mouse_ok) >= 0.5f;
     l[0] = padv[P_L1] >= 0.5f; l[1] = padv[P_R1] >= 0.5f;
     int dir = stick_dir(false);
     int dev = zk ? 1 : r3 ? 0 : -1;
@@ -731,7 +748,7 @@ static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) 
 // PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the face buttons (as in SZ) pick the bench slot left, up, right, down
 static int pd_pan_dev[4] = {-1, -1, -1, -1}, pd_pan_last[4] = {0, 0, 0, 0};
 uint32_t input_pd_code(int pos, int k) {
-    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_WEST), C_PAD(P_NORTH), C_PAD(P_EAST), C_PAD(P_SOUTH)};
+    const uint32_t* K = TW_KEYS; static const uint32_t P[4] = {C_PAD(P_WEST), C_PAD(P_NORTH), C_PAD(P_EAST), C_PAD(P_SOUTH)};
     return pos < 0 || pos > 3 ? 0 : pd_pan_last[k & 3] ? K[pos] : P[pos];
 }
 static bool pd_pan_skip(int a, int d, int dev) {
@@ -780,7 +797,7 @@ static void pd_pad_filter(int pl, int mode, bool clash, double now) {
 static void pd_pan_input(int pl, bool on, int dev, bool focused, bool mouse_ok) {
     static bool kps[4][4];
     bool* kp = kps[pl];
-    const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
+    const uint32_t* KEYS = TW_KEYS;
     bool k[4];
     for (int i = 0; i < 4; i++) k[i] = dev ? code_strength(KEYS[i], focused, mouse_ok) >= 0.5f : pd_pads[pl].face[i];
     if (on && pd_pan_dev[pl] != dev) for (int i = 0; i < 4; i++) kp[i] = k[i];
@@ -829,7 +846,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     static bool pd_prevs[4], pd_fireds[4];
     bool &pd_prev = pd_prevs[pl], &pd_fired = pd_fireds[pl];
     bool pd_padh = pd_pads[pl].pan || pd_pads[pl].both;
-    bool pd_held = ctx == CTX_BATTLE && (pd_padh || (focused && (GetAsyncKeyState('X') & 0x8000)));
+    bool pd_held = ctx == CTX_BATTLE && (pd_padh || (focused && ((GetAsyncKeyState('X') & 0x8000) || touch_value(TC_PD) > 0.0f)));
     bool pd_pan = psp_input_pd_panel(pl, pd_held ? 1 : 0, pd_padh ? 0 : 1) != 0;
     pd_pan_input(pl, pd_pan, pd_padh ? 0 : 1, focused, mouse_ok);
     if (!pd_held) pd_fired = false;
@@ -842,10 +859,13 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
         const Action& A = ACT[a];
         if (TAB_CTX[A.tab] != ctx) { eng->act_prev[a][0] = eng->act_prev[a][1] = false; eng->act_v[a][0] = eng->act_v[a][1] = 0; continue; }
         for (int d = 0; d < 2; d++) {
-            int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb;
+            int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb; bool own = false;
+#ifndef _WIN32
+            if (d == 1) { mod = -1; own = true; if (kind == K_DOUBLE) kind = K_TAP; }   // every action has its own place on the screen
+#endif
             if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3)) || (rv_fired && a == A_B_TRANSF) || (pd_fired && (a == A_B_TRANSF || a == A_B_EMOTE)) || (pd_pan && pd_pan_skip(a, d, pd_padh ? 0 : 1))) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
             bool modok = mod < 0 || mod_held(mod, d, focused, mouse_ok);
-            float v = modok ? binds_strength(binds_of(a, d == 0), d == 0, focused, mouse_ok, mod < 0 ? &consumed[d] : nullptr) : 0.0f;
+            float v = modok ? binds_strength(binds_of(a, d == 0), d == 0, focused, mouse_ok, mod < 0 && !own ? &consumed[d] : nullptr) : 0.0f;
             eng->act_v[a][d] = v;
             bool on = v >= 0.5f, edge = on && !eng->act_prev[a][d], rel = !on && eng->act_prev[a][d];
             eng->act_prev[a][d] = on;
@@ -873,7 +893,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
                     if (a == A_B_CHARGE && !on) eng->charge_eaten[d] = false;
                     if (d == 0 && a == A_B_CHARGE && v >= 0.25f && !eng->charge_eaten[0]) pad_charge = true;
                     break;
-                case K_TAP: if (edge) macro_start(a, d, A.dir, A.mk == MK_TAP); break;
+                case K_TAP: if (edge) macro_start(a, d, A.dir, A.mk != MK_TWICE); break;
                 case K_TAPLS: if (edge) macro_start(a, d, stick_dir(false), false); break;
                 case K_DOUBLE:
                     if (edge) {
@@ -951,14 +971,24 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     // a new L press within the double-tap window would become the emote: it waits (sequences are exempt)
     bool lnow = (r & PB_L) != 0;
     if (ctx == CTX_BATTLE && lnow && !eng->l_out_prev && !eng->mac_on) {
-        if (now - eng->l_rise_ms < 280.0) { r &= ~PB_L; lnow = false; }
+#ifdef _WIN32
+        const double again = 280.0;
+#else
+        const double again = std::max(280.0, 9.5 * STEP_MS);   // the game counts its frames: with few of them the wait is longer
+#endif
+        if (now - eng->l_rise_ms < again) { r &= ~PB_L; lnow = false; }
         else eng->l_rise_ms = now;
     } else if (lnow && !eng->l_out_prev) eng->l_rise_ms = now;
     eng->l_out_prev = lnow;
     // keyboard: the dash key tapped twice would be the game's grab (Cross twice); the grab has its own keys
     bool cnow = (r & PB_CRO) != 0, ckb = eng->act_v[A_B_DASH][1] >= 0.5f && eng->act_v[A_B_DASH][0] < 0.5f;
+#ifdef _WIN32
+    const double twice = 280.0;
+#else
+    const double twice = std::max(280.0, 9.5 * STEP_MS);
+#endif
     if (ctx == CTX_BATTLE && cnow && !eng->c_out_prev && !eng->mac_on && ckb) {
-        if (now - eng->c_rise_ms < 280.0) { r &= ~PB_CRO; cnow = false; }
+        if (now - eng->c_rise_ms < twice) { r &= ~PB_CRO; cnow = false; }
         else eng->c_rise_ms = now;
     } else if (cnow && !eng->c_out_prev) eng->c_rise_ms = now;
     eng->c_out_prev = cnow;
@@ -1033,6 +1063,9 @@ static void input_shortcuts_off() {}
 
 static void input_init() {
     cfg_cargar();
+#ifndef _WIN32
+    for (int a = 0; a < N_ACTIONS; a++) { memset(cfg.kb[a], 0, sizeof cfg.kb[a]); if (ACT[a].k_kb != K_NONE) cfg.kb[a][0] = C_TOUCH(a); }
+#endif
     input_shortcuts_off();
     InitializeCriticalSection(&input_cs);
     inst_claim();
@@ -1217,7 +1250,8 @@ void psp_input_viewer(float* ax, float* ay, float* zoom, int* wheel, int* wasd, 
     *zoom = padv_main[P_R1] - padv_main[P_L1];
     *wheel = (int)InterlockedExchange(&wheel_acc, 0);
     *wasd = k;
-    *dirs = (padv_main[P_DUP] > 0.5f || key(VK_UP) ? 1 : 0) | (padv_main[P_DDOWN] > 0.5f || key(VK_DOWN) ? 2 : 0) |
+    int td = 0; for (int i = 0; i < 6; i++) if (touch_value(TC_V_UP + i) > 0.0f) td |= 1 << i;
+    *dirs = td | (padv_main[P_DUP] > 0.5f || key(VK_UP) ? 1 : 0) | (padv_main[P_DDOWN] > 0.5f || key(VK_DOWN) ? 2 : 0) |
             (padv_main[P_DLEFT] > 0.5f || key(VK_LEFT) ? 4 : 0) | (padv_main[P_DRIGHT] > 0.5f || key(VK_RIGHT) ? 8 : 0) |
             (padv_main[P_L2] > 0.5f || key('Q') ? 16 : 0) | (padv_main[P_R2] > 0.5f || key('E') ? 32 : 0);
     LeaveCriticalSection(&input_cs);
@@ -1232,12 +1266,18 @@ int psp_input_local(int k, uint32_t* b, uint8_t* x, uint8_t* y) {
     return n;
 }
 
+#ifndef _WIN32
+#include "input/touch_state.h"
+#endif
 static uint8_t stick_byte(float v) { int i = 128 + (int)(v * 127.0f); return (uint8_t)(i < 0 ? 0 : i > 255 ? 255 : i); }
 
 // keyboard and mouse only with focus; controllers also without it (patch pad_background)
 static void input_read(uint32_t* b, uint8_t* sx, uint8_t* sy, bool focused) {
     EnterCriticalSection(&input_cs);
     pad_update(focused);
+#ifndef _WIN32
+    touch_frame();
+#endif
     int ctx = psp_input_context();
     if (ctx != ctx_last) {
         static const char* names[3] = {"menus", "combate", "historia"};
@@ -1292,6 +1332,9 @@ static void input_read(uint32_t* b, uint8_t* sx, uint8_t* sy, bool focused) {
         eng = &eng_st[0];
         padv = padv_main;
     }
+#ifndef _WIN32
+    touch_publish(ctx);
+#endif
     icons_update(ctx);
     {
         static bool lb_prev = false;

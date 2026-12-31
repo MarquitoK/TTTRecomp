@@ -11,7 +11,7 @@ for f in "$GEN"/f_*.cpp "$GEN"/b*.cpp "$GEN"/tablas.cpp "$GEN"/game_data.cpp; do
 xargs -P "$J" -I{} sh -c "{}" < trabajos
 $CXX -shared -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--gc-sections o/*.o -o lib/arm64-v8a/libttt.so -lEGL -landroid -laaudio -llog -lz -ldl -lm
 cp lib/arm64-v8a/libttt.so libttt_simbolos.so; $N/llvm-strip lib/arm64-v8a/libttt.so
-rm -rf c r; mkdir c r; "$TOOLS/aapt2" compile --dir "$H/res" -o r/r.zip; "$TOOLS/aapt2" link -o a.apk -I "$AJ" --manifest "$H/AndroidManifest.xml" --java r r/r.zip
+rm -rf c r; mkdir c r; "$TOOLS/aapt2" compile --dir "$H/res" -o r/r.zip; "$TOOLS/aapt2" link -o a.apk -I "$AJ" -A "$H/assets" --manifest "$H/AndroidManifest.xml" --java r r/r.zip
 javac -nowarn -source 8 -target 8 -classpath "$AJ" -d c $(find "$H/java" r -name "*.java") 2>&1 | grep -A3 error && exit 1
 "$TOOLS/d8" --min-api 26 --lib "$AJ" --output . $(find c -name "*.class"); zip -q a.apk classes.dex; zip -q -r a.apk lib; "$TOOLS/zipalign" -f -p 4 a.apk b.apk
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass tttrecomp -alias ttt -keyalg RSA -keysize 2048 -validity 12000 -dname "CN=Los ijue30s"

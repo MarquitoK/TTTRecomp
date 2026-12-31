@@ -20,6 +20,7 @@ void psp_disc_hold(uint32_t idx, bool front, bool fast);
 void psp_disc_prebuild(uint32_t idx);
 bool psp_input_pad();
 void psp_input_viewer(float* ax, float* ay, float* zoom, int* wheel, int* wasd, int* dirs);
+bool psp_input_look(float* yaw, float* pitch, float* zoom);
 
 static const int CR_ITEM = 7;
 static bool tn_on();   // tournament.inc: item 8 of the wheel
@@ -1229,6 +1230,7 @@ static void cv_draw3d(Ctx& c) {
     if (cv.zoom != 0.0f) cv.zf *= expf(-cv.zoom * 1.2f * dt);
     for (; cv.wheel > 0; cv.wheel--) cv.zf *= 0.88f;
     for (; cv.wheel < 0; cv.wheel++) cv.zf *= 1.12f;
+    { float a, b, z; if (psp_input_look(&a, &b, &z)) { cv.yaw += a; cv.pitch += b; cv.zf /= z > 0.05f ? z : 1.0f; } }   // fingers on the screen
     cv.zf = std::min(2.5f, std::max(0.3f, cv.zf));
     float dist = cv.h * 2.5f * cv.zf, m = cv.h * 0.03f;
     float pmin = asinf(std::min(1.0f, std::max(-1.0f, (cv.cy + m) / dist)));   // the eye stays above the floor (y 0)

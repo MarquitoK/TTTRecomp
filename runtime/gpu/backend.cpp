@@ -140,6 +140,9 @@ void gl_prewarm(const char* vs, const char* fs) {
 }
 static GLuint gl_build(const char* vs, const char* fs) {
     PERF_SUB("compilar programa GL");
+#ifndef _WIN32
+    if (const GLuint q = gfx_program(vs, fs)) return q;
+#endif
     GLuint a = gl_compile(GL_VERTEX_SHADER, vs), b = gl_compile(GL_FRAGMENT_SHADER, fs);
     if (!a || !b) return 0;
     GLuint p = glCreateProgram();

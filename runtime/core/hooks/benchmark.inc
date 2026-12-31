@@ -27,7 +27,7 @@ struct BmState {
 static BmState bm;
 static const auto bm_proc_t0 = std::chrono::steady_clock::now();
 #ifdef TTT_LINUX
-static const double BM_K = 0.01;   // the test build is slow
+static const double BM_K = getenv("TTT_BM_K") ? atof(getenv("TTT_BM_K")) : 0.01;   // the test build is slow
 #else
 static const double BM_K = 1.0;
 #endif
@@ -150,15 +150,15 @@ static std::string bm_kv(const std::string& t, const char* key) {
     k += strlen(key) + 1;
     return t.substr(k, t.find('\n', k) - k);
 }
-// TTT_BM_PLAN: parts of one battle measured apart, "seconds option=value ...; seconds ...": scale=N, cores=big|all, prof=samples per second
+// TTT_BM_PLAN: parts of one battle measured apart, "seconds option=value ...; seconds ...": scale=N, line=outline width, cores=big|all, prof=samples per second
 static std::string bm_opt(const std::string& p, const char* k) { const size_t i = p.find(std::string(" ") + k + "="); if (i == std::string::npos) return ""; const size_t a = i + strlen(k) + 2; return p.substr(a, p.find(' ', a) - a); }
 static double bm_len() { return bm.phase < bm.plan.size() ? atof(bm.plan[bm.phase].c_str()) : 60.0; }
 static void bm_part_on() {
     if (bm.plan.empty()) if (const char* e = getenv("TTT_BM_PLAN")) { std::string l = e; for (size_t i = 0; i < l.size();) { size_t j = l.find(';', i); if (j == std::string::npos) j = l.size(); bm.plan.push_back(" " + l.substr(i, j - i)); i = j + 1; } }
     if (bm.phase >= bm.plan.size()) return;
-    const std::string& p = bm.plan[bm.phase]; const std::string sc = bm_opt(p, "scale"), co = bm_opt(p, "cores");
+    const std::string& p = bm.plan[bm.phase]; const std::string sc = bm_opt(p, "scale"), co = bm_opt(p, "cores"), li = bm_opt(p, "line");
     auto num = [](const char* k, double d) { const char* e = getenv(k); return e && *e ? atof(e) : d; };
-    if (!sc.empty()) psp_gpu_config(atoi(sc.c_str()), (int)num("TTT_MSAA", 0), (int)num("TTT_TEXFILTER", 0), (float)num("TTT_OUTLINE", 2), (int)num("TTT_LOD", 4));
+    if (!sc.empty()) psp_gpu_config(atoi(sc.c_str()), (int)num("TTT_MSAA", 0), (int)num("TTT_TEXFILTER", 0), li.empty() ? (float)num("TTT_OUTLINE", 2) : (float)atof(li.c_str()), (int)num("TTT_LOD", 4));
     if (!co.empty()) { const uint32_t m = co == "big" ? plat_big_cores() : 0; printf("benchmark: nucleos 0x%X%s\n", m, plat_cores(m) ? "" : ", el sistema no deja"); }
 }
 static void bm_part_end() {

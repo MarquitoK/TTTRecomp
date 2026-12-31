@@ -604,7 +604,7 @@ struct Fmt { int tc, col, nrm, pos, wt, idx, nw, nm, through, stride, o_wt, o_tc
 
 static int align(int v, int a) { return (v + a - 1) & ~(a - 1); }
 
-static Fmt format(uint32_t vt) {
+static Fmt format_make(uint32_t vt) {
     Fmt f;
     f.tc = vt & 3; f.col = (vt >> 2) & 7; f.nrm = (vt >> 5) & 3; f.pos = (vt >> 7) & 3;
     f.wt = (vt >> 9) & 3; f.idx = (vt >> 11) & 3; f.nw = ((vt >> 14) & 7) + 1; f.nm = ((vt >> 18) & 3) + 1;
@@ -619,6 +619,10 @@ static Fmt format(uint32_t vt) {
     if (f.pos) { o = align(o, tam[f.pos]); f.o_pos = o; o += tam[f.pos] * 3; amax = tam[f.pos] > amax ? tam[f.pos] : amax; }
     f.stride = align(o, amax);
     return f;
+}
+static const Fmt& format(uint32_t vt) {   // a frame asks for the same few formats thousands of times
+    struct E { uint32_t vt = 0xFFFFFFFFu; Fmt f; }; static thread_local E m[64];
+    vt &= 0xFFFFFF; E& e = m[(vt ^ vt >> 7 ^ vt >> 14) & 63]; if (e.vt != vt) { e.f = format_make(vt); e.vt = vt; } return e.f;
 }
 
 static inline float f32(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }
@@ -3637,11 +3641,18 @@ static float pk_lum = -1.0f;
 void psp_gpu_kinds(int* tex, int* flat, int* clr, uint64_t* n, float* lum) { *tex = pk_l[0]; *flat = pk_l[1]; *clr = pk_l[2]; *n = pk_n; *lum = pk_lum; }
 
 static int fit_var = -1;
+#ifndef _WIN32
+int (*psp_tex_page)(const uint8_t*) = nullptr;
+bool psp_touch_want();
+void psp_touch_quad(uint32_t tex, const float* uv, const float* xy);
+void icons_touch(int page, const float* uv, const float* xy);
+#endif
 static bool fit_2d_on() {
     if (fit_var < 0) { const char* e = getenv("TTT_2D"); fit_var = e ? atoi(e) : 1; }
     return fit_var != 0;
 }
 
+float psp_fit_x() { return fit_2d_on() ? asp_x : 1.0f; }
 // a 2D overlay covering the whole 480x272 screen (fades, attack darkening) keeps covering the widened window
 static bool full_screen_2d(const Fmt& fm, int n) {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
@@ -5172,7 +5183,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     if (gr_ok == 0 || !gr_gl()) { gr_rj[3]++; return false; }
     if (tt && (!toon_grp || !toon_last_hdr)) { gr_rj[6]++; return false; }
     uint64_t t0 = perf_clock();
-    if (gr_np >= gr_pcap) { gr_rj[4]++; return false; }
+    if (gr_full()) { gr_rj[4]++; return false; }
     uint32_t va = v_addr, ia = fm.idx ? i_addr : 0, vt = R[0x12] & 0xFFFFFF;
     uint64_t key = ((uint64_t)va << 32 | ia) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)vt << 20 | (uint64_t)n << 3 | (uint64_t)type);
     auto it = gr_draws.find(key);
@@ -5490,7 +5501,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     uint64_t t0 = perf_clock();
     uint32_t pc0 = cur_prim_addr;
     mg_pc.clear(); mg_i = 0;
-    if (gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap || n < 3 || fm.idx == 3 || type < 3 || type > 5) { mg_n[5]++; return false; }
+    if (gr_ok == 0 || !gr_gl() || gr_full() || n < 3 || fm.idx == 3 || type < 3 || type > 5) { mg_n[5]++; return false; }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
     if (gr_cnow) { mg_n[5]++; return false; }
     mg_sub.clear();
@@ -6350,6 +6361,17 @@ static void primitive_one(uint32_t arg) {
     view2d_on = !d3 && split_now && !split_hud && !hud_code && !(n >= 2 && n <= 4096 && full_screen_2d(fm, n));
     touch2d = !d3 && (corr2d || ke2 != 1.0f || (hud_code && (split_now || (hud_code & 7) == 7)) || view2d_on);
     }
+#ifndef _WIN32
+    if (!d3 && !cleared && n >= 2 && n <= 512 && (type == 6 || type == 3 || (type >= 4 && n == 4)) && psp_touch_want()) {   // button pictures: where the player can tap
+        const Tex t = texture ? tex() : Tex{}; const int pg = !texture || !psp_tex_page || vram_ok(t.dir) || !t.dir ? -1 : psp_tex_page(psp_p(t.dir)), k = type == 6 ? 2 : type == 3 ? 6 : 4;
+        for (int i = 0; i + k <= n; i += k) {
+            float u[4] = {1e9f, 1e9f, -1e9f, -1e9f}, q[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            for (int j = 0; j < k; j++) { Vert v = read_vert(fm, vert_addr(fm, i + j)); if (touch2d) fit_2d(v, corr2d, 1.0f); u[0] = std::fmin(u[0], v.u); u[1] = std::fmin(u[1], v.v); u[2] = std::fmax(u[2], v.u); u[3] = std::fmax(u[3], v.v); q[0] = std::fmin(q[0], v.x / 480.0f); q[1] = std::fmin(q[1], v.y / 272.0f); q[2] = std::fmax(q[2], v.x / 480.0f); q[3] = std::fmax(q[3], v.y / 272.0f); }
+            if (pg >= 0) icons_touch(pg, u, q);
+            psp_touch_quad(texture ? t.dir : 0, u, q);
+        }
+    }
+#endif
     if (type == 6) {
         for (int i = 0; i + 1 < n; i += 2) {
             Vert va = read_vert(fm, vert_addr(fm, i)), vb = read_vert(fm, vert_addr(fm, i + 1));
@@ -8815,7 +8837,7 @@ static bool nf_cel_on() { if (nf_cel_var < 0) { const char* ev = getenv("TTT_NF_
 static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt) {
     nf_grp_hit = true;
     const NfMdl* Mp = nf_run.M;
-    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap) { nf_g[8]++; return false; }
+    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_full()) { nf_g[8]++; return false; }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
     if (gr_cnow) { nf_g[9]++; return false; }
     if (tt) {

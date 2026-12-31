@@ -116,7 +116,7 @@ bool psp_window_init(int esc) {
     mb_su = glGetUniformLocation(mb_prog, "su"); glUseProgram(mb_prog); glUniform1i(glGetUniformLocation(mb_prog, "src"), 0);
     glGenVertexArrays(1, &mb_vao);
     escala = psp_scale_refine((const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER));
-    settings_load(); input_mode = 1;
+    settings_load(); input_mode = 0;
     input_init();
     rumble_level = cfg.rumble;
     return abierta = true;
@@ -148,7 +148,7 @@ void psp_window_texture_mid(unsigned t, int mode) { mb_mid = (GLuint)t; mb_mode 
 double psp_window_mid_due() { return mb_pend ? mb_due : 0.0; }
 void psp_window_mid_paint() { if (mb_pend) { mb_pend = false; mb_show = !mb_show; mb_paint(); } }
 void psp_window_mid_stats(int* n, double* avg, double* mx) { *n = 0; *avg = *mx = 0; }
-void psp_window_frame_ready() { mb_new = true; mb_n = mb_n + 1; }
+void psp_window_frame_ready() { psp_touch_frame_end(); mb_new = true; mb_n = mb_n + 1; }
 bool psp_window_hook_due() { return abierta && (mb_new || (mb_pend && psp_window_clock() >= mb_due)); }
 
 void psp_window_paint() {
@@ -181,7 +181,7 @@ int psp_window_hz() { return mb_hz; }
 void psp_window_repeat(int) {}
 void psp_window_target(int* w, int* h) { int x, y; mb_rect(&x, &y, w, h); }
 double psp_window_aspect() { int x, y, w, h; mb_rect(&x, &y, &w, &h); return h > 0 ? (double)w / h : 480.0 / 272.0; }
-uint32_t psp_window_buttons() { return mb_btn; }
+uint32_t psp_window_buttons() { touch_served(); return mb_btn; }
 void psp_window_stick(uint8_t* x, uint8_t* y) { *x = mb_sx; *y = mb_sy; }
 void psp_window_sample() { mb_read = psp_window_clock(); if (abierta) input_read(&mb_btn, &mb_sx, &mb_sy, true); if (mb_start_to > 0) { if (psp_window_clock() < mb_start_to) mb_btn |= 8; else mb_start_to = 0; } }
 void psp_window_lat(int, int) {}

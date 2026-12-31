@@ -54,6 +54,22 @@ J(void, start)(JNIEnv* e, jclass c, jstring dir, jstring env, jint lang) {
 }
 J(void, surface)(JNIEnv* e, jclass, jobject s, jint w, jint h, jint hz) { mobile_surface(s ? ANativeWindow_fromSurface(e, s) : nullptr, w, h, hz); }
 J(void, pad)(JNIEnv*, jclass, jint slot, jboolean on, jint b, jfloat lt, jfloat rt, jfloat lx, jfloat ly, jfloat rx, jfloat ry) { mobile_pad(slot, on, (uint32_t)b, lt, rt, lx, ly, rx, ry); }
+J(jint, action)(JNIEnv* e, jclass, jstring s) { return mobile_action(aj_str(e, s).c_str()); }
+J(void, touch)(JNIEnv*, jclass, jint code, jfloat v) { mobile_touch(code, v); }
+J(void, look)(JNIEnv*, jclass, jfloat a, jfloat b, jfloat z) { mobile_look(a, b, z); }
+J(void, wheel)(JNIEnv*, jclass, jint d) { mobile_wheel(d); }
+J(void, tap)(JNIEnv*, jclass, jfloat x, jfloat y) { mobile_tap(x, y); }
+J(jstring, forms)(JNIEnv* e, jclass) { TouchState s; mobile_state(&s); std::string o; for (int k = 0; k < s.nt; k++) o += (k ? "\n" : "") + std::string(s.tname[k]); return e->NewStringUTF(o.c_str()); }
+J(jboolean, face)(JNIEnv* e, jclass, jint id, jintArray px, jint n) {
+    std::vector<uint32_t> b((size_t)n * n); if (!mobile_face(id, b.data(), n)) return false; for (auto& p : b) p = (p & 0xFF00FF00u) | (p & 0xFF) << 16 | (p >> 16 & 0xFF);   // ARGB
+    e->SetIntArrayRegion(px, 0, n * n, (const jint*)b.data()); return true;
+}
+// 0 context, 1 phase, 2 marks, 3 techniques, 4.. (action, cost, locked) x 6, 22 pictured buttons, 23.. their actions, 47 language, 48 transformations, 49.. (action, cost, available, portrait) x 10; f: their places
+J(void, state)(JNIEnv* e, jclass, jintArray i, jfloatArray f) {
+    TouchState s; mobile_state(&s); jint v[96] = {s.ctx, s.phase, s.flags, s.n}; for (int k = 0; k < 6; k++) { v[4 + k * 3] = s.row[k]; v[5 + k * 3] = s.cost[k]; v[6 + k * 3] = s.lock[k]; }
+    v[22] = s.ng; v[47] = s.lang; for (int k = 0; k < 24; k++) v[23 + k] = s.g[k]; v[48] = s.nt; v[90] = (jint)(s.fit * 10000); for (int k = 0; k < 10; k++) { v[49 + k * 4] = s.tr[k]; v[50 + k * 4] = s.tcost[k]; v[51 + k * 4] = s.tok[k]; v[52 + k * 4] = s.tface[k]; } e->SetIntArrayRegion(i, 0, 96, v); e->SetFloatArrayRegion(f, 0, 96, &s.gr[0][0]);
+}
+J(jstring, names)(JNIEnv* e, jclass) { TouchState s; mobile_state(&s); std::string o; for (int k = 0; k < s.n; k++) o += (k ? "\n" : "") + std::string(s.name[k]); return e->NewStringUTF(o.c_str()); }
 J(void, away)(JNIEnv*, jclass, jboolean on) { mobile_away(on); }
 J(void, mute)(JNIEnv*, jclass, jboolean on) { psp_sound_mute(on); }
 J(void, quit)(JNIEnv*, jclass) { mobile_quit(); }
