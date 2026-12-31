@@ -1,7 +1,5 @@
 #include "psp.h"
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "platform/platform.h"
 #include "perf.h"
 #include "patches/all.h"
 #include "gpu/gl.h"
@@ -610,7 +608,7 @@ struct Fmt { int tc, col, nrm, pos, wt, idx, nw, nm, through, stride, o_wt, o_tc
 
 static int align(int v, int a) { return (v + a - 1) & ~(a - 1); }
 
-static Fmt format(uint32_t vt) {
+static Fmt format_make(uint32_t vt) {
     Fmt f;
     f.tc = vt & 3; f.col = (vt >> 2) & 7; f.nrm = (vt >> 5) & 3; f.pos = (vt >> 7) & 3;
     f.wt = (vt >> 9) & 3; f.idx = (vt >> 11) & 3; f.nw = ((vt >> 14) & 7) + 1; f.nm = ((vt >> 18) & 3) + 1;
@@ -625,6 +623,10 @@ static Fmt format(uint32_t vt) {
     if (f.pos) { o = align(o, tam[f.pos]); f.o_pos = o; o += tam[f.pos] * 3; amax = tam[f.pos] > amax ? tam[f.pos] : amax; }
     f.stride = align(o, amax);
     return f;
+}
+static const Fmt& format(uint32_t vt) {   // a frame asks for the same few formats thousands of times
+    struct E { uint32_t vt = 0xFFFFFFFFu; Fmt f; }; static thread_local E m[64];
+    vt &= 0xFFFFFF; E& e = m[(vt ^ vt >> 7 ^ vt >> 14) & 63]; if (e.vt != vt) { e.f = format_make(vt); e.vt = vt; } return e.f;
 }
 
 static inline float f32(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }
@@ -2591,6 +2593,7 @@ struct Job {
     float vi[12], eye[3]; uint8_t sv, wsf;   // wsf: a BT3 water surface triangle (surf_draw), for the water mask
     int ag = -1;   // per-prim sums computed by the vertex workers (gv_agv)
     int gr = -1;   // GPU resident draw: its prim in gr_pt
+    uint32_t gk = 0;   // which mesh it is, the same every frame (motion data)
 };
 static int surf_now = 0;   // BT3 animated surface being drawn: 1 = water plane, 2 = another one (waterfall, mist)
 
@@ -3647,11 +3650,18 @@ static float pk_lum = -1.0f;
 void psp_gpu_kinds(int* tex, int* flat, int* clr, uint64_t* n, float* lum) { *tex = pk_l[0]; *flat = pk_l[1]; *clr = pk_l[2]; *n = pk_n; *lum = pk_lum; }
 
 static int fit_var = -1;
+#ifndef _WIN32
+int (*psp_tex_page)(const uint8_t*) = nullptr;
+bool psp_touch_want();
+void psp_touch_quad(uint32_t tex, const float* uv, const float* xy);
+void icons_touch(int page, const float* uv, const float* xy);
+#endif
 static bool fit_2d_on() {
     if (fit_var < 0) { const char* e = getenv("TTT_2D"); fit_var = e ? atoi(e) : 1; }
     return fit_var != 0;
 }
 
+float psp_fit_x() { return fit_2d_on() ? asp_x : 1.0f; }
 // a 2D overlay covering the whole 480x272 screen (fades, attack darkening) keeps covering the widened window
 static bool full_screen_2d(const Fmt& fm, int n) {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
@@ -4351,8 +4361,7 @@ void psp_gpu_olbox_toggle() {
     atb_var = atb_on() ? 0 : 1;
     printf("gpu: carga sola sin copia y en caja %s (Pausa)\n", atb_var ? "encendida" : "apagada"); fflush(stdout);
 }
-#ifdef _WIN32
-#include <cpuid.h>
+#ifdef TTT_GL
 static const int GV_MAXCH = 16;
 struct GvJob {
     VtxC C; Fmt fm; const uint32_t* adr; VtxGL* ov; GvX* ox; float* sk;
@@ -4441,7 +4450,7 @@ static void gv_worker() {
                 P->sleepers++;
                 P->cv.wait(lk, [&] { return P->gen.load() != seen; });
                 P->sleepers--;
-            } else _mm_pause();
+            } else plat_pause();
         }
         seen = g;
         int c;
@@ -4452,8 +4461,7 @@ static bool gv_mt_init() {
     if (gv_mt_ready >= 0) return gv_mt_ready > 0;
     gv_mt_ready = 0;
     char brand[49] = {0};
-    unsigned r[4];
-    for (unsigned i = 0; i < 3; i++) { __get_cpuid(0x80000002 + i, &r[0], &r[1], &r[2], &r[3]); memcpy(brand + 16 * i, r, 16); }
+    plat_cpu_name(brand);
     unsigned hc = std::thread::hardware_concurrency();
     int total = hc >= 8 ? 4 : hc >= 4 ? 3 : hc >= 2 ? 2 : 1;
     const char* e = getenv("TTT_GPU_MT_N");
@@ -4484,7 +4492,7 @@ static void gv_mt_dispatch(int nch) {
     int c;
     while (gv_claim(g, &c)) { gv_run_fn(c); P->done.fetch_add(1); }
     uint64_t w0 = perf_clock();
-    for (int sp = 0; P->done.load() < (uint32_t)nch; sp++) { if (sp < 2000) _mm_pause(); else std::this_thread::yield(); }
+    for (int sp = 0; P->done.load() < (uint32_t)nch; sp++) { if (sp < 2000) plat_pause(); else std::this_thread::yield(); }
     uint64_t t1 = perf_clock();
     gv_mt_t[0] += w0 - t0; gv_mt_t[1] += t1 - w0;
     gv_mt_active.store(0);
@@ -4605,7 +4613,7 @@ static void gv_aworker() {
     uint64_t t0 = perf_clock();
     for (;;) {
         while (gv_take()) t0 = perf_clock();
-        if (perf_clock() - t0 < 150000) { _mm_pause(); continue; }
+        if (perf_clock() - t0 < 150000) { plat_pause(); continue; }
         std::unique_lock<std::mutex> lk(*gv_am);
         gv_slp++;
         gv_acv->wait(lk, [] { return gv_clm.load() < gv_pub.load(); });
@@ -4645,7 +4653,7 @@ static void gv_defer_run() {
     uint64_t t0 = perf_clock();
     uint32_t mine = 0;
     while (gv_clm.load() < gv_dqn) if (gv_take() == 2) mine++;
-    for (int sp = 0; gv_dn.load(std::memory_order_acquire) < gv_dqn; sp++) { if (sp < 4000) _mm_pause(); else std::this_thread::yield(); }
+    for (int sp = 0; gv_dn.load(std::memory_order_acquire) < gv_dqn; sp++) { if (sp < 4000) plat_pause(); else std::this_thread::yield(); }
     uint64_t t1 = perf_clock();
     gc_st[gc_mode()][7] += t1 - t0;
     uint32_t tot = 0;
@@ -4910,7 +4918,7 @@ static void gv_consts(float* A, float* B, int& x0, int& y0, int& x1, int& y1, in
     if (ok) { last = k; memcpy(lA, nA, sizeof(lA)); memcpy(lB, nB, sizeof(lB)); memcpy(lb, nb, sizeof(lb)); have = true; }
 }
 static bool gq_chk() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_GV_FASTQ_CHECK"); v = e && *e == '1'; } return v > 0; }
-#ifdef _WIN32
+#ifdef TTT_GL
 // GPU resident skinned draws (TTT_GPU_RES=1): each draw (vertex and index buffer, type, count) is decoded once and kept on the GPU;
 // per frame only its content signature, constants and local indices; TTT_GPU_RES_CHECK=1 compares 6 flushes with the CPU path
 static int gr_var = -1, gr_chk_var = -1;
@@ -5184,7 +5192,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     if (gr_ok == 0 || !gr_gl()) { gr_rj[3]++; return false; }
     if (tt && (!toon_grp || !toon_last_hdr)) { gr_rj[6]++; return false; }
     uint64_t t0 = perf_clock();
-    if (gr_np >= gr_pcap) { gr_rj[4]++; return false; }
+    if (gr_full()) { gr_rj[4]++; return false; }
     uint32_t va = v_addr, ia = fm.idx ? i_addr : 0, vt = R[0x12] & 0xFFFFFF;
     uint64_t key = ((uint64_t)va << 32 | ia) * 0x9E3779B97F4A7C15ull ^ ((uint64_t)vt << 20 | (uint64_t)n << 3 | (uint64_t)type);
     auto it = gr_draws.find(key);
@@ -5353,7 +5361,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
     t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)(surf_now == 1); t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = g->slot * 2u + 1u;
     t.st_tex = tex_state_index(e);
     t.gr = (int)pi;
     t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
@@ -5370,7 +5378,7 @@ static bool gr_try(const Fmt& fm, int type, int n, TexState& e, float sw, float 
 #endif
 static int mg_var = -1;
 static uint64_t mg_n[10], mg_rs[21], mg_br[257], mg_tc[4], mg_b12[5];   // groups, prims, vertices, cycles, prims by the list, refused state, changing content, refused build, skipped, one-prim groups
-#ifdef _WIN32
+#ifdef TTT_GL
 int psp_ge_map_scope();
 uint32_t psp_ge_stop();
 int psp_ge_stack(const uint32_t** st, int* map_sp);
@@ -5502,7 +5510,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     uint64_t t0 = perf_clock();
     uint32_t pc0 = cur_prim_addr;
     mg_pc.clear(); mg_i = 0;
-    if (gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap || n < 3 || fm.idx == 3 || type < 3 || type > 5) { mg_n[5]++; return false; }
+    if (gr_ok == 0 || !gr_gl() || gr_full() || n < 3 || fm.idx == 3 || type < 3 || type > 5) { mg_n[5]++; return false; }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
     if (gr_cnow) { mg_n[5]++; return false; }
     mg_sub.clear();
@@ -5637,7 +5645,7 @@ static bool gr_try_map(const Fmt& fm, int type, int n, TexState& e, float sw, fl
     t.tint = 0; t.kai = 0; t.grp = 0; t.tp = 0; t.who = 0; t.aura = (uint8_t)toon_aura; t.face = 0;
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = 0; t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = g->slot * 2u + 1u;
     t.st_tex = tex_state_index(e);
     t.gr = (int)pi;
     t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
@@ -5664,7 +5672,7 @@ static bool mg_skip(uint32_t) { return false; }
 #endif
 static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     gv_why_last = 8;
-#ifdef _WIN32
+#ifdef TTT_GL
     gv_n[0]++;
     if (!gv_on()) return false;
     static int gskin = -1;
@@ -5975,7 +5983,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
     t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)(surf_now == 1); t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)nv; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)nv; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = v_addr * 2u;
     t.st_tex = tex_state_index(e);
     qt(7);
     uint64_t gq7 = perf_clock();
@@ -6008,7 +6016,7 @@ static bool gv_prim(const Fmt& fm, int type, int n, bool texture) {
 static void gv_report() {
     static int frames = 0, lines = 0;
     if (lines >= 60) return;
-#ifdef _WIN32
+#ifdef TTT_GL
     if (gv_rep_reset) {
         gv_rep_reset = false; frames = 0; gv_draws = 0;
         for (auto& x : gv_n) x = 0;
@@ -6023,7 +6031,7 @@ static void gv_report() {
     }
 #endif
     if (++frames < 300) return;
-#ifdef _WIN32
+#ifdef TTT_GL
     double d = frames;
     printf("vtx: GPU %s | prims 3D %.0f, por GPU %.0f (fuera por caja %.0f, descartadas %.0f) | vertices %.0f, triangulos %.0f, dibujos %.0f por cuadro | vertices al camino viejo: piel %.0f, cara trasera %.0f, plano %.0f, cel %.0f, suave %.0f, agua %.0f, menus %.0f, otros %.0f\n",
            gv_on() ? "si" : "no", gv_n[0] / d, gv_n[1] / d + gv_n[5] / d, gv_n[5] / d, gv_n[4] / d, gv_n[2] / d, gv_n[3] / d, gv_draws / d,
@@ -6106,7 +6114,7 @@ static void gv_report() {
     for (auto& x : gv_n) x = 0;
     for (auto& x : gv_old) x = 0;
     for (auto& x : gv_t) x = 0;
-#ifdef _WIN32
+#ifdef TTT_GL
     for (auto& x : gv_mt_n) x = 0;
     for (auto& x : gv_mt_t) x = 0;
     for (auto& x : gv_p) x = 0;
@@ -6138,7 +6146,9 @@ static int pm_mode() {
 }
 static bool pm_check() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_PART_MEMO_CHECK"); v = e && *e ? atoi(e) : 0; } return v > 0; }
 
+volatile int psp_skip_draw = 0, psp_skipped = 0;
 static void primitive_one(uint32_t arg) {
+    if (psp_skip_draw) { psp_skipped = 1; const Fmt fm = format(R[0x12]); if (!fm.idx) v_addr += (arg & 0xFFFF) * fm.stride; return; }
     PERF_N(PC_PRIM, 1);
     uint64_t pq0 = cp_on() ? perf_clock() : 0, pqt = pq0;
     const int pmm = pm_mode();
@@ -6362,6 +6372,17 @@ static void primitive_one(uint32_t arg) {
     view2d_on = !d3 && split_now && !split_hud && !hud_code && !(n >= 2 && n <= 4096 && full_screen_2d(fm, n));
     touch2d = !d3 && (corr2d || ke2 != 1.0f || (hud_code && (split_now || (hud_code & 7) == 7)) || view2d_on);
     }
+#ifndef _WIN32
+    if (!d3 && !cleared && n >= 2 && n <= 512 && (type == 6 || type == 3 || (type >= 4 && n == 4)) && psp_touch_want()) {   // button pictures: where the player can tap
+        const Tex t = texture ? tex() : Tex{}; const int pg = !texture || !psp_tex_page || vram_ok(t.dir) || !t.dir ? -1 : psp_tex_page(psp_p(t.dir)), k = type == 6 ? 2 : type == 3 ? 6 : 4;
+        for (int i = 0; i + k <= n; i += k) {
+            float u[4] = {1e9f, 1e9f, -1e9f, -1e9f}, q[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            for (int j = 0; j < k; j++) { Vert v = read_vert(fm, vert_addr(fm, i + j)); if (touch2d) fit_2d(v, corr2d, 1.0f); u[0] = std::fmin(u[0], v.u); u[1] = std::fmin(u[1], v.v); u[2] = std::fmax(u[2], v.u); u[3] = std::fmax(u[3], v.v); q[0] = std::fmin(q[0], v.x / 480.0f); q[1] = std::fmin(q[1], v.y / 272.0f); q[2] = std::fmax(q[2], v.x / 480.0f); q[3] = std::fmax(q[3], v.y / 272.0f); }
+            if (pg >= 0) icons_touch(pg, u, q);
+            psp_touch_quad(texture ? t.dir : 0, u, q);
+        }
+    }
+#endif
     if (type == 6) {
         for (int i = 0; i + 1 < n; i += 2) {
             Vert va = read_vert(fm, vert_addr(fm, i)), vb = read_vert(fm, vert_addr(fm, i + 1));
@@ -6951,7 +6972,7 @@ static void ptcl_upto(int key);
 static void surf_draw(const LyBlk& b, uint32_t scr, uint32_t scr_end) {
     if (!b.ok(0, 32) || memcmp(b.p, "BSRF", 4)) return;
     uint32_t nm = b.u(4), nt = b.u(8), total = b.u(24);
-    if (!nm || nm > 4096 || !nt || nt > 32 || !total) return;
+    if (!nm || nm > 4096 || nt > 32 || !total) return;
     float wy = b.f(12);
     bool hw = b.u(16) != 0;
     size_t mt = 32 + 8 * (size_t)nt;
@@ -8283,7 +8304,7 @@ static void gcf_tick() {
     else if (!scale_auto) {
         scale_var = -1;
         psp_scale();
-#ifdef _WIN32
+#ifdef TTT_GL
         if (gl) psp_scale_refine((const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER));
 #endif
     }
@@ -8405,7 +8426,7 @@ static void print_mat(const char* name, const float* m, int n) {
     printf("\n");
 }
 
-#ifdef _WIN32
+#ifdef TTT_GL
 bool psp_gpu_ab_more() { bool m = grc_more; grc_more = false; return m; }
 #else
 bool psp_gpu_ab_more() { return false; }
@@ -8423,7 +8444,7 @@ void psp_gpu_capture(uint32_t dir, int width, int fmt) {
     char nombre[64];
     snprintf(nombre, sizeof(nombre), "captura_%02d.png", captures);
     save_png(nombre, px.data(), aw, ah);
-#ifdef _WIN32
+#ifdef TTT_GL
     static int ab_env = -1; if (ab_env < 0) { const char* e = getenv("TTT_CEL_AB"); ab_env = e && *e == '1'; }
     if (ab_env && !grc_ab && grc_on()) grc_ab = 1;   // with TTT_CEL_AB=1 every F9 is a pair: GPU then CPU on the next frame
     if (grc_ab == 1) { grc_off = true; grc_ab = 2; grc_more = true; printf("cel_ab: %s con la ruta GPU\n", nombre); fflush(stdout); }
@@ -8704,7 +8725,7 @@ static void nf_check(uint32_t ent, const NfMdl* M, uint32_t arg) {   // the prim
         }
     }
 }
-#ifdef _WIN32
+#ifdef TTT_GL
 // native groups: every PRIM of a state run (no state word between them) drawn as ONE resident draw; vertices keep global bone
 // matrix ids (submesh bone j -> matrices 2 id, 2 id + 1) and the shader reads the fighter's bone table once per body
 struct NfRun { const NfMdl* M = nullptr; uint32_t ent = 0; std::vector<int> sub; std::vector<uint8_t> ty; std::vector<int16_t> sl; };   // sl: per submesh the 8 GE slots as global matrix ids (slots it does not load keep the previous ones)
@@ -8827,7 +8848,7 @@ static bool nf_cel_on() { if (nf_cel_var < 0) { const char* ev = getenv("TTT_NF_
 static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool tf_, bool tt) {
     nf_grp_hit = true;
     const NfMdl* Mp = nf_run.M;
-    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_np >= gr_pcap) { nf_g[8]++; return false; }
+    if (!Mp || surf_now || (R[0xC0] & 3) == 2 || gr_ok == 0 || !gr_gl() || gr_full()) { nf_g[8]++; return false; }
     if (!gr_np) gr_cnow = gr_chk_var > 0 && gr_cn < 6 && sc_frame >= gr_cnext;
     if (gr_cnow) { nf_g[9]++; return false; }
     if (tt) {
@@ -8959,7 +8980,7 @@ static bool gr_try_grp(TexState& e, float sw, float sh, float tw, float th, bool
     t.tint = tt ? toon_tint : 0; t.kai = tf_ ? toon_kai : 0; t.grp = tt ? toon_grp : 0; t.tp = tt ? toon_tp : 0; t.who = (uint8_t)(tt || tf_ ? toon_who : 0); t.aura = (uint8_t)toon_aura; t.face = (uint8_t)(tt ? toon_face : 0);
     t.d3 = 1; t.vh = view_hash; memcpy(t.up, view_up, sizeof(t.up));
     memcpy(t.vi, view_inv, sizeof(t.vi)); memcpy(t.eye, proj_eye, sizeof(t.eye)); t.sv = (uint8_t)split_now; t.wsf = (uint8_t)(surf_now == 1); t.back = (uint8_t)ef_now;
-    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni;
+    t.x0 = (int)base; t.x1 = (int)g->nu; t.y0 = (int)ib; t.y1 = (int)ni; t.gk = g->slot * 2u + 1u;
     t.st_tex = tex_state_index(e);
     t.gr = (int)pi;
     t.ag = (int)gv_agv.size(); gv_agv.push_back(a);
@@ -9028,7 +9049,7 @@ uint32_t psp_c6_ent = 0; int psp_c6_calls = 0; uint32_t psp_sup_ent = 0; int psp
 int psp_gpu_fig_body(uint32_t pc0, uint32_t stop, uint32_t* gbase, uint32_t* words, uint32_t ent) {
     if (ent && ent == psp_c6_ent) psp_c6_calls++;
     if (ent && ent == psp_sup_ent) psp_sup_calls++;
-#ifdef _WIN32
+#ifdef TTT_GL
     if (nf_mode() <= 0) return 0;
     static int lg = -1;
     if (lg < 0) { const char* e = getenv("TTT_LIGHT_LOG"); lg = e && *e == '1'; }

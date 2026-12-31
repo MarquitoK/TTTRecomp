@@ -102,6 +102,18 @@ static struct GenProfInit { GenProfInit() {
 static void hang_stacks() {}
 #endif
 
+#ifdef _WIN32
+static const int HANG_S = 8, STILL_S = 30;
+static bool asleep() { return false; }
+#else
+#ifdef TTT_LINUX
+static const int HANG_S = 100000, STILL_S = 100000;   // the test build draws with the processor
+#else
+static const int HANG_S = 40, STILL_S = 60;   // a phone may take long with its first shaders
+#endif
+bool psp_window_asleep();
+static bool asleep() { return psp_window_asleep(); }
+#endif
 static bool with_window = false;
 static long cuadros = 0;
 bool psp_window_rate_requested();
@@ -123,6 +135,12 @@ void psp_window_lat(int type, int thr);
 void psp_census_report();
 void psp_jalr_census_report(long cuadros);
 void psp_fn_census_report(long cuadros);
+#ifdef __ANDROID__
+void mobile_end();
+static void app_end() { mobile_end(); }
+#else
+static void app_end() {}
+#endif
 static const char* end_reason = "desconocido";
 static std::atomic<bool> report_done{false};
 static void report();
@@ -141,15 +159,16 @@ static void watcher_external(int seconds_n) {
         int idle = 0, still = 0;   // still: seconds without frames whatever the reason (a read or a pause that never ends)
         while (true) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
+            if (asleep()) { idle = still = 0; last = cuadros; continue; }
             if (cuadros == last) still++; else still = 0;
             if (watchdog_pause.load() && !disc_reading.load()) still = 0;   // a port window holding the game is not a hang
             if (psp_window_report_requested()) { psp_census_report(); end_reason = still >= 2 ? "colgado: informe con F12 sin cuadros" : "informe pedido con F12"; break; }
-            if (still >= 30 && !(watchdog_pause.load() && !disc_reading.load())) {
+            if (still >= STILL_S && !(watchdog_pause.load() && !disc_reading.load())) {
                 end_reason = disc_reading.load() ? "colgado: 30 s sin cuadros con una lectura de disco en curso" : "colgado: 30 s sin cuadros";
                 break;
             }
             if (watchdog_pause.load() || disc_reading.load()) { idle = watchdog_pause.load() ? -22 : 0; last = cuadros; continue; }   // the first frame after a window closes may rebuild textures: 30 s for it
-            if (cuadros == last) { if (++idle >= 8) { end_reason = "colgado: 8 s sin cuadros nuevos"; break; } }
+            if (cuadros == last) { if (++idle >= HANG_S) { end_reason = "colgado: 8 s sin cuadros nuevos"; break; } }
             else { idle = 0; last = cuadros; }
         }
     }
@@ -158,6 +177,7 @@ static void watcher_external(int seconds_n) {
         if (strncmp(end_reason, "colgado", 7) == 0) hang_stacks();
         report();
         fflush(stdout);
+        app_end();
         _Exit(0);
     }
 }
@@ -166,7 +186,7 @@ static void fatal_error(int next) {
     end_reason = next == 11 ? "FALLO GRAVE: violacion de segmento" : "FALLO GRAVE";
     printf("\nFALLO GRAVE (senal %d) en el hilo %d, ultima importacion %s\n", next, psp_thread_current(),
            last_hle >= 0 ? psp_import_name(last_hle) : "ninguna");
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
     void* stack[40];
     int n = backtrace(stack, 40);
     fflush(stdout);
@@ -174,6 +194,7 @@ static void fatal_error(int next) {
 #endif
     if (!report_done.exchange(true)) report();
     fflush(stdout);
+    app_end();
     _Exit(3);
 }
 

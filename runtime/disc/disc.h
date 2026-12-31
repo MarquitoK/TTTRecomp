@@ -3910,6 +3910,9 @@ static uint32_t tn_variant(uint32_t id);
 static bool tn_serve(uint32_t id, int* w, int* h, const uint32_t** px);
 static uint32_t mi_variant(uint32_t id);
 static bool mi_serve(uint32_t id, int* w, int* h, const uint32_t** px);
+#ifndef _WIN32
+static bool tt_serve(uint32_t id, int* w, int* h, const uint32_t** px);
+#endif
 static uint32_t tex_variant(const uint8_t* d) {
     uint32_t id, chk;
     if (memcmp(d, TEX_MARKER, 8)) return 0;
@@ -3921,6 +3924,13 @@ static uint32_t tex_variant(const uint8_t* d) {
     return (pg >= 0 ? icons_epoch(pg) : 0) ^ rov_variant(id) ^ tw_variant(id) ^ rq_variant(id) ^ mq_variant(id) ^ tn_variant(id) ^ mi_variant(id) ^ (patch_tex_idkey ? id * 0x9E3779B1u : 0);
 }
 
+#ifndef _WIN32
+static int tex_page(const uint8_t* d) {   // page of button pictures of a texture, -1 if it has none
+    uint32_t id, chk; if (memcmp(d, TEX_MARKER, 8)) return -1;
+    memcpy(&id, d + 8, 4); memcpy(&chk, d + 12, 4);
+    return chk != ~id || !id || id > tex_reg.size() ? -1 : tex_icon_page(tex_reg[id - 1]);
+}
+#endif
 extern uint32_t psp_tex_force;
 // texture id of the material's own image for the container that holds the texture at d (0 = use the texture itself)
 static uint32_t tex_mat_id(const uint8_t* d, int mat) {
@@ -3986,8 +3996,11 @@ static bool tex_png_buscar(const uint8_t* d, uint32_t dir, uint32_t cdir, int gw
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && mq_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // generated map renders
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && tn_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // names as text
     { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (!psp_tex_force && mi_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; } }   // BT3 main menu icons
-    int page = tex_icon_page(*t);
-    if (page >= 0) icons_compose(page, id, t->width0, t->height0, t->w, t->h, t->px.data(), t->psp, &tw, &th, &tpx);
+    int page = tex_icon_page(*t); bool tap_ = false;
+#ifndef _WIN32
+    { int sw = 0, sh = 0; const uint32_t* spx = nullptr; if (page >= 0 && !psp_tex_force && tt_serve(id, &sw, &sh, &spx)) { tw = sw; th = sh; tpx = spx; tap_ = true; } }   // title: touch the screen
+#endif
+    if (page >= 0 && !tap_) icons_compose(page, id, t->width0, t->height0, t->w, t->h, t->px.data(), t->psp, &tw, &th, &tpx);
     // the texel space the GE declares can be larger than the game image (non power of two sizes):
     // the png goes top left and the edge is replicated, which the hardware never samples
     // if the GE declares less than the image (the model carries its own size), the whole png covers the declared area
@@ -6642,6 +6655,9 @@ static void disc_index_rebuild() {
 
 extern bool (*psp_tex_png)(const uint8_t*, uint32_t, uint32_t, int, int, int, int, int, int*, int*, const uint32_t**);
 extern uint32_t (*psp_tex_variant)(const uint8_t*);
+#ifndef _WIN32
+extern int (*psp_tex_page)(const uint8_t*);
+#endif
 extern uint32_t (*psp_tex_matid)(const uint8_t*, int);
 extern uint32_t (*psp_tex_dmg1)(const uint8_t*, uint32_t);
 
@@ -7936,7 +7952,11 @@ static bool disc_init() {
     if (tex_fit < 0) { const char* t = getenv("TTT_TEX_FIT"); tex_fit = t ? atoi(t) : 1; }
     if (const char* t = getenv("TTT_AT3")) at3_enabled = atoi(t);
     if (const char* t = getenv("TTT_AT3_LOG")) at3_log = atoi(t);
-    if (tex_enabled) { psp_tex_png = tex_png_buscar; psp_tex_variant = tex_variant; psp_tex_matid = tex_mat_id; psp_tex_dmg1 = tex_dmg1_id; }
+    if (tex_enabled) { psp_tex_png = tex_png_buscar; psp_tex_variant = tex_variant;
+#ifndef _WIN32
+        psp_tex_page = tex_page;
+#endif
+        psp_tex_matid = tex_mat_id; psp_tex_dmg1 = tex_dmg1_id; }
     std::string manifest = disc_dir + "/manifiesto.txt";
     FILE* f = fopen(manifest.c_str(), "r");
     if (!f) return false;
@@ -8570,6 +8590,7 @@ static void disc_verify(uint64_t pos, const uint8_t* dst, uint32_t n) {
 #include "disc/reload.h"
 #include "disc/renders.h"
 #include "disc/text_names.h"
+#include "disc/title_tap.h"
 #include "disc/menu_icons.h"
 
 // settings overlay (ui/overlay.h): a texture of a game pak (found by its file name) as RGBA, and text with the app's fonts.

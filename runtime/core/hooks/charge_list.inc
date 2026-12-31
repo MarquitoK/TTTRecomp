@@ -1,5 +1,7 @@
 // Sparking Zero style charge list (item 17): a copy of the technique window class loading AGS 280 / RHG 130
 #include <map>
+#include "input/touch_rows.h"
+int input_touch_on();
 int input_charge_held();
 int input_wheel_on();
 static void tw_tick(const Ctx& c, uint32_t f);
@@ -33,7 +35,7 @@ static uint32_t cl_str(int k) { return cl_mem + 0x20 * k; }   // 0..5 keys, 6..1
 static const int CP_AGS = 296, CP_RHG = 297, CP_N = 12, CP_KI_BAR = 20000;
 static uint32_t cp_hand = 0xFFFFFFFFu, cp_hold = 0;
 static int cp_w[CP_N], cp_h[CP_N], cp_ns = 0, cp_dw = 12, cp_dh = 16;
-static int cl_rec[6], cl_type[6], cl_cost[6];   // type 0 skill (units), 1 attack (ki), 2 ultimate (no cost)
+static int cl_rec[6], cl_type[6], cl_cost[6], cl_rk[6];   // type 0 skill (units), 1 attack (ki), 2 ultimate (no cost)
 static bool cl_lock[6];
 static float cl_m0 = 0, cl_m1 = 0, cl_kl[6], cl_nl[6], cl_nr[6];   // drawn text extents per row (screen x), measured from the font vertices
 
@@ -154,7 +156,7 @@ static void cl_fill(const Ctx& c, uint32_t o) {
     std::stable_sort(v, v + nv, [](const R& a, const R& b) { return a.kind < b.kind; });
     static int logs = 0;
     for (int r = 0; r < nv; r++) {
-        cl_name[r] = v[r].n; cl_key[r] = v[r].k; cl_rec[r] = v[r].i;
+        cl_name[r] = v[r].n; cl_key[r] = v[r].k; cl_rec[r] = v[r].i; cl_rk[r] = v[r].kind;
         cl_type[r] = v[r].kind <= 2 ? 0 : v[r].kind <= 5 ? 1 : 2;
         if (logs < 40) {
             char a[256], b[256];
@@ -290,6 +292,27 @@ static bool cl_mate(uint32_t f) {
         if (g != f && psp_l32(g + 0xC) && psp_l32(g + 4) == psp_l32(f + 4) && (int)psp_l32(g + 0x1A38) > 0) return true;
     }
     return false;
+}
+// screen controls: the same rows feed the techniques fan of the app, also with a partner (where the list is not drawn)
+static void tc_tick(const Ctx& c, uint32_t o, uint32_t f) {
+    TouchRows& t = psp_touch_rows; static int n = 0; static uint32_t lf = 0;
+    if (!input_touch_on() || !f) { t.n = 0; return; }
+    static unsigned cn = 0; if (!(cn++ % 3)) { const uint32_t act = psp_l32(f + 0x984); static int k = 0; k = act >= 0x49u && act <= 0xBBu && hud_guest(c, 0x0899881Cu, psp_l32(f + 0x2C)) != 0 ? 3 : k ? k - 1 : 0; t.combo = k > 0; }   // blows of his own going on: ki blast is one more
+    const uint32_t tb = psp_l32(0x08A7DBC8u), b = tb ? psp_l32(tb + 4) : 0; const int m = tb ? (int)psp_l32(tb) : 0; int foes = 0;
+    for (int i = 0; i < m && i < 8 && b; i++) { const uint32_t g = b + 0x1A90u * i; if (psp_l32(g + 0xC) && psp_l32(g + 4) != psp_l32(f + 4) && (int)psp_l32(g + 0x1A38) > 0) foes++; }
+    t.foes = foes; t.mate = cl_mate(f); t.vb = psp_l32(0x08A78E14u);
+    if (f == lf && n++ % (input_charge_held() ? 4 : 20)) return;
+    const bool nw = f != lf || !cl_f; lf = f;
+    if (nw || !(n % 60)) cl_fill(c, o);
+    if (!cl_f) { t.n = 0; return; }
+    cl_costs(c); const bool spk = cl_spark(); int k = 0;
+    for (int r = 0; r < 6; r++) {
+        if (cl_rec[r] < 0 || cl_rk[r] > 5) continue;
+        t.kind[k] = cl_rk[r]; t.cost[k] = cl_cost[r]; t.lock[k] = cl_type[r] == 2 ? !spk : cl_lock[r];
+        int q = 0; for (int i = 0; cl_name[r] && i < 48 && q < 60; i++) { const uint16_t ch = psp_l16(cl_name[r] + 2 * i); if (!ch) break; if (ch < 0x80) t.name[k][q++] = (char)ch; else if (ch < 0x100) { t.name[k][q++] = (char)(0xC0 | ch >> 6); t.name[k][q++] = (char)(0x80 | (ch & 63)); } }
+        t.name[k][q] = 0; k++;
+    }
+    t.n = k;
 }
 static bool cl_want() {
     if (!input_charge_held() || psp_input_context() != 1 || psp_input_clash() || !cl_phase_ok()) return false;
@@ -671,14 +694,14 @@ static bool cl_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     }
     if (dir == 0x089F1F28u) {                 // update: open while charging, close on release or when a technique starts
         uint32_t f = cl_fighter(c);
-        tw_tick(c, f);
+        tw_tick(c, f); tc_tick(c, o, f);
         int sp = (int)hud_guest(c, 0x08998BE4u, hud_guest(c, 0x0885862Cu, 0));
         if (sp >= 0) cl_block = true;
         if (!input_charge_held()) cl_block = false;
         bool mate = cl_mate(f);
         static int ml = -1, mlogs = 0;
         if ((int)mate != ml && mlogs++ < 10) { ml = mate; printf("charge: lista %s\n", mate ? "oculta (J1 con companero)" : "disponible (J1 sin companero)"); }
-        bool want = cl_list_on && !cl_split && !cl_block && !mate && cl_free(f) && cl_want();
+        bool want = cl_list_on && !cl_split && !input_touch_on() && !cl_block && !mate && cl_free(f) && cl_want();
         uint32_t hold = psp_l32(o + 0x6C);
         if (hold) { FReg st; st.f = (float)((int)hud_guest(c, 0x08837A0Cu, 0) * CL_SPEED); psp_s32(hold + 0x10, st.u); }
         int st = (int)psp_l32(o + 0x48), rq = (int)psp_l32(o + 0x50), eff = rq != -1 ? rq : st;

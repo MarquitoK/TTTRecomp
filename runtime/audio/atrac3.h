@@ -37,6 +37,10 @@ struct At3Bits {
     const uint8_t* d; int bits, pos;
     unsigned leer(int n) {
         unsigned v = 0;
+        if (n > 0 && n <= 24 && pos >= 0 && pos + 32 <= bits) {
+            const uint8_t* q = d + (pos >> 3); const uint32_t w = (uint32_t)q[0] << 24 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 8 | q[3];
+            v = (w << (pos & 7)) >> (32 - n); pos += n; return v;
+        }
         for (int i = 0; i < n; i++) {
             int b = (pos < bits) ? ((d[pos >> 3] >> (7 - (pos & 7))) & 1) : 0;
             v = (v << 1) | (unsigned)b; pos++;
@@ -87,7 +91,7 @@ static float at3_ventana[AT3_MDCT];
 static float at3_sf[64];
 static float at3_qmf[48];
 static float at3_gan1[16], at3_gan2[31];
-static float* at3_cos = nullptr;
+static float at3_giro[128][2], at3_fft[64][2]; static uint8_t at3_orden[128];
 static int at3_tablas_hechas = 0;
 
 static void at3_tablas() {
@@ -116,10 +120,11 @@ static void at3_tablas() {
     for (int i = 0; i < 24; i++) at3_qmf[i] = at3_qmf[47 - i] = at3_qmf_mitad[i] * 2.0f;
     for (int i = 0; i < 16; i++) at3_gan1[i] = powf(2.0f, (float)(4 - i));
     for (int i = -15; i < 16; i++) at3_gan2[i + 15] = powf(2.0f, -1.0f / 8 * i);
-    at3_cos = new float[AT3_MDCT * 256];
-    for (int n = 0; n < AT3_MDCT; n++)
-        for (int k = 0; k < 256; k++)
-            at3_cos[n * 256 + k] = (float)(-cos(AT3_PI / 256.0 * (n + 128.5) * (k + 0.5)) / 32768.0);
+    for (int k = 0; k < 128; k++) {
+        const double g = -AT3_PI * (8 * k + 1) / 2048.0; at3_giro[k][0] = (float)cos(g); at3_giro[k][1] = (float)sin(g);
+        int v = 0; for (int j = 0; j < 7; j++) v |= (k >> j & 1) << (6 - j); at3_orden[k] = (uint8_t)v;
+    }
+    for (int k = 0; k < 64; k++) { const double g = -2.0 * AT3_PI * k / 128.0; at3_fft[k][0] = (float)cos(g); at3_fft[k][1] = (float)sin(g); }
 }
 
 static int at3_vlc_leer(At3Bits& b, int t) {
@@ -130,16 +135,27 @@ static int at3_vlc_leer(At3Bits& b, int t) {
     return at3_vlc[t][v][0];
 }
 
+// DCT-IV of 256 through a complex FFT of 128
 static void at3_imlt(const float* ent, float* sal, int impar) {
-    float e[256];
-    memcpy(e, ent, sizeof(e));
-    if (impar) for (int i = 0; i < 128; i++) { float t = e[i]; e[i] = e[255 - i]; e[255 - i] = t; }
-    for (int n = 0; n < AT3_MDCT; n++) {
-        const float* c = at3_cos + n * 256;
-        float s = 0;
-        for (int k = 0; k < 256; k++) s += e[k] * c[k];
-        sal[n] = s * at3_ventana[n];
+    float re[128], im[128], y[256];
+    for (int k = 0; k < 128; k++) {
+        const float a = impar ? ent[255 - 2 * k] : ent[2 * k], b = impar ? ent[2 * k] : ent[255 - 2 * k], c = at3_giro[k][0], s = at3_giro[k][1]; const int o = at3_orden[k];
+        re[o] = a * c - b * s; im[o] = a * s + b * c;
     }
+    for (int h = 1, st = 64; h < 128; h *= 2, st /= 2)
+        for (int i = 0; i < 128; i += 2 * h)
+            for (int j = 0; j < h; j++) {
+                const float c = at3_fft[j * st][0], s = at3_fft[j * st][1]; const int p = i + j, q = p + h;
+                const float x = re[q] * c - im[q] * s, z = re[q] * s + im[q] * c;
+                re[q] = re[p] - x; im[q] = im[p] - z; re[p] += x; im[p] += z;
+            }
+    for (int k = 0; k < 128; k++) {
+        const float c = at3_giro[k][0], s = at3_giro[k][1];
+        y[2 * k] = (re[k] * c - im[k] * s) * (1.0f / 32768.0f); y[255 - 2 * k] = -(re[k] * s + im[k] * c) * (1.0f / 32768.0f);
+    }
+    for (int n = 0; n < 128; n++) sal[n] = -y[n + 128] * at3_ventana[n];
+    for (int n = 128; n < 384; n++) sal[n] = y[383 - n] * at3_ventana[n];
+    for (int n = 384; n < 512; n++) sal[n] = y[n - 384] * at3_ventana[n];
 }
 
 static void at3_coefs(At3Bits& b, int sel, int clc, int* m, int n) {

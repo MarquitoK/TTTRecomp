@@ -1211,6 +1211,14 @@ bool psp_sel_mid(int menu, std::vector<uint32_t>& px, int* w, int* h) {
     px = o->px; *w = o->w; *h = o->h;
     return true;
 }
+// screen controls: the portrait of a transformation, square (RGBA)
+bool mobile_face(int s, uint32_t* px, int n) {
+    std::shared_ptr<gr::Img> src; const int q = gr::on_q(); if (s < 0) return false;
+    for (int qq : {q, 4, 2, 1}) if (qq && gr::have(s, 0, qq) && (src = gr::raw_img(qq, s, 0, gr::K_MID))) break;
+    if (!src) src = tw_mid_orig(s); if (!src || !src->w || !src->h) return false;
+    const int side = std::min(src->w, src->h); const float fx = (src->w - side) * 0.5f, fy = (src->h - side) * 0.35f; gr::Img c = gr::resample(*src, fx, fy, fx + side, fy + side, n, n);
+    memcpy(px, c.px.data(), (size_t)n * n * 4); return true;
+}
 static std::shared_ptr<gr::Img> tw_compose(uint32_t id, int* nserved) {
     const int S = 4, W = 256 * S, H = 192 * S, D = 56 * S;
     auto out = std::make_shared<gr::Img>();

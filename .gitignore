@@ -53,3 +53,5 @@ desktop.ini
 
 # docs
 /Claude outputs/
+CLAUDE.md
+build_state.json

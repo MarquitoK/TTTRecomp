@@ -10,6 +10,7 @@ struct CmpTab {
     TTT_GL_FUNCS
 #undef X
 };
+static const GfxBackend* cmp_eng = &GFX_VULKAN;   // the engine compared with OpenGL: TTT_CMP_WITH=vulkan|dx12
 static CmpTab cmp_a, cmp_b;   // a OpenGL, b Vulkan
 
 enum { CN_TEX, CN_BUF, CN_VAO, CN_FBO, CN_RBO, CN_PROG, CN_SHADER, CN_N };
@@ -302,7 +303,7 @@ static void cmp_swap() {
     RECT q, z; GetClientRect(cmp_main, &q); GetClientRect(cmp_wnd, &z);
     static LONG lw = 0, lh = 0; cmp_calm = q.right == lw && q.bottom == lh && q.right == z.right && q.bottom == z.bottom ? cmp_calm + 1 : 0; lw = q.right; lh = q.bottom;
     if (q.right > 0 && q.bottom > 0 && (q.right != z.right || q.bottom != z.bottom)) SetWindowPos(cmp_wnd, nullptr, 0, 0, q.right, q.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-    GFX_VULKAN.swap(); GFX_OPENGL.swap();
+    cmp_eng->swap(); GFX_OPENGL.swap();
 }
 
 static void* cmp_proc(const char* n) {
@@ -329,17 +330,18 @@ static bool cmp_init(HWND h) {
     cmp_keep(cmp_a);
     RECT r; GetClientRect(h, &r);
     cmp_main = h; cmp_wnd = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "STATIC", "TTT compare", WS_POPUP, 0, 0, std::max<LONG>(1, r.right), std::max<LONG>(1, r.bottom), nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
-    if (!cmp_wnd || !GFX_VULKAN.init(cmp_wnd)) { printf("cmp: Vulkan no arranco, sigo solo con OpenGL\n"); gfx_load(gl_find); return false; }
+    { const char* e = getenv("TTT_CMP_WITH"); if (e && !strcmp(e, GFX_DX12.id)) cmp_eng = &GFX_DX12; printf("cmp: OpenGL contra %s\n", cmp_eng->id); }
+    if (!cmp_wnd || !cmp_eng->init(cmp_wnd)) { printf("cmp: %s no arranco, sigo solo con OpenGL\n", cmp_eng->id); gfx_load(gl_find); return false; }
     cmp_keep(cmp_b);
-    GFX_VULKAN.vsync(0);
+    cmp_eng->vsync(0);
     for (auto& n : cmp_name) { n = new std::atomic<GLuint>[CMP_NAMES]; for (int i = 0; i < CMP_NAMES; i++) n[i] = 0; }
-    for (auto& e : CMP_EXT) { *(void**)((char*)&cmp_xa + e.at) = GFX_OPENGL.proc(e.n); *(void**)((char*)&cmp_xb + e.at) = GFX_VULKAN.proc(e.n); }
+    for (auto& e : CMP_EXT) { *(void**)((char*)&cmp_xa + e.at) = GFX_OPENGL.proc(e.n); *(void**)((char*)&cmp_xb + e.at) = cmp_eng->proc(e.n); }
     cmp_tlp = (T_cTlp)GFX_OPENGL.proc("glGetTexLevelParameteriv"); cmp_fap = (T_cFap)GFX_OPENGL.proc("glGetFramebufferAttachmentParameteriv");
     cmp_thread = GetCurrentThreadId();
-    printf("cmp: comparo OpenGL (ventana) con Vulkan (oculto)\n");
+    printf("cmp: comparo OpenGL (ventana) con %s (oculto)\n", cmp_eng->id);
     return gfx_load(cmp_proc);
 }
-static bool cmp_here() { return GFX_OPENGL.here() && GFX_VULKAN.here(); }
+static bool cmp_here() { return GFX_OPENGL.here() && cmp_eng->here(); }
 static void cmp_vsync(int v) { GFX_OPENGL.vsync(v); }
 static bool cmp_no(HWND) { printf("cmp: sin segunda ventana al comparar\n"); return false; }
 static bool cmp_no2() { return false; }

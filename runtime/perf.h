@@ -21,6 +21,11 @@ enum { PC_JALR, PC_IMPORT, PC_HLE, PC_CMD, PC_PRIM, PC_PIX, PC_ZFAIL, PC_PIXA, P
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)
 #include <x86intrin.h>
 static inline uint64_t perf_clock() { return __rdtsc(); }
+#elif defined(__aarch64__)
+static inline uint64_t perf_ticks() { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
+inline const uint64_t perf_base = perf_ticks();
+inline const uint64_t perf_mul = [] { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return (1000000000ull << 20) / (f ? f : 26000000ull); }();
+static inline uint64_t perf_clock() { const uint64_t v = perf_ticks() - perf_base; return (v >> 20) * perf_mul + (((v & 0xFFFFF) * perf_mul) >> 20) + 1; }   // nanoseconds, straight from the processor's counter
 #else
 static inline uint64_t perf_clock() {
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(

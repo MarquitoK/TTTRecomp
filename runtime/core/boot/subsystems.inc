@@ -54,12 +54,32 @@ static double read_delay() {
     return (psp_window_clock() - t0) * 1000.0;
 }
 
+// phones: a battle that falls behind keeps its speed (and its sound) by not drawing a frame now and then, never two in a row. TTT_FRAME_SKIP: 0 off, 2 also in the benchmark
+extern volatile int psp_skip_draw, psp_skipped; int psp_input_context();
+static int fs_late = 0; static long fs_n[2] = {0, 0};
+static int fs_mode() {
+#ifdef _WIN32
+    static const int DEF = 0;
+#else
+    static const int DEF = 1;
+#endif
+    static int v = -1; if (v < 0) { const char* e = getenv("TTT_FRAME_SKIP"); const char* b = getenv("TTT_BENCHMARK"); v = e && *e ? atoi(e) : DEF; if (v == 1 && b && *b && *b != '0') v = 0; }
+    return v;
+}
+static bool fs_present() {   // at the end of a frame: was it drawn, and will the next one be
+    if (!fs_mode()) return true;
+    const bool drawn = !psp_skipped; psp_skipped = 0; psp_skip_draw = drawn && fs_late > 0 && psp_input_context() == 1; fs_n[drawn ? 0 : 1]++;
+    static int logs = 0; if (!(++logs % 900) && fs_n[1]) printf("ritmo: %ld cuadros dibujados y %ld saltados\n", fs_n[0], fs_n[1]);
+    return drawn;
+}
 static void vblank_rate_multi(int nvb) {
     if (!with_window) return;
     if (psp_thread_current() != present_thread) return;
     if (nvb < 1) nvb = 1;
     if (vb_origin <= 0) { vb_origin = psp_window_clock(); vb_last = 0; return; }
     long goal = vb_last + nvb;
+    const long over = vb_current() - goal; fs_late = (int)(over > 0 ? over : 0);
+    if (over > 0 && over <= 4 && fs_mode() && psp_input_context() == 1) { vb_last = goal; return; }
     if (vb_current() >= goal) { vb_last = vb_current(); return; }   // late: do not accumulate delay
     PERF(PZ_WAIT);
     for (;;) {

@@ -2026,6 +2026,8 @@ static std::string sm_form(int menu) {
     }
     return id >= 0 ? roster::form_text(id, sm_lang()) : std::string();
 }
+int psp_menu_of_chara(int c);
+std::string psp_tw_label(const Ctx& c, int id) { const int m = psp_menu_of_chara(id); std::string f = sm_form(m); return m < 0 ? std::string() : f.empty() ? sm_name(c, m) : f; }
 // a text texture (font of the select's names), cell cw x ch at 2x, aligned 0 left, 1 centre, 2 right
 static const BhTex* sm_text(const std::string& txt, int kind, int cw, int ch, int al, int mg = 2) {
     auto& tx = sm_tx;

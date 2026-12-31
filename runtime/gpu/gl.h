@@ -3,8 +3,9 @@
 // Drawing functions of the port, with the OpenGL 3.3 core meaning. The graphics engine chosen at start
 // (gpu/backend.h) fills the table; the rest of the port never talks to a graphics API directly.
 
-#ifdef _WIN32
-#include <windows.h>
+#include "platform/platform.h"
+
+#ifdef TTT_GL
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -254,11 +255,21 @@ GLuint gl_program(const char* vs, const char* fs);
 void gl_prewarm(const char* vs, const char* fs);
 void* gl_proc(const char* n);
 
+// temporal upscaler of the engine (gl_proc "tttUpscale", null without one): the scene drawn small, shifted a little each frame, to the output size
+struct GfxUpscale { GLuint color, depth, motion, mask, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, sharp; bool reset; };
+// one generated picture between two real ones: first the data of the scene, then the finished picture
+struct GfxFrameGen { GLuint depth, motion, clean, color, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, eye[3], right[3], up[3], fwd[3]; bool reset; uint64_t id; float mt[4][16]; };   // mt: view to clip and back, clip to the last clip and back; row vectors, the first row of the picture on top
+void gl_swap_at(int kind, double per);   // shown by a thread at its time: kind 0 the generated picture, 1 the real one, half of per seconds later
+
 // second window (local multiplayer on two monitors)
 bool gfx_second_open(HWND h);
 bool gfx_second_begin();
 void gfx_second_present();
 void gfx_second_close();
 const char* gfx_engine();
+const char* gfx_failed();   // the engine of the settings that could not start (OpenGL took its place), or null
+bool gfx_lost();            // the card stopped answering in the middle of the game
+void gfx_device_lost(const char* why);
+void gfx_settled();         // the engine works, or the player is leaving
 
 #endif

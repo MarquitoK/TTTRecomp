@@ -11,9 +11,8 @@
 #include <ctime>
 #include <chrono>
 #include <atomic>
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "platform/platform.h"
+#include "platform/fiber.h"
 
 // Cooperative scheduler: a single guest thread runs at a time.
 // Every guest thread is a std::thread waiting for its turn; the scheduler
@@ -67,7 +66,6 @@ uint32_t psp_thread_entry(int id) { return (id >= 0 && id < (int)threads.size())
 
 // TTT_FIBERS (default 1): every guest thread is a fiber of one OS thread; a turn change is a user mode switch (~100 ns) instead
 // of two OS thread wakeups (~70 us measured on a mid PC); the window thread runs the hook only when it has work
-#ifdef _WIN32
 static bool fb_on = false;
 static void* fb_sched = nullptr;
 static std::mutex FM;
@@ -94,11 +92,6 @@ static bool fb_wanted() {
     if (v < 0) { const char* e = getenv("TTT_FIBERS"); v = e ? atoi(e) : 1; }
     return v != 0;
 }
-#else
-static const bool fb_on = false;
-static void fb_back() {}
-static bool fb_wanted() { return false; }
-#endif
 
 static GuestThread* mine() { return (actual >= 0 && actual < (int)threads.size()) ? threads[actual] : nullptr; }
 
@@ -191,10 +184,8 @@ void psp_thread_start(int id, uint32_t arg_len, uint32_t arg_ptr) {
         h->stack = sp - 0x40;
     }
     h->state = 1;
-#ifdef _WIN32
     if (fb_wanted()) fb_make(h);
     else
-#endif
     h->th = std::thread(body, h);
     GuestThread* yo = mine();
     if (yo && h->prio < yo->prio) psp_yield();   // the PSP switches to the highest priority thread when starting it
@@ -221,7 +212,6 @@ static uint64_t next_wake() {
     return t;
 }
 
-#ifdef _WIN32
 static const char* fb_pick() {
     if (stop_requested) return "ventana cerrada";
     if (switches > switch_cap_v) return "tope de cambios de contexto";
@@ -274,10 +264,8 @@ static void fb_loop() {
     fb_end = end;
     FCV.notify_all();
 }
-#endif
 
 const char* psp_schedule() {
-#ifdef _WIN32
     if (fb_wanted()) {
         fb_on = true;
         if (th_prio()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -294,7 +282,6 @@ const char* psp_schedule() {
             FCV.notify_all();
         }
     }
-#endif
     while (true) {
         if (sched_hook) sched_hook();
         if (stop_requested) return "ventana cerrada";

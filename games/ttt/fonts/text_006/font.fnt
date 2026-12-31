@@ -298,3 +298,4 @@ char id=8249 x=420 y=217 width=9 height=20 xoffset=3 yoffset=20 xadvance=12 page
 char id=8250 x=431 y=217 width=9 height=20 xoffset=0 yoffset=20 xadvance=12 page=0 chnl=15
 char id=8364 x=846 y=87 width=21 height=32 xoffset=0 yoffset=10 xadvance=24 page=0 chnl=15
 char id=8482 x=466 y=217 width=32 height=18 xoffset=0 yoffset=10 xadvance=32 page=0 chnl=15
+

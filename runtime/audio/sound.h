@@ -122,6 +122,8 @@ static int snd_send(const int16_t* pcm) {
     }
     return 0;
 }
+#elif defined(__ANDROID__)
+#include "audio/device_mobile.h"
 #else
 static int snd_pending() { return 0; }
 static long long snd_played() { return 0; }
@@ -1118,6 +1120,9 @@ static bool snd_hle(Ctx& c, const char* n, uint32_t* out) {
 
 static void snd_report() {
     if (!snd_cfg_done) return;
+#ifdef __ANDROID__
+    snd_mobile_report();
+#endif
     for (int i = 0; i < ATRAC_N; i++) if (atrac[i].f) { fflush(atrac[i].f); fclose(atrac[i].f); atrac[i].f = nullptr; }
     for (int i = 0; i < ATRAC_N; i++) if (atrac[i].used || atrac[i].cuadros)
         printf("atrac: id %d codec 0x%04X %d->%d canales %d bytes, %lld cuadros, %d errores, %lld volcados\n", i, atrac[i].codec,

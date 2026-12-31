@@ -131,3 +131,10 @@ EBOOT.OLD 0x0892B394 3C043EAA > 3C043E2A | fade out -1/3 -> -1/6 per tick
 EBOOT.OLD 0x089586C8 3C043E08 > 3C043D88 | stagger 206-212: speed change 2/15 -> 1/15 per tick
 EBOOT.OLD 0x089650A0 3C043E88 > 3C043E08 | action 15: speed change 4/15 -> 2/15 per tick
 EBOOT.OLD 0x0896867C 3C043E80 > 3C043E00 | actions 51, 52: step of the move x0.25 -> x0.125 per tick
+EBOOT.OLD 0x08947E80 46007D06 > 460F7D00 | overhead blow after the chase teleport: where the opponent will be, ticks ahead x2 (13 -> 26)
+EBOOT.OLD 0x08945478 46006506 > 460C6500 | pursuit teleport: ticks ahead x2 against the opponent's speed per tick
+EBOOT.OLD 0x0894550C 3C044094 > 3C044014 | pursuit teleport: opponent counts as still below 4.63 -> 2.31 per tick
+EBOOT.OLD 0x08945564 3C04C094 > 3C04C014 | pursuit teleport: default lead 4.63 -> 2.31 per tick
+EBOOT.OLD 0x08945734 46006506 > 460C6500 | pursuit teleport 2: ticks ahead x2
+EBOOT.OLD 0x089457D4 3C044094 > 3C044014 | pursuit teleport 2: still below 4.63 -> 2.31 per tick
+EBOOT.OLD 0x0894581C 3C04C094 > 3C04C014 | pursuit teleport 2: default lead 4.63 -> 2.31 per tick

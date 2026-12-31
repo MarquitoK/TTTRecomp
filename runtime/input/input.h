@@ -3,8 +3,12 @@
 // Included from ui/window.cpp.
 #define DIRECTINPUT_VERSION 0x0800
 #include <algorithm>
+#ifdef _WIN32
 #include <initguid.h>
 #include <dinput.h>
+#else
+#include "platform/compat.h"
+#endif
 #include <cwchar>
 #include "patches/all.h"
 
@@ -161,6 +165,9 @@ static void cfg_default_tab(Config& c, int tab) {
 
 static const uint32_t* binds_of(int a, bool pad) {
     int f = pad ? ACT[a].from_pad : ACT[a].from_kb;
+#ifndef _WIN32
+    if (!pad) f = -1;
+#endif
     if (f >= 0) a = f;
     return pad ? cfg.pad[a] : cfg.kb[a];
 }
@@ -252,6 +259,7 @@ static int pad_family = 1;                    // 1 Xbox, 2 PlayStation, 3 generi
 static int input_mode = 0;                    // last device used: 0 keyboard and mouse, 1 controller
 static volatile LONG pad_press_n = 0;         // controller presses, for the cursor hide
 
+#ifdef _WIN32
 static int inst_claim() {
     if (inst_id >= 0) return inst_id;
     for (int i = 0; i < 4 && inst_id < 0; i++) {
@@ -282,6 +290,11 @@ static int inst_count() {
     return n;
 }
 
+#else
+static int inst_claim() { return inst_id = 0; }
+static int inst_count() { return 1; }
+#endif
+
 // pad slot of this instance among n connected pads; -1 = shared (first pad, only while focused)
 static int pad_slot(int n) {
     if (!patch_pad_background.val) return -1;
@@ -297,6 +310,7 @@ static XiState xi_state;
 static int xi_used = -1;
 static volatile LONG xi_present = 0;          // bit per connected slot, kept by the device thread
 
+#ifdef _WIN32
 static void xi_init() {
     if (xi_loaded) return;
     xi_loaded = true;
@@ -418,6 +432,11 @@ static void di_enumerate() {
     }
 }
 
+#else
+#include "input/input_mobile.h"
+#endif
+
+#ifdef _WIN32
 // device thread: XInput presence (an empty slot costs milliseconds per query) and DirectInput changes, never on the game thread
 static DWORD WINAPI input_dev_thread(LPVOID) {
     for (;;) {
@@ -463,16 +482,22 @@ static bool di_read() {
     return true;
 }
 
+#endif
+
 // mouse: the wheel arrives by message and is held 90 ms so the game sees it
 static unsigned wheel_until[2] = {0, 0};
 static volatile LONG wheel_acc = 0, wheel_pd = 0;
 static void input_wheel(int delta) { wheel_until[delta > 0 ? 0 : 1] = GetTickCount() + 90; InterlockedAdd(&wheel_acc, delta > 0 ? 1 : -1); InterlockedAdd(&wheel_pd, delta > 0 ? 1 : -1); }
 
 static bool cursor_in(HWND h) {
+#ifdef _WIN32
     POINT p;
     RECT r;
     if (!GetCursorPos(&p) || !ScreenToClient(h, &p) || !GetClientRect(h, &r)) return false;
     return p.x >= r.left && p.y >= r.top && p.x < r.right && p.y < r.bottom;
+#else
+    return false;
+#endif
 }
 
 static float deadzone(float v) {
@@ -497,6 +522,7 @@ static void pad_from_xi(const XiState& s) {
     pad_axes(s.lx / 32767.0f, s.ly / 32767.0f, s.rx / 32767.0f, s.ry / 32767.0f);
 }
 
+#ifdef _WIN32
 // DirectInput in DualShock order (HID reads are decoded to the same order)
 static void pad_from_di(const DIJOYSTATE& s) {
     static const int map[12] = {P_WEST, P_SOUTH, P_EAST, P_NORTH, P_L1, P_R1, P_L2, P_R2, P_SELECT, P_START, P_L3, P_R3};
@@ -507,6 +533,7 @@ static void pad_from_di(const DIJOYSTATE& s) {
     padv[P_DLEFT] = c && a > 18000 && a < 36000; padv[P_DRIGHT] = c && a > 0 && a < 18000;
     pad_axes(s.lX / 1000.0f, -s.lY / 1000.0f, s.lZ / 1000.0f, -s.lRz / 1000.0f);
 }
+#endif
 
 // chooses and reads this instance's controller: XInput pads first, then DirectInput
 static void pad_update(bool focused) {
@@ -533,9 +560,11 @@ static void pad_update(bool focused) {
 
 static void pad_update_locked(bool focused) { EnterCriticalSection(&input_cs); pad_update(focused); LeaveCriticalSection(&input_cs); }
 
+#include "input/touch.h"
 static float code_strength(uint32_t code, bool focused, bool mouse_ok) {
     uint32_t t = code >> 24, v = code & 0xFFFFFF;
     if (t == 5) return v < N_PADCODES ? padv[v] : 0.0f;
+    if (t == 6) return touch_value(v);
     if (!focused) return 0.0f;
     if (t == 1) return (GetAsyncKeyState((int)v) & 0x8000) ? 1.0f : 0.0f;
     if (t == 2) {
@@ -549,7 +578,11 @@ static float code_strength(uint32_t code, bool focused, bool mouse_ok) {
 
 // action engine: holds, sticks, taps, double taps and timed sequences (50 ms per step, inside the game's 7-tick windows)
 struct Macro { uint32_t base, out, off; int dir, mk; bool center, hold; int src, dev; double t0; };
+#ifdef _WIN32
 static const double STEP_MS = 40.0;
+#else
+static double STEP_MS = 40.0;   // never shorter than a frame of the game: each step of a sequence has to be read
+#endif
 struct Engine {
     Macro mac, mac_next; bool mac_on, mac_pending;
     float act_v[N_ACTIONS][2]; bool act_prev[N_ACTIONS][2]; double act_last_press[N_ACTIONS][2]; bool relmod_used[N_ACTIONS];
@@ -560,11 +593,15 @@ struct Engine {
 static Engine eng_st[4];
 static Engine* eng = &eng_st[0];
 static double eng_ms() {
+#ifdef _WIN32
     static LARGE_INTEGER f = {};
     LARGE_INTEGER t;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t);
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 
 static void macro_raw(const Macro& m) {
@@ -649,14 +686,22 @@ static bool prompt_dirs() {
 extern volatile int tw_ready, tw_pages, tw_act[3][4], tw_shown, tw_ok[3][4];
 int input_wheel_on() { const char* e = getenv("TTT_TR_WHEEL"); return e && *e && atoi(e) ? 1 : 0; }
 static int tw_open_dev = -1, tw_page_cur = 0;
+#ifdef _WIN32
+static const uint32_t TW_KEYS[6] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1'), C_MOUSE(6), C_MOUSE(7)};   // left, up, right, down, pages
+#else
+static const uint32_t TW_KEYS[6] = {C_TOUCH(TC_WHEEL), C_TOUCH(TC_WHEEL + 1), C_TOUCH(TC_WHEEL + 2), C_TOUCH(TC_WHEEL + 3), C_TOUCH(TC_WNEXT), C_TOUCH(TC_WPREV)};
+#endif
 int input_wheel_open() { return tw_open_dev >= 0 ? 1 : 0; }
 int input_wheel_page() { return tw_page_cur; }
 int input_wheel_dev() { return tw_open_dev; }
 uint32_t input_wheel_code(int pos) {   // control of a wheel position (left, up, right, down) for the device that opened it
-    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
+    const uint32_t* K = TW_KEYS; static const uint32_t P[4] = {C_PAD(P_LSL), C_PAD(P_LSU), C_PAD(P_LSR), C_PAD(P_LSD)};
     return pos < 0 || pos > 3 ? 0 : tw_open_dev ? K[pos] : P[pos];
 }
 static bool tw_skip(int a, int d, bool zk, bool r3) {
+#ifndef _WIN32
+    if (d == 1 && a >= A_S_FU1 && a <= A_S_DETR && !zk && !r3) return false;   // the screen asks for each one directly
+#endif
     if (a == A_B_TRANSF || (a >= A_S_FU1 && a <= A_S_DETR) || zk || r3) return true;   // wheel held: nothing else answers
     if (d == 1) return zk && (a == A_B_HIT || a == A_B_GRAB || a == A_B_PLEFT || a == A_B_PRIGHT);
     return r3 && (a == A_B_UP || a == A_B_DOWN || a == A_B_LEFT || a == A_B_RIGHT || a == A_B_TARGET || a == A_B_RISE || a == A_B_RISEF || a == A_B_FALL || a == A_B_FALLF);
@@ -664,10 +709,10 @@ static bool tw_skip(int a, int d, bool zk, bool r3) {
 static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) {
     static bool kp[4], wp[2], lp[2];
     static int dp = D_NONE;
-    const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
+    const uint32_t* KEYS = TW_KEYS;
     bool k[4], w[2], l[2];
     for (int i = 0; i < 4; i++) k[i] = code_strength(KEYS[i], focused, mouse_ok) >= 0.5f;
-    w[0] = code_strength(C_MOUSE(6), focused, mouse_ok) >= 0.5f; w[1] = code_strength(C_MOUSE(7), focused, mouse_ok) >= 0.5f;
+    w[0] = code_strength(TW_KEYS[4], focused, mouse_ok) >= 0.5f; w[1] = code_strength(TW_KEYS[5], focused, mouse_ok) >= 0.5f;
     l[0] = padv[P_L1] >= 0.5f; l[1] = padv[P_R1] >= 0.5f;
     int dir = stick_dir(false);
     int dev = zk ? 1 : r3 ? 0 : -1;
@@ -703,7 +748,7 @@ static void tw_input(bool zk, bool r3, bool focused, bool mouse_ok, bool clash) 
 // PD team panel (SZ bars): while the switch control is held, click 2 3 1 or the face buttons (as in SZ) pick the bench slot left, up, right, down
 static int pd_pan_dev[4] = {-1, -1, -1, -1}, pd_pan_last[4] = {0, 0, 0, 0};
 uint32_t input_pd_code(int pos, int k) {
-    static const uint32_t K[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')}, P[4] = {C_PAD(P_WEST), C_PAD(P_NORTH), C_PAD(P_EAST), C_PAD(P_SOUTH)};
+    const uint32_t* K = TW_KEYS; static const uint32_t P[4] = {C_PAD(P_WEST), C_PAD(P_NORTH), C_PAD(P_EAST), C_PAD(P_SOUTH)};
     return pos < 0 || pos > 3 ? 0 : pd_pan_last[k & 3] ? K[pos] : P[pos];
 }
 static bool pd_pan_skip(int a, int d, int dev) {
@@ -752,7 +797,7 @@ static void pd_pad_filter(int pl, int mode, bool clash, double now) {
 static void pd_pan_input(int pl, bool on, int dev, bool focused, bool mouse_ok) {
     static bool kps[4][4];
     bool* kp = kps[pl];
-    const uint32_t KEYS[4] = {C_MOUSE(1), C_KEY('2'), C_KEY('3'), C_KEY('1')};
+    const uint32_t* KEYS = TW_KEYS;
     bool k[4];
     for (int i = 0; i < 4; i++) k[i] = dev ? code_strength(KEYS[i], focused, mouse_ok) >= 0.5f : pd_pads[pl].face[i];
     if (on && pd_pan_dev[pl] != dev) for (int i = 0; i < 4; i++) kp[i] = k[i];
@@ -801,7 +846,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     static bool pd_prevs[4], pd_fireds[4];
     bool &pd_prev = pd_prevs[pl], &pd_fired = pd_fireds[pl];
     bool pd_padh = pd_pads[pl].pan || pd_pads[pl].both;
-    bool pd_held = ctx == CTX_BATTLE && (pd_padh || (focused && (GetAsyncKeyState('X') & 0x8000)));
+    bool pd_held = ctx == CTX_BATTLE && (pd_padh || (focused && ((GetAsyncKeyState('X') & 0x8000) || touch_value(TC_PD) > 0.0f)));
     bool pd_pan = psp_input_pd_panel(pl, pd_held ? 1 : 0, pd_padh ? 0 : 1) != 0;
     pd_pan_input(pl, pd_pan, pd_padh ? 0 : 1, focused, mouse_ok);
     if (!pd_held) pd_fired = false;
@@ -814,10 +859,13 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
         const Action& A = ACT[a];
         if (TAB_CTX[A.tab] != ctx) { eng->act_prev[a][0] = eng->act_prev[a][1] = false; eng->act_v[a][0] = eng->act_v[a][1] = 0; continue; }
         for (int d = 0; d < 2; d++) {
-            int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb;
+            int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb; bool own = false;
+#ifndef _WIN32
+            if (d == 1) { mod = -1; own = true; if (kind == K_DOUBLE || a == A_S_TR1) kind = K_TAP; }   // every action has its own place on the screen
+#endif
             if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3)) || (rv_fired && a == A_B_TRANSF) || (pd_fired && (a == A_B_TRANSF || a == A_B_EMOTE)) || (pd_pan && pd_pan_skip(a, d, pd_padh ? 0 : 1))) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
             bool modok = mod < 0 || mod_held(mod, d, focused, mouse_ok);
-            float v = modok ? binds_strength(binds_of(a, d == 0), d == 0, focused, mouse_ok, mod < 0 ? &consumed[d] : nullptr) : 0.0f;
+            float v = modok ? binds_strength(binds_of(a, d == 0), d == 0, focused, mouse_ok, mod < 0 && !own ? &consumed[d] : nullptr) : 0.0f;
             eng->act_v[a][d] = v;
             bool on = v >= 0.5f, edge = on && !eng->act_prev[a][d], rel = !on && eng->act_prev[a][d];
             eng->act_prev[a][d] = on;
@@ -845,7 +893,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
                     if (a == A_B_CHARGE && !on) eng->charge_eaten[d] = false;
                     if (d == 0 && a == A_B_CHARGE && v >= 0.25f && !eng->charge_eaten[0]) pad_charge = true;
                     break;
-                case K_TAP: if (edge) macro_start(a, d, A.dir, A.mk == MK_TAP); break;
+                case K_TAP: if (edge) macro_start(a, d, A.dir, A.mk != MK_TWICE); break;
                 case K_TAPLS: if (edge) macro_start(a, d, stick_dir(false), false); break;
                 case K_DOUBLE:
                     if (edge) {
@@ -923,14 +971,24 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
     // a new L press within the double-tap window would become the emote: it waits (sequences are exempt)
     bool lnow = (r & PB_L) != 0;
     if (ctx == CTX_BATTLE && lnow && !eng->l_out_prev && !eng->mac_on) {
-        if (now - eng->l_rise_ms < 280.0) { r &= ~PB_L; lnow = false; }
+#ifdef _WIN32
+        const double again = 280.0;
+#else
+        const double again = std::max(280.0, 9.5 * STEP_MS);   // the game counts its frames: with few of them the wait is longer
+#endif
+        if (now - eng->l_rise_ms < again) { r &= ~PB_L; lnow = false; }
         else eng->l_rise_ms = now;
     } else if (lnow && !eng->l_out_prev) eng->l_rise_ms = now;
     eng->l_out_prev = lnow;
     // keyboard: the dash key tapped twice would be the game's grab (Cross twice); the grab has its own keys
     bool cnow = (r & PB_CRO) != 0, ckb = eng->act_v[A_B_DASH][1] >= 0.5f && eng->act_v[A_B_DASH][0] < 0.5f;
+#ifdef _WIN32
+    const double twice = 280.0;
+#else
+    const double twice = std::max(280.0, 9.5 * STEP_MS);
+#endif
     if (ctx == CTX_BATTLE && cnow && !eng->c_out_prev && !eng->mac_on && ckb) {
-        if (now - eng->c_rise_ms < 280.0) { r &= ~PB_CRO; cnow = false; }
+        if (now - eng->c_rise_ms < twice) { r &= ~PB_CRO; cnow = false; }
         else eng->c_rise_ms = now;
     } else if (cnow && !eng->c_out_prev) eng->c_rise_ms = now;
     eng->c_out_prev = cnow;
@@ -967,6 +1025,7 @@ int input_charge_held() {
     return (e.act_v[A_B_CHARGE][0] >= 0.25f && !e.charge_eaten[0]) || (e.act_v[A_B_CHARGE][1] >= 0.25f && !e.charge_eaten[1]) ? 1 : 0;
 }
 
+#ifdef _WIN32
 // Shift, Ctrl and similar keys held or tapped as game controls open the sticky/filter/toggle keys prompts:
 // their shortcuts are turned off while the game runs (only when the feature itself is off) and restored at exit
 static STICKYKEYS sk_saved = {sizeof(STICKYKEYS), 0};
@@ -998,8 +1057,15 @@ static void input_shortcuts_off() {
     printf("input: atajos de teclas especiales de Windows desactivados mientras corre el juego\n");
 }
 
+#else
+static void input_shortcuts_off() {}
+#endif
+
 static void input_init() {
     cfg_cargar();
+#ifndef _WIN32
+    for (int a = 0; a < N_ACTIONS; a++) { memset(cfg.kb[a], 0, sizeof cfg.kb[a]); if (ACT[a].k_kb != K_NONE || a == A_S_TR1) cfg.kb[a][0] = C_TOUCH(a); }
+#endif
     input_shortcuts_off();
     InitializeCriticalSection(&input_cs);
     inst_claim();
@@ -1010,10 +1076,12 @@ static void input_init() {
         for (int i = 0; i < 4; i++) if (xi_get((DWORD)i, &e) == 0) bits |= 1 << i;
         xi_present = bits;
     }
+#ifdef _WIN32
     di_enumerate();
     input_devices_changed = false;
     HANDLE h = CreateThread(nullptr, 0, input_dev_thread, nullptr, 0, nullptr);
     if (h) { SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); }
+#endif
 }
 
 static void icons_update(int ctx);
@@ -1182,7 +1250,8 @@ void psp_input_viewer(float* ax, float* ay, float* zoom, int* wheel, int* wasd, 
     *zoom = padv_main[P_R1] - padv_main[P_L1];
     *wheel = (int)InterlockedExchange(&wheel_acc, 0);
     *wasd = k;
-    *dirs = (padv_main[P_DUP] > 0.5f || key(VK_UP) ? 1 : 0) | (padv_main[P_DDOWN] > 0.5f || key(VK_DOWN) ? 2 : 0) |
+    int td = 0; for (int i = 0; i < 6; i++) if (touch_value(TC_V_UP + i) > 0.0f) td |= 1 << i;
+    *dirs = td | (padv_main[P_DUP] > 0.5f || key(VK_UP) ? 1 : 0) | (padv_main[P_DDOWN] > 0.5f || key(VK_DOWN) ? 2 : 0) |
             (padv_main[P_DLEFT] > 0.5f || key(VK_LEFT) ? 4 : 0) | (padv_main[P_DRIGHT] > 0.5f || key(VK_RIGHT) ? 8 : 0) |
             (padv_main[P_L2] > 0.5f || key('Q') ? 16 : 0) | (padv_main[P_R2] > 0.5f || key('E') ? 32 : 0);
     LeaveCriticalSection(&input_cs);
@@ -1197,12 +1266,18 @@ int psp_input_local(int k, uint32_t* b, uint8_t* x, uint8_t* y) {
     return n;
 }
 
+#ifndef _WIN32
+#include "input/touch_state.h"
+#endif
 static uint8_t stick_byte(float v) { int i = 128 + (int)(v * 127.0f); return (uint8_t)(i < 0 ? 0 : i > 255 ? 255 : i); }
 
 // keyboard and mouse only with focus; controllers also without it (patch pad_background)
 static void input_read(uint32_t* b, uint8_t* sx, uint8_t* sy, bool focused) {
     EnterCriticalSection(&input_cs);
     pad_update(focused);
+#ifndef _WIN32
+    touch_frame();
+#endif
     int ctx = psp_input_context();
     if (ctx != ctx_last) {
         static const char* names[3] = {"menus", "combate", "historia"};
@@ -1257,6 +1332,9 @@ static void input_read(uint32_t* b, uint8_t* sx, uint8_t* sy, bool focused) {
         eng = &eng_st[0];
         padv = padv_main;
     }
+#ifndef _WIN32
+    touch_publish(ctx);
+#endif
     icons_update(ctx);
     {
         static bool lb_prev = false;
@@ -1291,9 +1369,13 @@ static void code_name(uint32_t code, wchar_t* s, int n, bool brief = false) {
             case VK_BACK: wcsncpy(s, L"Backspace", n); return;
             case VK_ESCAPE: wcsncpy(s, L"Esc", n); return;
         }
+#ifdef _WIN32
         UINT sc = MapVirtualKeyW(v, MAPVK_VK_TO_VSC);
         bool ext = (v >= VK_PRIOR && v <= VK_HELP) || v == VK_DIVIDE || v == VK_NUMLOCK;
         if (!GetKeyNameTextW((LONG)((sc << 16) | (ext ? 1 << 24 : 0)), s, n)) swprintf(s, n, L"Key %u", v);
+#else
+        swprintf(s, n, v >= 32 && v < 127 ? L"%c" : L"Key %u", v);
+#endif
         return;
     }
     if (t == 2) {

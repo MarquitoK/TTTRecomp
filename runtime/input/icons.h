@@ -387,7 +387,11 @@ static void cv_arrow(Cv& c, float cx, float cy, float s, int dir, uint32_t rgb) 
     cv_tri(c, v, rgb);
 }
 
-// text through GDI: grey antialiased coverage becomes alpha
+// text: grey antialiased coverage becomes alpha
+#ifndef _WIN32
+#include "platform/text.h"
+static int icon_text_w(const wchar_t* s, int px) { return plat_text_w(s, px); }
+#else
 static HDC icon_dc = nullptr;
 static HFONT icon_font(int px) {   // kept: one per size
     static std::map<int, HFONT> fs;
@@ -403,6 +407,7 @@ static int icon_text_w(const wchar_t* s, int px) {
     SelectObject(icon_dc, o);
     return z.cx;
 }
+#endif
 static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t* s, uint32_t rgb, float hk = 0.72f) {
     int w = (int)(x1 - x0), h = (int)(y1 - y0);
     if (w < 2 || h < 2 || !*s) return;
@@ -410,6 +415,7 @@ static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t
     int tw0 = icon_text_w(s, px);
     if (tw0 > w * 0.9f) px = std::max(4, (int)(px * (w * 0.9f) / tw0));
     while (px > 4 && icon_text_w(s, px) > w * 0.9f) px--;
+#ifdef _WIN32
     if (!icon_dc) icon_dc = CreateCompatibleDC(nullptr);
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -425,6 +431,10 @@ static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t
     GdiFlush();
     const uint32_t* b = (const uint32_t*)bits;
     auto ink = [&](int x, int y) { uint32_t v = b[(size_t)y * w + x]; return std::max({(int)(v & 0xFF), (int)((v >> 8) & 0xFF), (int)((v >> 16) & 0xFF)}); };
+#else
+    const std::vector<uint8_t> cov = plat_text(s, px, w, h);
+    auto ink = [&](int x, int y) { return (int)cov[(size_t)y * w + x]; };
+#endif
     int mx0 = w, mx1 = -1, my0 = h, my1 = -1;
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
@@ -435,8 +445,10 @@ static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t
             int g = ink(x, y);
             if (g) cv_put(c, (int)x0 + x + dx, (int)y0 + y + dy, rgb, g / 255.0f);
         }
+#ifdef _WIN32
     SelectObject(icon_dc, of);
     SelectObject(icon_dc, ob); DeleteObject(bm);
+#endif
 }
 
 static void icon_label(uint32_t code, wchar_t* s, int n) {
@@ -477,14 +489,14 @@ static std::string icon_file(uint32_t code) {
         snprintf(b, sizeof(b), "%s_%s", ic_fam == 1 ? "xbox" : "ps", ic_fam != 1 && v < 12 ? ps[v] : xb[v]);
         return b;
     }
+    if (t == 6) return v < N_ACTIONS ? std::string("touch_") + ACT[v].id : "touch_x";
     wchar_t w[32]; icon_label(code, w, 32);
     std::string r = "key_";
     for (wchar_t* p = w; *p; p++) r += (*p >= L'0' && *p <= L'9') || (*p >= L'A' && *p <= L'Z') || (*p >= L'a' && *p <= L'z') ? (char)*p : '_';
     return r;
 }
 
-static bool icon_override(Cv& c, uint32_t code, float x0, float y0, float x1, float y1) {
-    std::string n = icon_file(code);
+static bool icon_picture(Cv& c, const std::string& n, float x0, float y0, float x1, float y1) {
     auto it = icon_over.find(n);
     if (it == icon_over.end()) {
         std::vector<uint8_t> f; std::vector<uint32_t> px; int w = 0, h = 0; std::string err;
@@ -509,6 +521,7 @@ static bool icon_override(Cv& c, uint32_t code, float x0, float y0, float x1, fl
         }
     return true;
 }
+static bool icon_override(Cv& c, uint32_t code, float x0, float y0, float x1, float y1) { return icon_picture(c, icon_file(code), x0, y0, x1, y1); }
 
 static void icon_keycap(Cv& c, float x0, float y0, float x1, float y1, const wchar_t* s) {
     float h = y1 - y0, r = h * 0.22f, t = std::max(1.0f, h * 0.07f);
@@ -566,6 +579,7 @@ static void icon_dpad(Cv& c, float x0, float y0, float x1, float y1, int hi) {
 // one bound code drawn in a rectangle of the composed page
 static void icon_draw(Cv& c, float x0, float y0, float x1, float y1, uint32_t code, int mode) {
     if (icon_override(c, code, x0, y0, x1, y1)) return;
+    if (code >> 24 == 6) { const float s = std::min(x1 - x0, y1 - y0); cv_circle(c, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, s * 0.47f, IC_RIM); cv_circle(c, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, s * 0.40f, IC_BODY); cv_circle(c, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, s * 0.18f, IC_ACCENT); return; }
     uint32_t t = code >> 24, v = code & 0xFFFFFF;
     bool noarrow = (mode & 0x100) != 0;
     mode &= 0xFF;
@@ -690,7 +704,8 @@ static bool icon_rect(Cv& c, const IconPage& pg, const IconRect& r, int ctx, flo
         uint32_t code = ic_follow ? binds_of(A_B_CHARGE, pad)[0] : held >= 0 && !pad ? binds_of(held, false)[0] : 0, v = code & 0xFFFFFF;
         clear();
         float bx0 = x0 + in, by0 = y0 + in, bx1 = x1 - in, by1 = y1 - in, w = bx1 - bx0, h = by1 - by0, s = std::min(w, h), cx = (bx0 + bx1) * 0.5f, cy = (by0 + by1) * 0.5f;
-        if (!pad) icon_keycap(c, cx - s * 0.5f, cy - s * 0.5f, cx + s * 0.5f, cy + s * 0.5f, L"");
+        if (!pad && input_touch_on()) { cv_circle(c, cx, cy, s * 0.48f, 0xE6ECF5); cv_circle(c, cx, cy, s * 0.42f, 0x123A78); }
+        else if (!pad) icon_keycap(c, cx - s * 0.5f, cy - s * 0.5f, cx + s * 0.5f, cy + s * 0.5f, L"");
         else if ((code >> 24) == 5 && (v == P_L1 || v == P_R1 || v == P_L2 || v == P_R2 || v == P_SELECT || v == P_START)) {
             float ph = s * 0.66f, th = std::max(1.0f, ph * 0.08f);
             cv_round(c, bx0, cy - ph * 0.5f, bx1, cy + ph * 0.5f, ph * 0.45f, IC_RIM);
@@ -701,6 +716,8 @@ static bool icon_rect(Cv& c, const IconPage& pg, const IconRect& r, int ctx, flo
     // fixed controls of the Character Reference viewer: d-pad / arrow keys, right stick / WASD, L1 R1 / mouse wheel
     if (sym == SY_DEV) {
         clear();
+        static const char* const TI[6] = {"touch_ud", "touch_lr", "touch_rotate", "touch_pinch", "touch_pinch", "touch_lr"};
+        if (!pad && input_touch_on() && arg < 6 && icon_picture(c, TI[arg], x0 + in, y0 + in, x1 - in, y1 - in)) return true;
         if (arg <= 1 && pad) { icon_dpad(c, x0 + in, y0 + in, x1 - in, y1 - in, arg ? (1 << D_LEFT) | (1 << D_RIGHT) : (1 << D_UP) | (1 << D_DOWN)); return true; }
         if (arg == 2 && pad) { icon_draw(c, x0 + in, y0 + in, x1 - in, y1 - in, C_PAD(P_RSU), r.mode | 0x100); return true; }
         if (arg == 5) {   // form: L2/R2 on a pad, Q/E on the keyboard
@@ -719,6 +736,7 @@ static bool icon_rect(Cv& c, const IconPage& pg, const IconRect& r, int ctx, flo
         return true;
     }
     if (sym == SY_DPAD || sym == SY_DPAD_UD || sym == SY_DPAD_LR || sym == SY_STICK_ANY) {
+        if (!pad && input_touch_on()) { clear(); if (icon_picture(c, sym == SY_DPAD_UD ? "touch_ud" : sym == SY_DPAD_LR ? "touch_lr" : "touch_move", x0 + in, y0 + in, x1 - in, y1 - in)) return true; }
         if (pad) {
             clear();
             if (sym == SY_STICK_ANY) icon_draw(c, x0 + in, y0 + in, x1 - in, y1 - in, C_PAD(P_LSU), r.mode | 0x100);
@@ -850,6 +868,30 @@ bool icons_compose(int page, uint32_t id, int w0, int h0, int w, int h, const ui
     *ow = W; *oh = H; *opx = dn.px.data();
     return true;
 }
+
+#ifndef _WIN32
+// a picture of a page drawn at xy (0..1) from its part uv (game pixels): the buttons inside become places to tap
+void icons_touch(int page, const float* uv, const float* xy) {
+    std::lock_guard<std::recursive_mutex> lock_(icon_mx);
+    if (page < 0 || page >= (int)icon_pages.size() || uv[2] <= uv[0] || uv[3] <= uv[1]) return;
+    const IconPage& pg = icon_pages[page]; int ctx = pg.ctx >= 0 ? pg.ctx : icon_ctx.load(); if (xy[3] - xy[1] > 0.03f && pg.pat.find("press_start") != std::string::npos) icon_title_ms.store(GetTickCount64(), std::memory_order_relaxed);
+    if (pg.ctx == -2 && ctx == CTX_BATTLE) return;
+    auto put = [&](int code, float x0, float y0, float x1, float y1) {
+        x0 = std::max(x0, uv[0]); y0 = std::max(y0, uv[1]); x1 = std::min(x1, uv[2]); y1 = std::min(y1, uv[3]); if (x1 - x0 < 3 || y1 - y0 < 3 || code < 0) return;
+        const float kx = (xy[2] - xy[0]) / (uv[2] - uv[0]), ky = (xy[3] - xy[1]) / (uv[3] - uv[1]);
+        const float a[2] = {xy[0] + (x0 - uv[0]) * kx, xy[1] + (y0 - uv[1]) * ky}, b[2] = {xy[0] + (x1 - uv[0]) * kx, xy[1] + (y1 - uv[1]) * ky};
+        if (a[0] > -0.02f && a[1] > -0.02f && b[0] < 1.02f && b[1] < 1.02f) psp_touch_glyph(code, a, b);
+    };
+    if (pg.slot >= 0) { const uint32_t c = slot_code[pg.slot]; if (c >> 24 == 6) put((int)(c & 0xFFFFFF), 0, 0, 14, 14); return; }
+    for (const IconRect& r : pg.r) {
+        int sym = r.sym, a = -1; uint32_t arg = r.arg;
+        if (sym == SY_DEV) { static const int V[6] = {TC_V_DOWN, TC_V_RIGHT, -1, -1, -1, TC_V_FNEXT}; a = arg < 6 ? V[arg] : -1; }
+        else if (sym == SY_DPAD_UD || sym == SY_DPAD_LR) a = icon_action(ctx, SY_STICK, sym == SY_DPAD_UD ? D_DOWN : D_RIGHT, false);
+        else if (sym == SY_PSP || sym == SY_STICK || sym == SY_ACT) a = icon_action(ctx, sym, arg, false);
+        put(a, (float)r.x, (float)r.y, (float)(r.x + r.w), (float)(r.y + r.h));
+    }
+}
+#endif
 
 // texts: each run of glyphs joined by '+' that the game draws for a command becomes the bound combination
 static uint32_t first_bind(int a, bool pad) {

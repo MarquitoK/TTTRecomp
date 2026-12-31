@@ -37,8 +37,19 @@ static bool tw_want(uint32_t f) {
     return true;
 }
 
+std::string psp_tw_label(const Ctx& c, int id);
+// screen controls: the same choices as cards with their names; asked to the game a few times per second
+static void tw_touch(const Ctx& c, uint32_t f) {
+    static unsigned n = 0; static uint32_t ep = 0; TouchRows& t = psp_touch_rows; const bool nw = ep != tw_cell_epoch; if (!nw && n++ % 8) return; ep = tw_cell_epoch; int k = 0;
+    for (int g = 0; g < 3; g++) for (int s = 0; s < 4 && k < 10; s++) {
+        const int a = tw_act[g][s]; if (a < 0) continue; uint32_t o = 0; TouchForm& e = t.form[k++]; const bool same = !nw && e.act == a && e.id == tw_tgt[g][s] && e.name[0];
+        e.ok = a <= 3 ? tw_call(c, 0x089834F4u, f, (uint32_t)a, 1, 0, false, nullptr) != 0 : tw_call(c, 0x08983E34u, f, (uint32_t)(a - 10), 1, 0, true, &o) != 0;
+        e.act = a; e.cost = tw_cost[g][s]; e.id = tw_tgt[g][s]; if (!same) snprintf(e.name, sizeof e.name, "%s", psp_tw_label(c, e.id).c_str());
+    }
+    t.nt = k;
+}
 static void tw_tick(const Ctx& c, uint32_t f) {
-    if (!input_wheel_on() || !f) { tw_ready = 0; tw_shown = 0; return; }
+    if ((!input_wheel_on() && !input_touch_on()) || !f) { tw_ready = 0; tw_shown = 0; return; }
     int slot = (int)psp_l32(f + 0x2C);
     uint32_t pr = slot >= 0 && slot < 8 ? psp_l32(0x08B61178u + 4u * (uint32_t)slot) : 0, p = guest_ptr(pr) ? psp_l32(pr + 0x91C) : 0;
     if (!guest_ptr(p)) { tw_ready = 0; tw_shown = 0; return; }
@@ -70,7 +81,7 @@ static void tw_tick(const Ctx& c, uint32_t f) {
     tw_prepare();
     bool any = false;
     for (int g = 0; g < 3; g++) for (int s = 0; s < 4; s++) any = any || act[g][s] >= 0;
-    tw_pages = pages; tw_ready = any ? 1 : 0;
+    tw_pages = pages; tw_ready = any ? 1 : 0; if (input_touch_on() && cl_phase_ok()) tw_touch(c, f);
     if (p != last_p && logs < 40) {
         last_p = p; logs++;
         printf("rueda: luchador en la ranura %d, transformaciones", slot);

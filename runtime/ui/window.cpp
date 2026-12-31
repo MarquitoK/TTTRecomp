@@ -36,6 +36,7 @@ static uint32_t botones = 0;
 static int cli_w = 480 * 2, cli_h = 272 * 2;
 static bool completa = false;
 static RECT antes_completa;
+static bool window_centered = false;   // "Center window" of the settings menu
 static LONG estilo_antes = 0;
 static int vista_var = -1;
 
@@ -118,6 +119,7 @@ static int repetir_n = 1;
 static LARGE_INTEGER frec_rep = {}, t_rep = {};
 // smooth motion: the in-between picture shown half a game frame before (mode 1) or after (mode 2) the real one
 static GLuint tex_mid = 0; static int mid_mode = 0; static bool mid_pend = false, mid_show = false;
+static int mid_kind = -1;   // generated pictures: 0 that one, 1 the real one, both painted at once and shown by their thread
 static double mid_due = 0, mid_prev = 0, mid_per = 1.0 / 30.0, mid_lat = 0, mid_lmax = 0; static int mid_n = 0;
 static GLint u_escuv = -1, u_tamtex = -1, u_razon = -1, u_nitidez = -1, u_modo = -1, u_tramo = -1, u_velo = -1;
 
@@ -513,7 +515,7 @@ static void pintar_gl() {
     pq_mark(0);
     dibujar_tramo(cli_w, cli_h, fuente, 0.0f, mitad ? 0.5f : 1.0f, true);
     pq_mark(3);
-    { PERF(PZ_SWAP); gl_swap(); }
+    { PERF(PZ_SWAP); if (mid_kind >= 0) gl_swap_at(mid_kind, mid_per); else gl_swap(); }
     if (dual_w && gfx_second_begin()) {
         dibujar_tramo(dual_cw, dual_ch, seg ? seg : fuente, mitad ? 0.5f : 0.0f, mitad ? 0.5f : 1.0f, false);
         gfx_second_present();
@@ -603,6 +605,21 @@ static void alternar_completa() {
     }
 }
 
+// middle of the work area of the monitor the window is on; in fullscreen it is the place the window comes back to
+static void window_center() {
+    if (!ventana || (!completa && (IsZoomed(ventana) || IsIconic(ventana)))) return;
+    MONITORINFO mi = {sizeof(mi)};
+    GetMonitorInfo(MonitorFromWindow(ventana, MONITOR_DEFAULTTONEAREST), &mi);
+    RECT o = antes_completa;
+    if (!completa) GetWindowRect(ventana, &o);
+    int w = o.right - o.left, h = o.bottom - o.top;
+    int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2;
+    int y = std::max((int)mi.rcWork.top, (int)mi.rcWork.top + ((int)(mi.rcWork.bottom - mi.rcWork.top) - h) / 2);   // the title bar stays reachable
+    if (completa) antes_completa = {x, y, x + w, y + h};
+    else SetWindowPos(ventana, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    printf("ventana: centrada en %d,%d%s\n", x, y, completa ? " (al salir de pantalla completa)" : "");
+}
+
 // Window size of the settings menu; in fullscreen it is the size the window comes back with
 static void window_resize(int vw, int vh) {
     if (!ventana || vw < 64 || vh < 64) return;
@@ -621,6 +638,7 @@ static void window_resize(int vw, int vh) {
     if (completa) antes_completa = {x, y, x + w, y + h};
     else SetWindowPos(ventana, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     printf("ventana: tamano %dx%d%s\n", vw, vh, completa ? " (al salir de pantalla completa)" : "");
+    if (window_centered) window_center();
 }
 
 // teclado en pantalla dibujado dentro del juego: panel azul al estilo de los dialogos
@@ -937,7 +955,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (osk_activo && m == WM_KEYDOWN && w == VK_ESCAPE) { osk_tecla(27); return 0; }
     if (m == WM_KEYDOWN && !(l & 0x40000000)) ck_key(w);   // main menu code (not the key repeat)
     { LRESULT r; if (menu_proc(h, m, w, l, &r)) return r; }
-    if (m == WM_DESTROY || m == WM_CLOSE) { input_shortcuts_restore(); abierta = false; PostQuitMessage(0); return 0; }
+    if (m == WM_DESTROY || m == WM_CLOSE) { input_shortcuts_restore(); gfx_settled(); abierta = false; PostQuitMessage(0); return 0; }
     {   // title bar drag moved by hand: the Windows move loop would stop the game while the button is held (TTT_DRAG_FAST=0: old)
         static int fast = -1; static bool drag = false; static POINT p0; static RECT r0;
         if (fast < 0) { const char* e = getenv("TTT_DRAG_FAST"); fast = e && *e ? atoi(e) : 1; }
@@ -1127,6 +1145,34 @@ static void leer_teclado() {
 }
 
 void psp_boot_mark(const char* what);
+// a graphics engine that fails gives way to OpenGL
+static const wchar_t* engine_name(const char* id) { return !strcmp(id, "vulkan") ? L"Vulkan" : !strcmp(id, "dx12") ? L"DirectX 12" : L"OpenGL"; }
+static void engine_failed(const char* id) {   // it did not start: the settings go back to OpenGL
+    std::string out; bool put = false;
+    if (FILE* f = fopen("graphics.cfg", "r")) {
+        char l[512]; while (fgets(l, sizeof(l), f)) { if (!strncmp(l, "TTT_ENGINE=", 11)) { out += "TTT_ENGINE=opengl\n"; put = true; } else out += l; }
+        fclose(f);
+    }
+    if (!put) out += "TTT_ENGINE=opengl\n";
+    if (FILE* f = fopen("graphics.cfg", "w")) { fputs(out.c_str(), f); fclose(f); }
+    _putenv_s("TTT_ENGINE", "opengl");
+    if (sw_hidden) return;
+    std::wstring n = engine_name(id);
+    std::wstring m = psp_window_language() == 3 ? n + L" no pudo iniciar en este equipo.\n\nEl juego usará OpenGL. Puedes volver a elegirlo en Ajustes > Gráficos > Rendimiento."
+                                                : n + L" could not start on this PC.\n\nThe game will use OpenGL. You can choose it again in Settings > Graphics > Performance.";
+    MessageBoxW(nullptr, m.c_str(), L"TTTRecomp", MB_OK | MB_ICONWARNING);
+}
+static void engine_lost() {   // the card stopped answering in the middle of the game: a new start with OpenGL, only for this time
+    std::wstring n = engine_name(gfx_engine());
+    std::wstring m = psp_window_language() == 3 ? L"La tarjeta gráfica dejó de responder con " + n + L".\n\nEl juego se abrirá de nuevo con OpenGL."
+                                                : L"The graphics card stopped responding with " + n + L".\n\nThe game will open again with OpenGL.";
+    pause_begin();
+    MessageBoxW(ventana, m.c_str(), L"TTTRecomp", MB_OK | MB_ICONWARNING);
+    pause_end();
+    _putenv_s("TTT_GFX", "opengl"); _putenv_s("TTT_GFX_FAIL", "");
+    restart();
+}
+
 bool psp_window_init(int esc) {
     escala = esc < 1 ? 1 : esc;
     sw_boot();
@@ -1173,7 +1219,9 @@ bool psp_window_init(int esc) {
     {   // TTT_GL=0 vuelve al blit por GDI
         const char* e = getenv("TTT_GL");
         if (!e || atoi(e) != 0) usar_gl = gl_init(ventana) && gl_recursos();
+        if (!usar_gl && strcmp(gfx_engine(), "opengl") && strcmp(gfx_engine(), "none")) gfx_device_lost("preparacion");
         if (usar_gl) escala = psp_scale_refine((const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER));
+        if (usar_gl) for (GLenum k : {GL_VENDOR, GL_RENDERER}) if (const char* t = (const char*)glGetString(k)) gw_card += std::string(t) + " ";
         if (!usar_gl) printf("gl: presentacion por GDI\n");
     }
     timeBeginPeriod(1);   // sin esto Sleep redondea a 15.6 ms y el ritmo se queda en 32 fps
@@ -1185,8 +1233,10 @@ bool psp_window_init(int esc) {
                                                  : L"Your graphics card does not support OpenGL 3.3, which the game needs.\n\nThe game will open but run very slowly. Update your graphics driver; if it is already up to date, your PC does not meet the minimum requirements.",
                         L"TTTRecomp", MB_OK | MB_ICONWARNING);
     }
+    if (gfx_failed()) engine_failed(gfx_failed());
     if (sw_hidden) sw_place();
     else {
+        if (window_centered) window_center();
         ShowWindow(ventana, SW_SHOW);
         if (saved_fullscreen) alternar_completa();
     }
@@ -1266,6 +1316,7 @@ static void mid_begin() {
     double now = psp_window_clock();
     if (mid_prev > 0) { double d = now - mid_prev; if (d > 0.010 && d < 0.1) mid_per += (d - mid_per) * 0.2; }
     mid_prev = now;
+    if (mid_mode == 3) { mid_pend = mid_show = false; return; }
     mid_pend = mid_mode && tex_ext && tex_mid && usar_gl;
     mid_show = mid_pend && mid_mode == 1;
     mid_due = now + mid_per * 0.5;
@@ -1332,6 +1383,7 @@ void psp_window_paint() {
     notice_show();
     if (sw_reveal) sw_show();
     if (sw_req) { sw_run(); if (!abierta) return; }
+    if (gfx_lost()) { engine_lost(); return; }
     if (restart_requested) { restart_requested = false; restart(); return; }
     if (psp_render_editor_take()) { render_editor(); if (!abierta) return; }
     if (psp_map_chooser_take()) { map_chooser(); if (!abierta) return; }
@@ -1352,7 +1404,11 @@ void psp_window_paint() {
         if (cuadro_nuevo) { QueryPerformanceCounter(&t_rep); mid_begin(); }
         cuadro_nuevo = false;
         PERF(PZ_PRES);
-        if (usar_gl) pintar_gl();
+        if (usar_gl && mid_mode == 3 && tex_ext && tex_mid && !repite && !dual_w) {
+            mid_show = true; mid_kind = 0; n_fps++; pintar_gl();
+            mid_show = false; mid_kind = 1; pintar_gl(); mid_kind = -1; tex_mid = 0; mid_mode = 0;
+        }
+        else if (usar_gl) pintar_gl();
         else { HDC dc = GetDC(ventana); pintar_en(dc); ReleaseDC(ventana, dc); }
     }
     hp.mark();
@@ -1362,6 +1418,14 @@ void psp_window_paint() {
 void psp_window_frame_ready() { cuadro_nuevo = true; n_fps++; }
 bool psp_window_hook_due() { return ventana && (cuadro_nuevo || (mid_pend && psp_window_clock() >= mid_due)); }
 
+int psp_window_hz() {
+    static int hz = 60; static DWORD t = 0; DWORD now = GetTickCount();
+    if (ventana && (!t || now - t > 2000)) {
+        t = now ? now : 1; MONITORINFOEXA mi; mi.cbSize = sizeof mi; DEVMODEA dm = {}; dm.dmSize = sizeof dm;
+        if (GetMonitorInfoA(MonitorFromWindow(ventana, MONITOR_DEFAULTTONEAREST), &mi) && EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = (int)dm.dmDisplayFrequency;
+    }
+    return hz;
+}
 void psp_window_repeat(int n) { repetir_n = n < 1 ? 1 : n; }
 
 void psp_window_texture(unsigned t, int tw, int th, int uw, int uh, void* valla) {
@@ -1438,66 +1502,7 @@ double psp_window_clock() {
 }
 
 #else
-
-bool psp_window_init(int esc) { escala = esc; return false; }
-void psp_window_scale(int n) { escala = n; }
-void psp_link_queue(const char*) {}
-void psp_window_wait(volatile bool*) {}
-void psp_window_paint() {}
-void psp_window_frame_ready() {}
-bool psp_window_hook_due() { return false; }
-void psp_window_texture(unsigned, int, int, int, int, void*) {}
-double psp_window_present_gpu(bool) { return -1.0; }
-void psp_window_texture_dual(unsigned) {}
-void psp_window_texture_mid(unsigned, int) {}
-void psp_window_mid_stats(int* n, double* avg, double* mx) { *n = 0; *avg = *mx = 0; }
-double psp_window_mid_due() { return 0.0; }
-void psp_window_mid_paint() {}
-void psp_window_notice(const char* utf8) { if (utf8) printf("%s\n", utf8); }
-void psp_window_repeat(int) {}
-void psp_window_target(int* w, int* h) { *w = 480 * escala; *h = 272 * escala; }
-double psp_window_fps() { return 0; }
-double psp_window_aspect() { return 480.0 / 272.0; }
-uint32_t psp_window_buttons() { return 0; }
-void psp_window_sample() {}
-void psp_window_lat(int, int) {}
-int psp_window_language() { return 1; }
-void psp_window_busy(int, int, int) {}
-void psp_window_rumble(float, float, int) {}
-void psp_window_rumble_set(int, float, float, int) {}
-void psp_window_stick(uint8_t* x, uint8_t* y) { *x = 128; *y = 128; }
-int psp_input_local(int, uint32_t*, uint8_t*, uint8_t*) { return 1; }
-bool psp_window_report_requested() { return false; }
-bool psp_window_capture_requested() { return false; }
-int psp_window_debug() { return 0; }
-int psp_window_aniso() { return 0; }
-int psp_window_bias() { return 0; }
-bool psp_window_dump_requested() { return false; }
-bool psp_window_scene_requested() { return false; }
-bool psp_window_lod_toggle() { return false; }
-void psp_window_osk_open(const char*, const char*, int) {}
-void psp_window_text_capture(int) {}
-int psp_window_text_pop() { return 0; }
-int psp_window_osk_state(char* s, int) { if (s) *s = 0; return 2; }
-bool psp_window_clock_requested() { return false; }
-bool psp_window_rate_requested() { return false; }
-bool psp_window_pos_requested() { return false; }
-void psp_window_sleep(int ms) { (void)ms; }
-void psp_window_bm_end(const char*) { abierta = false; }
-bool psp_swap_hidden() { return false; }
-int psp_swap_gain() { return 256; }
-bool psp_swap_cut() { return false; }
-void psp_swap_sound_on() {}
-bool psp_swap_failed() { return false; }
-bool psp_swap_args(int*, int*, int*, int*) { return false; }
-void psp_swap_request(bool, int, int, int) {}
-void psp_swap_ready() {}
-uint32_t psp_window_ram_mb() { return 0; }
-unsigned psp_window_ms() { return 0; }
-double psp_window_clock() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
+#include "ui/window_mobile.h"
 #endif
 
 bool psp_window_open() { return abierta; }
