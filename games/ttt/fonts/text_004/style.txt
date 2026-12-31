@@ -1,0 +1,3 @@
+scale=4
+align=left
+font=Exo 2 Bold, SIL OFL 1.1
