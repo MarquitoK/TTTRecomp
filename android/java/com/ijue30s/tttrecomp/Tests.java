@@ -44,8 +44,8 @@ final class Tests {
     String head() {
         return Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", app " + ver() + "\n" + read(new File(root, ".listo"), 200);
     }
-    static String ver() { return "0.8"; }
-    private static final String[] KEEP = {"perf ", "es:", "gl:", "gfx", "sound:", "sonido:", "vtx: M", "hilos", "input: contexto", "rueda:", "revenge:", "gpu_res", "load:", "prof:", "save:", "input: pausa", "resolucion interna", "gpu: ajustes", "gpu: medicion"};
+    static String ver() { return "0.10"; }
+    private static final String[] KEEP = {"perf ", "hilo gl", "ritmo:", "es:", "gl:", "gfx", "sound:", "sonido:", "vtx: M", "hilos", "input: contexto", "rueda:", "revenge:", "gpu_res", "load:", "prof:", "save:", "input: pausa", "resolucion interna", "gpu: ajustes", "gpu: medicion"};
     static boolean keep(String s) {
         for (String k : KEEP) if (s.startsWith(k)) return true;
         return s.startsWith("arranque: ") && !s.contains("perfil") && !s.contains("categoria") || s.startsWith("benchmark") && !s.contains("  TTT_") || s.contains("error") || s.contains("FALLO") || s.contains("MOTIVO");

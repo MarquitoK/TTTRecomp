@@ -9,6 +9,11 @@ std::string psp_gpu_bm_tex();
 void psp_window_bm_end(const char* path);
 uint32_t psp_window_ram_mb();
 void psp_window_target(int* w, int* h);
+#ifdef _WIN32
+static std::string gfx_thread_stats(int) { return ""; }
+#else
+std::string gfx_thread_stats(int frames);
+#endif
 
 enum { BM_OFF, BM_BOOT, BM_MENU, BM_SELECT, BM_LOAD, BM_WARM, BM_RUN, BM_DONE };
 struct BmState {
@@ -135,7 +140,7 @@ static void bm_start_run() {
     bm.last = 0; bm.slow_n = 0;
     bm.t_run = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (bm.detail) psp_gpu_bm_tex();
-    psp_gpu_bm(true); psp_gpu_bm_cpu(true);
+    psp_gpu_bm(true); psp_gpu_bm_cpu(true); gfx_thread_stats(0);
     for (auto& x : bm.sub) x = 0;
     if (bm.detail) perf_pico_ms = 1e9;   // bm_frame logs the slow frames of the run by their own work
     perf_frame_hook = bm_frame;
@@ -169,7 +174,7 @@ static void bm_part_end() {
     char b[600]; int o = snprintf(b, sizeof b, "parte %d [%s ] x%d: %.1f FPS, trabajo %.1f ms |", (int)bm.phase + 1, bm.plan[bm.phase].c_str(), psp_scale(), n * 1000.0 / wall, work * k);
     for (int z = 0; z < PZ_N && o < 500; z++) if (bm.acc[z] * k >= 0.1) o += snprintf(b + o, sizeof b - o, " %s %.1f", ZN[z], bm.acc[z] * k);
     const std::string gpu = psp_gpu_bm(false); if (!bm_kv(gpu, "gpu_ts").empty()) o += snprintf(b + o, sizeof b - o, " | GPU %s ms", bm_kv(gpu, "gpu_ts").c_str());
-    std::string l = b; const std::string sp = plat_speeds(); if (!sp.empty()) l += " | MHz " + sp;
+    std::string l = b + gfx_thread_stats((int)n); const std::string sp = plat_speeds(); if (!sp.empty()) l += " | MHz " + sp;
     printf("benchmark: %s\n", l.c_str()); bm.phases += l + "\n";
 }
 

@@ -6146,7 +6146,9 @@ static int pm_mode() {
 }
 static bool pm_check() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_PART_MEMO_CHECK"); v = e && *e ? atoi(e) : 0; } return v > 0; }
 
+volatile int psp_skip_draw = 0, psp_skipped = 0;
 static void primitive_one(uint32_t arg) {
+    if (psp_skip_draw) { psp_skipped = 1; const Fmt fm = format(R[0x12]); if (!fm.idx) v_addr += (arg & 0xFFFF) * fm.stride; return; }
     PERF_N(PC_PRIM, 1);
     uint64_t pq0 = cp_on() ? perf_clock() : 0, pqt = pq0;
     const int pmm = pm_mode();

@@ -297,7 +297,7 @@ static bool cl_mate(uint32_t f) {
 static void tc_tick(const Ctx& c, uint32_t o, uint32_t f) {
     TouchRows& t = psp_touch_rows; static int n = 0; static uint32_t lf = 0;
     if (!input_touch_on() || !f) { t.n = 0; return; }
-    static unsigned cn = 0; if (!(cn++ % 3)) t.combo = hud_guest(c, 0x0899881Cu, psp_l32(f + 0x2C)) != 0;   // hits going on: ki blast is one more blow
+    static unsigned cn = 0; if (!(cn++ % 3)) { const uint32_t act = psp_l32(f + 0x984); static int k = 0; k = act >= 0x49u && act <= 0xBBu && hud_guest(c, 0x0899881Cu, psp_l32(f + 0x2C)) != 0 ? 3 : k ? k - 1 : 0; t.combo = k > 0; }   // blows of his own going on: ki blast is one more
     const uint32_t tb = psp_l32(0x08A7DBC8u), b = tb ? psp_l32(tb + 4) : 0; const int m = tb ? (int)psp_l32(tb) : 0; int foes = 0;
     for (int i = 0; i < m && i < 8 && b; i++) { const uint32_t g = b + 0x1A90u * i; if (psp_l32(g + 0xC) && psp_l32(g + 4) != psp_l32(f + 4) && (int)psp_l32(g + 0x1A38) > 0) foes++; }
     t.foes = foes; t.mate = cl_mate(f); t.vb = psp_l32(0x08A78E14u);

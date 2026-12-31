@@ -21,7 +21,7 @@ class Touch extends View {
     static final class Fx { int k; float x, y, a, b; long t; Fx(int k, float x, float y, float a, float b) { this.k = k; this.x = x; this.y = y; this.a = a; this.b = b; t = SystemClock.uptimeMillis(); } }
 
     final B[] all = {
-        new B(BATTLE, "ki", "battle_blast", R.drawable.c_ki, 15, 43, 25, false), new B(BATTLE, "guardia", "battle_guard", R.drawable.c_guardia, 15, 17, 25, false), new B(BATTLE, "dash", "battle_dash", R.drawable.c_volar, 40, 15, 23, false), new B(BATTLE, "burla", "battle_emote", R.drawable.c_burla, 38, 70, 11, false), new B(BATTLE, "altura", null, 0, 9, 68, 8, false), new B(BATTLE, "rival", "battle_target", R.drawable.c_rival, 25, 72, 12, false),
+        new B(BATTLE, "ki", "battle_blast", R.drawable.c_ki, 15, 43, 25, false), new B(BATTLE, "guardia", "battle_guard", R.drawable.c_guardia, 40, 15, 23, false), new B(BATTLE, "dash", "battle_dash", R.drawable.c_volar, 15, 17, 25, false), new B(BATTLE, "burla", "battle_emote", R.drawable.c_burla, 38, 70, 11, false), new B(BATTLE, "altura", null, 0, 9, 68, 8, false), new B(BATTLE, "rival", "battle_target", R.drawable.c_rival, 25, 72, 12, false),
         new B(BATTLE, "contra", "battle_transform", R.drawable.c_contra, 41, 40, 23, false), new B(BATTLE, "carga", "battle_charge", R.drawable.c_carga, 15, 57, 25, true), new B(BATTLE, "transformar", null, 0, 34, 66, 11, true), new B(BATTLE, "aliado", null, R.drawable.c_aliado, 9, 28, 13, true),
         new B(BATTLE, "empuja", "battle_blast", R.drawable.c_empuja, 34, 38, 60, false),
         new B(STORY, "volar", "story_fly", R.drawable.c_volar, 15, 43, 25, false), new B(STORY, "sigue", "story_next", R.drawable.c_sigue, 15, 17, 25, false), new B(STORY, "habilidad", "story_ability", R.drawable.c_habilidad, 40, 17, 20, false), new B(STORY, "sentir", "story_concentration", R.drawable.c_sentir, 40, 41, 20, false), new B(STORY, "mapa", "story_map", R.drawable.c_mapa, 15, 60, 20, true),
@@ -30,7 +30,7 @@ class Touch extends View {
     final HashMap<String, B> by = new HashMap<>(); final HashMap<Integer, Bitmap> img = new HashMap<>(), faces = new HashMap<>(); final HashMap<String, Integer> ids = new HashMap<>(); final HashMap<Integer, Long> seen = new HashMap<>(); final HashSet<Integer> asked = new HashSet<>();
     final HashMap<Integer, F> fin = new HashMap<>(); final ArrayList<Fx> fx = new ArrayList<>(); final Handler h = new Handler(Looper.getMainLooper());
     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG), q = new Paint(Paint.ANTI_ALIAS_FLAG), v = new Paint(Paint.ANTI_ALIAS_FLAG), g = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG); final RectF rf = new RectF(), rb = new RectF(); final Rect rs = new Rect(); final Path path = new Path(); final Matrix mx = new Matrix();
-    final int[] st = new int[96]; final float[] gr = new float[96]; String[] names = {}, forms = {}; int ctx = -1, phase, flags, rows, glyphs, nt; float u = 7, size = 1, alpha = 1; boolean es, panel; Typeface fight, menu;
+    final int[] st = new int[96]; final float[] gr = new float[96]; String[] names = {}, forms = {}; int ctx = -1, phase, flags, rows, glyphs, nt; float u = 7, size = 1, alpha = 1; boolean es = Locale.getDefault().getLanguage().equals("es"), panel; Typeface fight, menu;
     F stick, charge; long tapD, sayT, fpsT, panelT, chargeT, hintT, vsT; String say = "", fps = "", side = "battle_"; float span; final android.content.SharedPreferences pr;
 
     Touch(Context c) {
@@ -46,8 +46,8 @@ class Touch extends View {
     void buzz() { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING); }
 
     void poll() {
-        h.postDelayed(this::poll, 40); final int a = ctx, b = flags, c = phase, d = rows, e = marks(); final long s = sum();
-        Game.state(st, gr); ctx = st[0]; phase = st[1]; flags = st[2]; rows = st[3]; glyphs = st[22]; es = st[47] == 3; nt = st[48]; final long t = sum(), now = SystemClock.elapsedRealtime();
+        h.postDelayed(this::poll, 40); final int a = ctx, b = flags, c = phase, d = rows, e = marks(); final long s = sum(); final boolean wes = es;
+        Game.state(st, gr); ctx = st[0]; phase = st[1]; flags = st[2]; rows = st[3]; glyphs = st[22]; if (st[47] > 0) es = st[47] == 3; nt = st[48]; final long t = sum(), now = SystemClock.elapsedRealtime();
         for (int i = 0; i < glyphs; i++) seen.put(st[23 + i], now);
         if (a != ctx || s != t || names.length != rows) names = rows > 0 ? Game.names().split("\n", -1) : new String[0];
         if (a != ctx || s != t || forms.length != nt) { forms = nt > 0 ? Game.forms().split("\n", -1) : new String[0]; for (int i = 0; i < nt; i++) want(st[52 + i * 4]); }
@@ -55,7 +55,7 @@ class Touch extends View {
         if (panel && (!fight() || nt == 0 || now - panelT > 6000)) panel = false;
         if (c != phase && phase == 4 && ctx == BATTLE && pr.getInt("gestos", 0) < 2) { pr.edit().putInt("gestos", pr.getInt("gestos", 0) + 1).apply(); hintT = now + 7000; }
         if (now > fpsT) { fpsT = now + 500; final String f = String.format(Locale.US, "%.0f", Game.fps()); if (!f.equals(fps)) { fps = f; if (ctx != MENU) invalidate(); } }
-        if (a != ctx || b != flags || c != phase || s != t || e != marks() || (flags & (PROMPT | REVENGE | CLASH)) != 0 || !say.isEmpty() && now > sayT || hintT > 0) { if (now > sayT) say = ""; if (now > hintT + 400) hintT = 0; invalidate(); }
+        if (wes != es || a != ctx || b != flags || c != phase || s != t || e != marks() || (flags & (PROMPT | REVENGE | CLASH)) != 0 || !say.isEmpty() && now > sayT || hintT > 0) { if (now > sayT) say = ""; if (now > hintT + 400) hintT = 0; invalidate(); }
     }
     long sum() { long s = 0; for (int i = 4; i < 22; i++) s = s * 31 + st[i]; for (int i = 48; i < 49 + nt * 4 && i < 96; i++) s = s * 31 + st[i]; return s; }
     void want(int id) {   // a portrait, read apart
@@ -119,16 +119,16 @@ class Touch extends View {
             if ((flags & VIEWER) != 0 && fin.size() == 2 && e.getPointerCount() >= 2) pinch(e);
             for (int k = 0; k < e.getPointerCount(); k++) { final F f = fin.get(e.getPointerId(k)); if (f != null) { f.x = e.getX(k); f.y = e.getY(k); move(f); } }
         }
-        invalidate(); return true;
+        if (e.getActionMasked() == MotionEvent.ACTION_MOVE) soon(); else invalidate(); return true;
     }
     void pinch(MotionEvent e) { final float d = (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1)); if (span > 0 && d > 0) Game.look(0, 0, d / span); span = d; }
     void begin(F f) {
         span = 0; f.k = "nada"; if ((flags & PADS) != 0) return;
         if ((flags & TITLE) != 0 || ctx == BATTLE && !fight()) { f.k = "toque"; return; }
         if (ctx == MENU) Game.tap(-1, -1);   // a new finger ends what the last one was doing
-        if (panel) { final int i = formAt(f.x, f.y); if (i >= 0) { change(i); return; } panel = false; }
+        if (panel) { final int i = formAt(f.x, f.y); if (i >= 0) { change(i); return; } panel = false; final B b = hit(f.x, f.y); if (b != null && b.id.equals("transformar")) { buzz(); return; } }
         if (cards() && f.x > getWidth() * 0.5f) { final int i = cardAt(f.x, f.y); if (i < 0) return; buzz(); f.k = "tecnica"; f.dir = i; if (lock(i)) { f.fired = true; tell(es ? "Falta energía" : "Not enough energy", 900); } else { f.code = row(i); Game.touch(f.code, 1); } return; }
-        for (int i = 0; i < chips.length; i++) if (!chips[i].r.isEmpty() && f.x > chips[i].r.left - 2 * u && f.y > chips[i].r.top - 0.8f * u && f.y < chips[i].r.bottom + 2 * u && f.x < chips[i].r.right + 3 * u) { f.c = chips[i]; f.c.on = true; f.k = "ficha"; buzz(); hold(f.c.act, 1); return; }
+        if (ctx == MENU) for (int i = 0; i < chips.length; i++) if (!chips[i].r.isEmpty() && f.x > chips[i].r.left - 2 * u && f.y > chips[i].r.top - 0.8f * u && f.y < chips[i].r.bottom + 2 * u && f.x < chips[i].r.right + 3 * u) { f.c = chips[i]; f.c.on = true; f.k = "ficha"; buzz(); hold(f.c.act, 1); return; }
         f.b = hit(f.x, f.y); final boolean l = f.x < getWidth() * 0.5f;
         if (f.b != null) { f.k = f.b.id; f.b.on = true; buzz(); }
         else if ((flags & CLASH) != 0) f.k = "empuja"; else if ((flags & VIEWER) != 0) f.k = "visor"; else if (ctx == MENU) f.k = stick == null ? "opcion" : "nada"; else f.k = l ? stick == null ? "stick" : "nada" : ctx == BATTLE ? "mano" : "zona";
@@ -240,8 +240,11 @@ class Touch extends View {
         if (!say.isEmpty() && now < sayT) text(c, fight, say, getWidth() * 0.5f, getHeight() * 0.25f, 5.6f * u, 0xFFFFFF, 1, Paint.Align.CENTER, 0.14f, INK);
         if (hintT > now && fight() && !cards()) hints(c, Math.min(1, (hintT - now) / 400f));
         if (ctx != MENU && Game.TESTS) text(c, fight, fps, getWidth() * 0.5f + 8 * u, 8.2f * u, 3.4f * u, 0xFFFFFF, 0.8f, Paint.Align.LEFT, 0.16f, INK);
-        if (run) postInvalidateOnAnimation();
+        drawn = up; late = false; if (run) soon();
     }
+    // the controls are drawn 30 times per second at most: the game needs the same graphics card
+    long drawn; boolean late;
+    void soon() { final long w = drawn + 33 - SystemClock.uptimeMillis(); if (w <= 0) invalidate(); else if (!late) { late = true; postInvalidateDelayed(w); } }
     void margins(Canvas c) {   // the menus are 16:9: what is left at the sides of a wider screen
         final float w = band(), W = getWidth(), H = getHeight(); for (int s = 0; s < 2; s++) { final float a = s == 0 ? 0 : W - w, b = s == 0 ? w : W; grad(0, 0, 0, H, 0xFF123C9C, 0xFF07163F); c.drawRect(a, 0, b, H, v); final float e = s == 0 ? w : W - w, k = s == 0 ? -1 : 1; grad(e, 0, e + k * 7 * u, 0, 0x66000820, 0x00000820); c.drawRect(Math.min(e, e + k * 7 * u), 0, Math.max(e, e + k * 7 * u), H, v); fill(0x6FC0FF, 0.8f); c.drawRect(Math.min(e, e + k * 0.35f * u), 0, Math.max(e, e + k * 0.35f * u), H, v); }
     }

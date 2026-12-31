@@ -861,7 +861,7 @@ static void engine(int ctx, bool focused, bool mouse_ok, uint32_t* b, float* sx,
         for (int d = 0; d < 2; d++) {
             int kind = d == 0 ? A.k_pad : A.k_kb, mod = d == 0 ? A.mod_pad : A.mod_kb; bool own = false;
 #ifndef _WIN32
-            if (d == 1) { mod = -1; own = true; if (kind == K_DOUBLE) kind = K_TAP; }   // every action has its own place on the screen
+            if (d == 1) { mod = -1; own = true; if (kind == K_DOUBLE || a == A_S_TR1) kind = K_TAP; }   // every action has its own place on the screen
 #endif
             if (kind == K_NONE || (wheel && tw_skip(a, d, tw_zk, tw_r3)) || (rv_fired && a == A_B_TRANSF) || (pd_fired && (a == A_B_TRANSF || a == A_B_EMOTE)) || (pd_pan && pd_pan_skip(a, d, pd_padh ? 0 : 1))) { eng->act_v[a][d] = 0; eng->act_prev[a][d] = false; continue; }
             bool modok = mod < 0 || mod_held(mod, d, focused, mouse_ok);
@@ -1064,7 +1064,7 @@ static void input_shortcuts_off() {}
 static void input_init() {
     cfg_cargar();
 #ifndef _WIN32
-    for (int a = 0; a < N_ACTIONS; a++) { memset(cfg.kb[a], 0, sizeof cfg.kb[a]); if (ACT[a].k_kb != K_NONE) cfg.kb[a][0] = C_TOUCH(a); }
+    for (int a = 0; a < N_ACTIONS; a++) { memset(cfg.kb[a], 0, sizeof cfg.kb[a]); if (ACT[a].k_kb != K_NONE || a == A_S_TR1) cfg.kb[a][0] = C_TOUCH(a); }
 #endif
     input_shortcuts_off();
     InitializeCriticalSection(&input_cs);

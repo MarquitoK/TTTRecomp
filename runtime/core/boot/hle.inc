@@ -257,10 +257,10 @@ static void psp_hle_(Ctx& c, int id) {
     } else if (!strcmp(n, "sceDisplaySetFrameBuf")) {
         if (with_window) {
             psp_window_lat(1, psp_thread_current());
-            psp_gpu_to_window(a0, (int)a1, (int)a2);
+            const bool fs_now = fs_present();
+            if (fs_now) psp_gpu_to_window(a0, (int)a1, (int)a2);
             if (psp_window_capture_requested()) psp_gpu_capture(a0, (int)a1, (int)a2);
-            psp_window_repeat(logic_rate());
-            psp_window_frame_ready();
+            if (fs_now) { psp_window_repeat(logic_rate()); psp_window_frame_ready(); }
             perf_frame();
             stall_frame();
             present_thread = psp_thread_current();

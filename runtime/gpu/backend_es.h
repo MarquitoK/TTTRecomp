@@ -7,6 +7,14 @@
 #include <vector>
 #include <string>
 #include <filesystem>
+#include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <thread>
+#include <utility>
+typedef void (*T_glUniform1fv_)(GLint, GLsizei, const GLfloat*);
 #ifdef __ANDROID__
 #include <android/native_window.h>
 #endif
@@ -84,13 +92,19 @@ static int es_code(GLenum f) {
                  case GL_ONE_MINUS_SRC_ALPHA: case 0x88FB: return 5; case GL_DST_ALPHA: return 6; case GL_ONE_MINUS_DST_ALPHA: return 7; case GL_DST_COLOR: return 8; case GL_ONE_MINUS_DST_COLOR: return 9;
                  case GL_CONSTANT_COLOR: return 10; default: return 11; }
 }
-// A shader that reads the target, or that may discard, makes a tile GPU give up on skipping hidden pixels. Only the fighters' layers read it,
-// so those programs get simple twins, used for every draw that needs neither; the uniforms go to all of them.
-struct EsTwin { GLuint p = 0, v[2] = {0, 0}; GLint at = -1, rd[2] = {-1, -1}; int atv = 0, rdv[2] = {0, 0}; std::vector<GLint> m[2]; };
-static EsTwin es_tw[8]; static std::atomic<int> es_twn{0}; static std::mutex es_twm;
+// The programs of the draws decide everything pixel by pixel, and reading the target or a possible discard makes a tile GPU give up on skipping
+// hidden pixels. Those programs get versions made for each state (what does not change in it becomes a constant), built apart from the drawing;
+// meanwhile the general ones serve: 0 reads the target, 1 may discard, 2 neither. The uniforms are kept here and go to a program when it draws.
+struct EsU { std::string name; GLenum type; int n = 1, w = 1; std::vector<GLfloat> v; uint64_t at = 0; };
+struct EsVar { uint64_t key = 0; std::atomic<GLuint> p{0}; bool set = false; std::vector<GLint> loc; uint64_t sync = 0; GLint bl = -1, bc = -1; int last = 0; };
+struct EsTwin { GLuint p = 0; std::string vs, fs; std::vector<EsU> u; std::vector<std::pair<int, int>> of; uint64_t at = 1, kat = 1, kseen = 0; std::vector<int> k; int rd[3] = {-1, -1, -1}; EsVar gen[3]; std::vector<std::unique_ptr<EsVar>> var; EsVar* now = nullptr; int nkind = -1, nbl = 0; };
+static const char* const ES_CONST[] = {"usar_tex", "tf_modo", "tf_alfa", "tf_dbl", "at_on", "at_fn", "at_msk", "st_on", "alfa_doble", "lt_clut", "lt_fmt", "lt_bl", "toon_mode", "mezcla_prog", "ver_lod", "pm_on", "rt_fmt", "soft_bl", "ol_c", "ol_f", "lt_soft", "soft_r"};
+static EsTwin es_tw[8]; static std::atomic<int> es_twn{0}; static std::mutex es_twm; static long es_vn[2] = {0, 0};
 static thread_local GLuint es_real = 0; static thread_local EsTwin* es_cur = nullptr;
 static EsTwin* es_twin(GLuint p) { for (int i = 0, n = es_twn; i < n; i++) if (es_tw[i].p == p) return &es_tw[i]; return nullptr; }
 static void es_bind(GLuint p) { static T_glUseProgram f; if (es_real != p) { es_fn(f, "glUseProgram")(p); es_real = p; } }
+static EsVar* es_pick(EsTwin& t, int kind, int bl); static void es_sync(EsTwin& t, EsVar& x);
+static GLfloat es_int(const EsTwin& t, int i) { return i < 0 ? 0.0f : t.u[(size_t)i].v[0]; }
 static void es_apply() {
     EsBlend& b = es_b; b.dirty = false;
     static T_glEnable en; static T_glDisable di; static T_glBlendFuncSeparate fs; static T_glGetUniformLocation ul; static T_glUniform1i u1; static T_glUniform4fv u4;
@@ -99,7 +113,13 @@ static void es_apply() {
     auto one = [](GLenum f) -> GLenum { return f == 0x8589 ? GL_SRC_ALPHA : f == 0x88FB ? GL_ONE_MINUS_SRC_ALPHA : f; };
     if (two && es_two != ES_NONE) { v = es_code(b.s) | es_code(b.d) << 4 | (b.eq == GL_FUNC_SUBTRACT ? 1 : b.eq == GL_FUNC_REVERSE_SUBTRACT ? 2 : b.eq == GL_MIN ? 3 : b.eq == GL_MAX ? 4 : 0) << 8 | 1 << 12; di(GL_BLEND); }
     else { if (b.on) en(GL_BLEND); else di(GL_BLEND); if (b.on) { if (two) fs(one(b.s), one(b.d), GL_ZERO, GL_ONE); else fs(b.s, b.d, b.sa, b.da); } }
-    if (es_cur) { const bool rd = v || es_cur->rdv[0] || es_cur->rdv[1]; es_bind(rd ? es_cur->p : es_cur->v[es_cur->at >= 0 && !es_cur->atv ? 1 : 0]); if (!rd) return; }
+    if (es_cur) {
+        EsTwin& t = *es_cur; const int kind = v || es_int(t, t.rd[0]) != 0 || es_int(t, t.rd[1]) != 0 ? 0 : t.rd[2] >= 0 && es_int(t, t.rd[2]) == 0 ? 2 : 1;
+        EsVar* x = es_pick(t, kind, v); es_bind(x->p); es_sync(t, *x);
+        if (x->bl >= 0 && x->last != v) { u1(x->bl, v); x->last = v; }
+        if (v && x->bc >= 0) u4(x->bc, 1, b.c);
+        return;
+    }
     if (es_two == ES_NONE || !b.p) return;
     EsProg* q = nullptr; for (EsProg& x : es_progs) if (x.p == b.p) { q = &x; break; }
     if (!q) { es_progs.push_back({b.p, ul(b.p, "es_bl"), ul(b.p, "es_bc"), 0}); q = &es_progs.back(); }
@@ -138,22 +158,73 @@ static GLuint es_build(const std::string& vs, const std::string& fs) {
     }
     return p;
 }
+static void es_places(const EsTwin& t, EsVar& x) {
+    static T_glGetUniformLocation ul; es_fn(ul, "glGetUniformLocation"); x.loc.clear(); for (const EsU& u : t.u) x.loc.push_back(ul(x.p, u.name.c_str()));
+    x.bl = ul(x.p, "es_bl"); x.bc = ul(x.p, "es_bc"); x.sync = 0; x.last = 0; x.set = true;
+}
+static void es_sync(EsTwin& t, EsVar& x) {
+    if (!x.set) es_places(t, x); if (x.sync == t.at) return;
+    static T_glUniform1i u1; static T_glUniform1fv_ f1; static T_glUniform1fv_ f2; static T_glUniform4fv f4; static T_glUniformMatrix4fv m4; es_fn(u1, "glUniform1i"); es_fn(f1, "glUniform1fv"); es_fn(f2, "glUniform2fv"); es_fn(f4, "glUniform4fv"); es_fn(m4, "glUniformMatrix4fv");
+    for (size_t i = 0; i < t.u.size(); i++) {
+        const EsU& u = t.u[i]; const GLint l = x.loc[i]; if (l < 0 || u.at <= x.sync) continue;
+        if (u.w == 0) { if (u.n == 1) u1(l, (GLint)u.v[0]); else { static void (*iv)(GLint, GLsizei, const GLint*); std::vector<GLint> q(u.v.begin(), u.v.end()); es_fn(iv, "glUniform1iv")(l, u.n, q.data()); } }
+        else if (u.w == 1) f1(l, u.n, u.v.data()); else if (u.w == 2) f2(l, u.n, u.v.data()); else if (u.w == 16) m4(l, u.n, GL_FALSE, u.v.data()); else f4(l, u.n, u.v.data());
+    }
+    x.sync = t.at;
+}
 static void es_twins(GLuint p, const std::string& vs, const char* fs) {
     std::lock_guard<std::mutex> g(es_twm); if (es_twn >= 8) return;
     static T_glGetProgramiv gp; static T_glGetUniformLocation ul; static void (*au)(GLuint, GLuint, GLsizei, GLsizei*, GLint*, GLenum*, GLchar*); es_fn(gp, "glGetProgramiv"); es_fn(ul, "glGetUniformLocation"); es_fn(au, "glGetActiveUniform");
-    EsTwin& t = es_tw[es_twn]; t = EsTwin();
-    for (int k = 0; k < 2; k++) if (!(t.v[k] = es_build(vs, es_glsl(fs, k + 1)))) { printf("es: programa simple %d no disponible\n", k + 1); return; }
-    GLint n = 0; gp(p, 0x8B86, &n);
+    EsTwin& t = es_tw[es_twn]; t.vs = vs; t.fs = fs; t.gen[0].p = p;
+    for (int k = 1; k < 3; k++) { const GLuint q = es_build(vs, es_glsl(fs, k)); if (!q) { printf("es: programa simple %d no disponible\n", k); return; } t.gen[k].p = q; }
+    GLint n = 0; gp(p, 0x8B86, &n); t.u.clear(); t.of.clear();
     for (GLint i = 0; i < n; i++) {
-        char nm[128]; GLint z = 0; GLenum ty = 0; au(p, (GLuint)i, sizeof nm, nullptr, &z, &ty, nm); std::string b = nm; const size_t c = b.find('['); if (c != std::string::npos) b.resize(c);
-        for (GLint j = 0; j < z; j++) {
-            const std::string e = c == std::string::npos ? b : b + "[" + std::to_string(j) + "]"; const GLint l = ul(p, e.c_str()); if (l < 0) continue;
-            for (int k = 0; k < 2; k++) { if (t.m[k].size() <= (size_t)l) t.m[k].resize((size_t)l + 1, -1); t.m[k][(size_t)l] = ul(t.v[k], e.c_str()); }
+        char nm[128]; GLint z = 0; GLenum ty = 0; au(p, (GLuint)i, sizeof nm, nullptr, &z, &ty, nm); EsU u; u.name = nm; const size_t c = u.name.find('['); if (c != std::string::npos) u.name.resize(c);
+        if (u.name == "es_bl" || u.name == "es_bc") continue;
+        u.type = ty; u.n = z; u.w = ty == 0x1406 ? 1 : ty == 0x8B50 ? 2 : ty == 0x8B52 ? 4 : ty == 0x8B5C ? 16 : 0; u.v.assign((size_t)z * std::max(1, u.w), 0.0f); u.at = 1;
+        for (GLint j = 0; j < z; j++) { const GLint l = ul(p, (c == std::string::npos ? u.name : u.name + "[" + std::to_string(j) + "]").c_str()); if (l < 0) continue; if (t.of.size() <= (size_t)l) t.of.resize((size_t)l + 1, {-1, 0}); t.of[(size_t)l] = {(int)t.u.size(), j}; }
+        t.u.push_back(u);
+    }
+    auto at = [&](const char* nm) { for (size_t i = 0; i < t.u.size(); i++) if (t.u[i].name == nm) return (int)i; return -1; };
+    t.k.clear(); for (const char* nm : ES_CONST) { const int i = at(nm); if (i >= 0) t.k.push_back(i); }
+    t.rd[0] = at("pm_on"); t.rd[1] = at("mezcla_prog"); t.rd[2] = at("at_on"); t.p = p; es_twn++;
+}
+// one state, one program: its constants go after the last uniform
+static std::string es_made(const EsTwin& t, int kind, int bl, const std::vector<GLfloat>& kv) {
+    std::string f = t.fs, d; const size_t u = f.rfind("uniform "), e = f.find('\n', u);
+    for (size_t i = 0; i < t.k.size(); i++) { const EsU& q = t.u[(size_t)t.k[i]]; char b[80]; if (q.w) snprintf(b, sizeof b, "#define %s (%.9g%s)\n", q.name.c_str(), kv[i], kv[i] == floorf(kv[i]) && fabsf(kv[i]) < 1e6f ? ".0" : ""); else snprintf(b, sizeof b, "#define %s (%d)\n", q.name.c_str(), (int)kv[i]); d += b; }
+    f.insert(e + 1, d);
+    es_rep(f, "in vec4 vcol;", "in mediump vec4 vcol;"); es_rep(f, "  vec4 col = vcol;", "  mediump vec4 col = vcol;"); es_rep(f, "{ vec4 tc;", "{ mediump vec4 tc;"); es_rep(f, "    vec4 tc;\n", "    mediump vec4 tc;\n");
+    std::string g = es_glsl(f.c_str(), kind); es_rep(g, "precision highp sampler2D;", "precision mediump sampler2D;");
+    if (!kind) { es_rep(g, "uniform int es_bl;", "const int es_bl = " + std::to_string(bl) + ";"); } else es_rep(g, "layout(location=0) out vec4 es_o; vec4 salida;", "layout(location=0) out mediump vec4 es_o; mediump vec4 salida;");
+    return g;
+}
+struct EsAsk { EsTwin* t; EsVar* x; int kind, bl; std::vector<GLfloat> kv; };
+static std::deque<EsAsk> es_asks; static std::mutex es_askm; static std::condition_variable es_askc;
+static void es_make(const EsAsk& a) {
+    const GLuint p = es_build(a.t->vs, es_made(*a.t, a.kind, a.bl, a.kv)); static T_glFinish fi; es_fn(fi, "glFinish")();
+    if (p) a.x->p = p; else { static int n = 0; if (n++ < 5) printf("es: sin programa para un estado (tipo %d)\n", a.kind); }
+}
+static bool es_here();
+static void es_maker() {
+    if (!es_here()) return;
+    for (;;) { EsAsk a; { std::unique_lock<std::mutex> g(es_askm); es_askc.wait(g, [] { return !es_asks.empty(); }); a = std::move(es_asks.front()); es_asks.pop_front(); } es_make(a); }
+}
+static int es_spec() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_ES_SPEC"); v = e && *e ? atoi(e) : 1; } return v; }   // 2: built on the spot, for the tests
+static EsVar* es_pick(EsTwin& t, int kind, int bl) {
+    if (!es_spec()) return &t.gen[kind];
+    if (t.kat != t.kseen || t.nkind != kind || t.nbl != bl) {
+        t.kseen = t.kat; t.nkind = kind; t.nbl = bl; uint64_t h = 1469598103934665603ull; auto mix = [&](uint32_t x) { h = (h ^ x) * 1099511628211ull; h ^= h >> 29; }; mix((uint32_t)kind); mix((uint32_t)bl);
+        for (int i : t.k) { uint32_t x; memcpy(&x, &t.u[(size_t)i].v[0], 4); mix(x); }
+        t.now = nullptr; for (auto& x : t.var) if (x->key == h) { t.now = x.get(); break; }
+        if (!t.now && t.var.size() < 160) {
+            t.var.push_back(std::make_unique<EsVar>()); t.now = t.var.back().get(); t.now->key = h; EsAsk a{&t, t.now, kind, bl, {}}; for (int i : t.k) a.kv.push_back(t.u[(size_t)i].v[0]);
+            if (es_spec() == 2) es_make(a); else { static bool on = false; if (!on) { on = true; std::thread(es_maker).detach(); } { std::lock_guard<std::mutex> g(es_askm); es_asks.push_back(std::move(a)); } es_askc.notify_one(); }
         }
     }
-    t.at = ul(p, "at_on"); t.rd[0] = ul(p, "pm_on"); t.rd[1] = ul(p, "mezcla_prog"); t.p = p; es_twn++;
+    const bool ok = t.now && t.now->p; es_vn[ok]++; return ok ? t.now : &t.gen[kind];
 }
-GLuint gfx_program(const char* vs, const char* fs) {
+static GLuint es_program(const char* vs, const char* fs) {
 #ifdef TTT_LINUX
     if (const char* e = getenv("TTT_ES_DESKTOP")) if (*e == '1') return 0;
 #endif
@@ -162,37 +233,33 @@ GLuint gfx_program(const char* vs, const char* fs) {
     return p;
 }
 bool gfx_fetch(GLuint p) { return (es_two == ES_FETCH_EXT || es_two == ES_FETCH_ARM) && es_twin(p); }   // that program reads the target by itself: no copies
-static GLint es_loc(const EsTwin* t, int k, GLint l) { return l >= 0 && (size_t)l < t->m[k].size() ? t->m[k][(size_t)l] : -1; }
-#define ES_U(name, type, decl, args) \
-    static void es_p##name(GLuint p, EsTwin* t, GLint l, decl) { static void (*f)(GLuint, GLint, type); es_fn(f, "glProgramUniform" #name); f(p, l, args); if (t) for (int k = 0; k < 2; k++) { const GLint q = es_loc(t, k, l); if (q >= 0) f(t->v[k], q, args); } } \
-    static void e_glUniform##name(GLint l, decl) { static void (*f)(GLint, type); if (l < 0) return; if (es_cur) es_p##name(es_cur->p, es_cur, l, args); else es_fn(f, "glUniform" #name)(l, args); }
-#define ES_C ,
-ES_U(1f, GLfloat, GLfloat a, a)
-ES_U(2f, GLfloat ES_C GLfloat, GLfloat a ES_C GLfloat b, a ES_C b)
-ES_U(4f, GLfloat ES_C GLfloat ES_C GLfloat ES_C GLfloat, GLfloat a ES_C GLfloat b ES_C GLfloat c ES_C GLfloat d, a ES_C b ES_C c ES_C d)
-ES_U(4fv, GLsizei ES_C const GLfloat*, GLsizei n ES_C const GLfloat* a, n ES_C a)
-ES_U(Matrix4fv, GLsizei ES_C GLboolean ES_C const GLfloat*, GLsizei n ES_C GLboolean x ES_C const GLfloat* a, n ES_C x ES_C a)
-#undef ES_C
-#undef ES_U
-static void es_p1i(GLuint p, EsTwin* t, GLint l, GLint a) {
-    static void (*f)(GLuint, GLint, GLint); es_fn(f, "glProgramUniform1i"); f(p, l, a); if (!t) return;
-    for (int k = 0; k < 2; k++) { const GLint q = es_loc(t, k, l); if (q >= 0) f(t->v[k], q, a); }
-    if (l == t->at && a != t->atv) { t->atv = a; if (es_cur == t) es_b.dirty = true; }
-    for (int k = 0; k < 2; k++) if (l == t->rd[k] && a != t->rdv[k]) { t->rdv[k] = a; if (es_cur == t) es_b.dirty = true; }
+static void es_store(EsTwin* t, GLint l, int w, int n, const GLfloat* v) {
+    if (l < 0 || (size_t)l >= t->of.size() || t->of[(size_t)l].first < 0) return;
+    EsU& u = t->u[(size_t)t->of[(size_t)l].first]; const size_t o = (size_t)t->of[(size_t)l].second * std::max(1, u.w); size_t c = (size_t)n * w; if (o + c > u.v.size()) c = u.v.size() - o;
+    if (!memcmp(&u.v[o], v, c * 4)) return;
+    memcpy(&u.v[o], v, c * 4); u.at = ++t->at; for (int k : t->k) if (&t->u[(size_t)k] == &u) t->kat++; if (es_cur == t) es_b.dirty = true;
 }
-static void e_glUniform1i(GLint l, GLint a) { static T_glUniform1i f; if (l < 0) return; if (es_cur) es_p1i(es_cur->p, es_cur, l, a); else es_fn(f, "glUniform1i")(l, a); }
-static void e_glProgramUniform1i(GLuint p, GLint l, GLint a) { if (l >= 0) es_p1i(p, es_twin(p), l, a); }
-static void e_glProgramUniform1f(GLuint p, GLint l, GLfloat a) { if (l >= 0) es_p1f(p, es_twin(p), l, a); }
+static void e_glUniform1f(GLint l, GLfloat a) { static T_glUniform1f f; if (l < 0) return; if (es_cur) es_store(es_cur, l, 1, 1, &a); else es_fn(f, "glUniform1f")(l, a); }
+static void e_glUniform2f(GLint l, GLfloat a, GLfloat b) { static T_glUniform2f f; if (l < 0) return; const GLfloat v[2] = {a, b}; if (es_cur) es_store(es_cur, l, 2, 1, v); else es_fn(f, "glUniform2f")(l, a, b); }
+static void e_glUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) { static T_glUniform4f f; if (l < 0) return; const GLfloat v[4] = {a, b, c, d}; if (es_cur) es_store(es_cur, l, 4, 1, v); else es_fn(f, "glUniform4f")(l, a, b, c, d); }
+static void e_glUniform4fv(GLint l, GLsizei n, const GLfloat* v) { static T_glUniform4fv f; if (l < 0) return; if (es_cur) es_store(es_cur, l, 4, n, v); else es_fn(f, "glUniform4fv")(l, n, v); }
+static void e_glUniformMatrix4fv(GLint l, GLsizei n, GLboolean x, const GLfloat* v) { static T_glUniformMatrix4fv f; if (l < 0) return; if (es_cur) es_store(es_cur, l, 16, n, v); else es_fn(f, "glUniformMatrix4fv")(l, n, x, v); }
+static void e_glUniform1i(GLint l, GLint a) { static T_glUniform1i f; if (l < 0) return; const GLfloat v = (GLfloat)a; if (es_cur) es_store(es_cur, l, 1, 1, &v); else es_fn(f, "glUniform1i")(l, a); }
+static void e_glProgramUniform1i(GLuint p, GLint l, GLint a) { static void (*f)(GLuint, GLint, GLint); if (l < 0) return; const GLfloat v = (GLfloat)a; if (EsTwin* t = es_twin(p)) es_store(t, l, 1, 1, &v); else es_fn(f, "glProgramUniform1i")(p, l, a); }
+static void e_glProgramUniform1f(GLuint p, GLint l, GLfloat a) { static void (*f)(GLuint, GLint, GLfloat); if (l < 0) return; if (EsTwin* t = es_twin(p)) es_store(t, l, 1, 1, &a); else es_fn(f, "glProgramUniform1f")(p, l, a); }
+static bool es_kept(GLuint p, GLint l, const GLfloat** v, int* n) { EsTwin* t = es_twin(p); if (!t) return false; *n = 0; if (l >= 0 && (size_t)l < t->of.size() && t->of[(size_t)l].first >= 0) { EsU& u = t->u[(size_t)t->of[(size_t)l].first]; *n = std::max(1, u.w); *v = &u.v[(size_t)t->of[(size_t)l].second * *n]; } return true; }
+static void e_glGetUniformfv(GLuint p, GLint l, GLfloat* o) { static void (*f)(GLuint, GLint, GLfloat*); const GLfloat* v; int n; if (es_kept(p, l, &v, &n)) { if (n) memcpy(o, v, (size_t)n * 4); } else es_fn(f, "glGetUniformfv")(p, l, o); }
+static void e_glGetUniformiv(GLuint p, GLint l, GLint* o) { static void (*f)(GLuint, GLint, GLint*); const GLfloat* v; int n; if (es_kept(p, l, &v, &n)) { for (int i = 0; i < n; i++) o[i] = (GLint)v[i]; } else es_fn(f, "glGetUniformiv")(p, l, o); }
 static void e_glGetIntegerv(GLenum n, GLint* v) { static T_glGetIntegerv f; if (n == GL_CURRENT_PROGRAM) *v = (GLint)es_b.p; else es_fn(f, "glGetIntegerv")(n, v); }
 static void e_glDeleteProgram(GLuint p) { static T_glDeleteProgram f; es_fn(f, "glDeleteProgram")(p); if (es_real == p) es_real = 0; for (size_t i = 0; i < es_progs.size(); i++) if (es_progs[i].p == p) { es_progs.erase(es_progs.begin() + (long)i); break; } }
 static void e_glDrawArrays(GLenum m, GLint a, GLsizei n) { static T_glDrawArrays f; if (es_b.dirty) es_apply(); es_fn(f, "glDrawArrays")(m, a, n);
 #ifdef TTT_LINUX
-    if (et_on()) { et_n++; et_v += n; et_k[es_cur ? (es_real == es_cur->p ? 0 : es_real == es_cur->v[0] ? 1 : 2) : 3] += n; if (n <= 6) printf("traza:     pasada completa, programa %u\n", es_b.p); }
+    if (et_on()) { et_n++; et_v += n; et_k[es_cur ? (es_cur->nkind) : 3] += n; if (n <= 6) printf("traza:     pasada completa, programa %u\n", es_b.p); }
 #endif
 }
 static void e_glDrawElements(GLenum m, GLsizei n, GLenum t, const void* i) { static T_glDrawElements f; if (es_b.dirty) es_apply(); es_fn(f, "glDrawElements")(m, n, t, i);
 #ifdef TTT_LINUX
-    if (et_on()) { et_n++; et_v += n; et_k[es_cur ? (es_real == es_cur->p ? 0 : es_real == es_cur->v[0] ? 1 : 2) : 3] += n; }
+    if (et_on()) { et_n++; et_v += n; et_k[es_cur ? (es_cur->nkind) : 3] += n; }
 #endif
 }
 
@@ -251,7 +318,7 @@ static void* es_proc(const char* n) {
     E(glShaderSource) E(glClearDepth) E(glDrawBuffer) E(glEnable) E(glDisable) E(glIsEnabled) E(glTexParameterf) E(glTexImage2D)
     E(glTexSubImage2D) E(glTexImage2DMultisample) E(glReadPixels) E(glGetBufferSubData)
     E(glBlendFunc) E(glBlendFuncSeparate) E(glBlendEquation) E(glBlendColor) E(glUseProgram) E(glDeleteProgram) E(glDrawArrays) E(glDrawElements)
-    E(glUniform1i) E(glUniform1f) E(glUniform2f) E(glUniform4f) E(glUniform4fv) E(glUniformMatrix4fv) E(glProgramUniform1i) E(glProgramUniform1f) E(glGetIntegerv)
+    E(glUniform1i) E(glUniform1f) E(glUniform2f) E(glUniform4f) E(glUniform4fv) E(glUniformMatrix4fv) E(glProgramUniform1i) E(glProgramUniform1f) E(glGetIntegerv) E(glGetUniformfv) E(glGetUniformiv)
 #undef E
     if (void* p = es_lib ? dlsym(es_lib, n) : nullptr) return p;
     static const char* const EXT[] = {"glQueryCounter", "glGetQueryObjectiv", "glGetQueryObjectui64v"};
@@ -274,6 +341,7 @@ static EGLSurface es_surface(HWND h) {
 #endif
 }
 
+static void* gt_proc(const char* n);
 static bool es_init(HWND h) {
 #ifdef __ANDROID__
     es_lib = dlopen("libGLESv3.so", RTLD_NOW);
@@ -299,7 +367,7 @@ static bool es_init(HWND h) {
     for (int i = 0; i < ES_POOL; i++) { es_pool[i] = eglCreateContext(es_dpy, es_cfg, es_ctx, xa); es_pool_srf[i] = eglCreatePbufferSurface(es_dpy, es_cfg, pa); }
     if (!eglMakeCurrent(es_dpy, es_srf, es_srf, es_ctx)) { printf("es: contexto no valido (0x%X)\n", eglGetError()); return false; }
     es_mine = true; es_win = h;
-    if (!gfx_load(es_proc)) return false;
+    if (!gfx_load(gt_proc)) return false;
     {
         const std::string x = std::string(" ") + (glGetString(0x1F03) ? (const char*)glGetString(0x1F03) : "") + " "; auto has = [&](const char* n) { return x.find(std::string(" ") + n + " ") != std::string::npos; };
         es_two = has("GL_EXT_blend_func_extended") ? ES_DUAL : has("GL_EXT_shader_framebuffer_fetch") ? ES_FETCH_EXT : has("GL_ARM_shader_framebuffer_fetch") ? ES_FETCH_ARM : ES_NONE;
@@ -327,7 +395,7 @@ void gfx_window(HWND h) {
     es_new = h; es_change = true;
     if (!h) for (int i = 0; i < 250 && es_change; i++) usleep(2000);   // it may not be touched once this returns
 }
-void gfx_window_apply() {   // by the thread that owns the context
+static void es_window_apply() {   // by the thread that owns the context
     if (!es_change) return;
     HWND h = es_new;
     eglMakeCurrent(es_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -343,7 +411,7 @@ static void es_swap() {
 #ifdef TTT_LINUX
     if (et_on()) { et_end("PRESENTA"); printf("traza: vertices: lee el destino %ld, con descarte %ld, simple %ld, otros %ld\n", et_k[0], et_k[1], et_k[2], et_k[3]); } et_f++;
 #endif
-    gfx_window_apply();
+    es_window_apply();
     const int v = es_vs.exchange(-1); if (v >= 0) eglSwapInterval(es_dpy, v);
     eglSwapBuffers(es_dpy, es_srf);
 }
@@ -352,4 +420,8 @@ static bool es_no_open(HWND) { return false; }
 static bool es_no_begin() { return false; }
 static void es_no() {}
 
-static const GfxBackend GFX_OPENGL = {"opengl", es_init, es_here, es_swap, es_vsync, es_proc, es_no_open, es_no_begin, es_no, es_no, nullptr};
+#include "gpu/gl_thread.h"
+GLuint gfx_program(const char* vs, const char* fs) { if (!gt_rec()) return es_program(vs, fs); GLuint p = 0; gt_sync([&] { p = es_program(vs, fs); }, "programa"); return p; }
+void gfx_window_apply() { if (!gt_rec()) es_window_apply(); else if (es_change) gt_sync([] { es_window_apply(); }, "ventana"); }
+
+static const GfxBackend GFX_OPENGL = {"opengl", gt_init, gt_here, gt_swap, es_vsync, gt_proc, es_no_open, es_no_begin, es_no, es_no, nullptr};

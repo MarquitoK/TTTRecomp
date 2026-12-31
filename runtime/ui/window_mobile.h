@@ -5,7 +5,7 @@
 #include "platform/platform.h"
 #include "gpu/gl.h"
 #include "ui/window_mobile_api.h"
-static bool completa = true;
+static bool completa = true, window_centered = false;
 static int vista_var = -1;
 static int modo_vista() { if (vista_var < 0) { const char* e = getenv("TTT_FIT"); vista_var = e ? atoi(e) : 2; } return vista_var; }
 #include "ui/settings_file.h"

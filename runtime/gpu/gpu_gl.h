@@ -1197,7 +1197,7 @@ static const char* GLR_FS =
     "uniform int at_on, at_fn, at_ref, at_msk;\n"
     "uniform int st_on; uniform float st_ref;\n"
     "uniform int alfa_doble;\n"
-    "uniform int rt_fmt, clut_desp, clut_masc; uniform float ol_c;\n"
+    "uniform int rt_fmt, clut_desp, clut_masc; uniform float ol_c, ol_f;\n"
     "uniform sampler2D dst0;\n"
     "uniform int mezcla_prog;\n"
     "uniform int ver_lod;\n"
@@ -1244,7 +1244,7 @@ static const char* GLR_FS =
     "    vec4 tc;\n"
     "    if(usar_tex == 2){\n"
     "      ivec2 tam = textureSize(tex0,0);\n"
-    "      vec2 q = vuv*vec2(tam);\n"
+    "      vec2 q = ol_f != 0.0 ? gl_FragCoord.xy : vuv*vec2(tam);\n"
     "      if(soft_r < 0.0) tc = mix(texelFetch(pal0, ivec2(0,0), 0), texelFetch(pal0, ivec2(clut_masc & 255,0), 0), texture(tex0, vuv*vec2(soft_pkx, soft_pky)).r);\n"   // silhouette blurred beforehand
     "      else if(soft_r > 0.0 && clut_masc > 0 && (clut_masc & (clut_masc - 1)) == 0){ float s;\n"   // one silhouette bit: average the bit, two palette reads
     "        if(soft_bl == 1){ s = clut_bitbl(q, tam); for(int i=0;i<12;i++) s += clut_bitbl(q + SOFT[i]*soft_r, tam); }\n"
@@ -1361,6 +1361,7 @@ static const char* GLR_FS =
     "  float oa = col.a;\n"
     "  if(alfa_doble == 1) oa = min(col.a*2.0, 1.0);\n"
     "  if(ol_c < 0.0) col.rgb = mix(vec3(1.0), col.rgb, -ol_c); else oa *= 1.0 - ol_c;\n"
+    "  if(ol_f != 0.0){ float cv = texelFetch(tex0, ivec2(gl_FragCoord.xy), 0).r; if(ol_f < 0.0) col.rgb = mix(vec3(1.0), col.rgb, cv); else oa *= cv; }\n"
     "  salida_mezcla = vec4(oa);\n"
     "  if(st_on == 1) oa = st_ref;\n"
     "  salida = vec4(col.rgb, oa);\n"
@@ -1374,7 +1375,7 @@ static const char* GLR_FS_LITE =
     "vec4 tex_m(vec2 q){ int s = int(vwat.w + 0.5); if(s <= 0) return texture(tex0, q); vec2 gx = dFdx(q), gy = dFdy(q);\n"
     "  if(s == 1) return textureGrad(texm[0], q, gx, gy); if(s == 2) return textureGrad(texm[1], q, gx, gy); if(s == 3) return textureGrad(texm[2], q, gx, gy);\n"
     "  if(s == 4) return textureGrad(texm[3], q, gx, gy); if(s == 5) return textureGrad(texm[4], q, gx, gy); if(s == 6) return textureGrad(texm[5], q, gx, gy); return textureGrad(texm[6], q, gx, gy); }\n"
-    "uniform int usar_tex; uniform int tf_modo, tf_alfa, tf_dbl; uniform int at_on, at_fn, at_ref, at_msk; uniform int st_on; uniform float st_ref; uniform int alfa_doble; uniform float ol_c;\n"
+    "uniform int usar_tex; uniform int tf_modo, tf_alfa, tf_dbl; uniform int at_on, at_fn, at_ref, at_msk; uniform int st_on; uniform float st_ref; uniform int alfa_doble; uniform float ol_c, ol_f;\n"
     "uniform sampler2D pal0; uniform int lt_clut, lt_fmt, lt_desp, lt_masc, lt_bl; uniform float lt_soft, lt_pkx, lt_pky;\n"
     "const vec2 LSOFT[12] = vec2[12](vec2(-0.326,-0.406),vec2(-0.840,-0.074),vec2(-0.696,0.457),vec2(-0.203,0.621),vec2(0.962,-0.195),vec2(0.473,-0.480),\n"
     "  vec2(0.519,0.767),vec2(0.185,-0.893),vec2(0.507,0.064),vec2(0.896,0.412),vec2(-0.322,-0.933),vec2(-0.792,-0.598));\n"
@@ -1394,7 +1395,7 @@ static const char* GLR_FS_LITE =
     "      if(lt_bl == 1){ s = lt_bitbl(q, tam); for(int i=0;i<12;i++) s += lt_bitbl(q + LSOFT[i]*lt_soft, tam); }\n"
     "      else { s = lt_bit(ivec2(q), tam); for(int i=0;i<12;i++) s += lt_bit(ivec2(q + LSOFT[i]*lt_soft), tam); }\n"
     "      tc = mix(texelFetch(pal0, ivec2(0,0), 0), texelFetch(pal0, ivec2(lt_masc & 255,0), 0), s/13.0); }\n"
-    "    else if(lt_clut == 1){ ivec2 tam = textureSize(tex0,0); uint w = lt_pack(texelFetch(tex0, clamp(ivec2(vuv*vec2(tam)), ivec2(0), tam-1), 0)); tc = texelFetch(pal0, ivec2(int(((w >> uint(lt_desp)) & uint(lt_masc)) & 255u),0), 0); }\n"
+    "    else if(lt_clut == 1){ ivec2 tam = textureSize(tex0,0); uint w = lt_pack(texelFetch(tex0, clamp(ol_f != 0.0 ? ivec2(gl_FragCoord.xy) : ivec2(vuv*vec2(tam)), ivec2(0), tam-1), 0)); tc = texelFetch(pal0, ivec2(int(((w >> uint(lt_desp)) & uint(lt_masc)) & 255u),0), 0); }\n"
     "    else tc = tex_m(vuv);\n"
     "    if(tf_modo == 0) { col.rgb = vcol.rgb*tc.rgb; col.a = (tf_alfa==1)? vcol.a*tc.a : vcol.a; }\n"
     "    else if(tf_modo == 3) { col.rgb = tc.rgb; col.a = (tf_alfa==1)? tc.a : vcol.a; }\n"
@@ -1414,6 +1415,7 @@ static const char* GLR_FS_LITE =
     "  float oa = col.a;\n"
     "  if(alfa_doble == 1) oa = min(col.a*2.0, 1.0);\n"
     "  if(ol_c < 0.0) col.rgb = mix(vec3(1.0), col.rgb, -ol_c); else oa *= 1.0 - ol_c;\n"
+    "  if(ol_f != 0.0){ float cv = texelFetch(tex0, ivec2(gl_FragCoord.xy), 0).r; if(ol_f < 0.0) col.rgb = mix(vec3(1.0), col.rgb, cv); else oa *= cv; }\n"
     "  salida_mezcla = vec4(oa);\n"
     "  if(st_on == 1) oa = st_ref;\n"
     "  salida = vec4(col.rgb, oa);\n"
@@ -1431,6 +1433,7 @@ static bool glr_lclut_on() { static int v = -1; if (v < 0) { const char* e = get
 static bool glr_st_lite = false;   // the current state has no CLUT target, soft taps, ABSDIFF, pixel mask or LOD view
 static float glr_bolt_w = 0.0f, glr_chg_x = 0.0f;
 static long glr_lite_n = 0, glr_draw_n = 0, glr_clr_n = 0; static double glr_a0_px = 0;
+static GLint glu_olf = -1, gll_olf = -1; static GLuint ol_ftex = 0; static bool ol_fok = false;   // the thin outline of small pictures and whether it is ready
 static bool glr_fetch = false;   // the shader reads the target by itself: bit masks and ABSDIFF need no copy
 static int glr_clr_var = -1, glr_a0_var = -1;
 static bool glr_clr_on() { if (glr_clr_var < 0) { const char* e = getenv("TTT_GL_CLEAR"); glr_clr_var = e && *e ? atoi(e) : 1; } return glr_clr_var > 0; }   // clear-mode sprites covering the scissor become glClear
@@ -1611,7 +1614,7 @@ static bool glr_init() {
         gll_ston = glGetUniformLocation(glr_lite, "st_on"); gll_stref = glGetUniformLocation(glr_lite, "st_ref"); gll_adouble = glGetUniformLocation(glr_lite, "alfa_doble");
         gl_pu1i(glr_lite, glGetUniformLocation(glr_lite, "tex0"), 0);
         gl_pu1i(glr_lite, glGetUniformLocation(glr_lite, "pal0"), 1);
-        gll_olc = glGetUniformLocation(glr_lite, "ol_c"); gll_clut = glGetUniformLocation(glr_lite, "lt_clut"); gll_fmt = glGetUniformLocation(glr_lite, "lt_fmt"); gll_desp = glGetUniformLocation(glr_lite, "lt_desp"); gll_masc = glGetUniformLocation(glr_lite, "lt_masc"); gll_soft = glGetUniformLocation(glr_lite, "lt_soft"); gll_bl = glGetUniformLocation(glr_lite, "lt_bl"); gll_pkx = glGetUniformLocation(glr_lite, "lt_pkx"); gll_pky = glGetUniformLocation(glr_lite, "lt_pky");
+        gll_olc = glGetUniformLocation(glr_lite, "ol_c"); gll_olf = glGetUniformLocation(glr_lite, "ol_f"); gll_clut = glGetUniformLocation(glr_lite, "lt_clut"); gll_fmt = glGetUniformLocation(glr_lite, "lt_fmt"); gll_desp = glGetUniformLocation(glr_lite, "lt_desp"); gll_masc = glGetUniformLocation(glr_lite, "lt_masc"); gll_soft = glGetUniformLocation(glr_lite, "lt_soft"); gll_bl = glGetUniformLocation(glr_lite, "lt_bl"); gll_pkx = glGetUniformLocation(glr_lite, "lt_pkx"); gll_pky = glGetUniformLocation(glr_lite, "lt_pky");
     }
     printf("gl: programa ligero %s\n", glr_lite ? "listo" : "no disponible (sin glProgramUniform)");
     glGenVertexArrays(1, &glr_vao);
@@ -1689,7 +1692,7 @@ static bool glr_init() {
     glu_tpx = glGetUniformLocation(glr_prog, "toon_tpx");
     glu_bolt = glGetUniformLocation(glr_prog, "toon_bolt");
     glu_tpix = glGetUniformLocation(glr_prog, "toon_px");
-    glu_softbl = glGetUniformLocation(glr_prog, "soft_bl"); glu_olc = glGetUniformLocation(glr_prog, "ol_c");
+    glu_softbl = glGetUniformLocation(glr_prog, "soft_bl"); glu_olc = glGetUniformLocation(glr_prog, "ol_c"); glu_olf = glGetUniformLocation(glr_prog, "ol_f");
     glu_fxlp = glGetUniformLocation(glr_prog, "fx_lp");
     glu_fxlc = glGetUniformLocation(glr_prog, "fx_lc");
     glu_wc = glGetUniformLocation(glr_prog, "water_c");
@@ -2031,6 +2034,8 @@ static void glr_state(const TexState& e) {
         static int nl = 0; if (nl < 2) { nl++; printf("render: delineado al %.0f%% de fuerza en el 3D reducido (mezcla %d, modo 0x%03X)\n", cv * 100.0f, (int)e.blend, (unsigned)e.bmode); }
     }
     glm_1f(glu_olc, olc); gll_1f(gll_olc, olc);
+    float olf = 0.0f; if (ol_fok && !cleared && !prog && e.blend && olb_pass(e, 480 * scale_int()) == 2) olf = (e.bmode & 15) == 2 && ((e.bmode >> 4) & 15) == 3 ? 1.0f : (e.bmode & 15) == 0 ? -1.0f : 0.0f;
+    glm_1f(glu_olf, olf); gll_1f(gll_olf, olf);
 
     glm_1i(glu_aton, (!cleared && e.atest) ? 1 : 0); gll_1i(gll_aton, (!cleared && e.atest) ? 1 : 0);
     glm_1i(glu_atfn, e.atst & 7); gll_1i(gll_atfn, e.atst & 7);
@@ -2068,6 +2073,7 @@ static void glr_state(const TexState& e) {
             if (glr_new(0xC0DE0000u ^ glr_current->dir))
                 printf("gl: lectura del propio destino 0x%08X, uso copia\n", glr_current->dir);
         }
+        if (olf != 0.0f) tx = ol_ftex;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tx);
         int cm = (e.clutf >> 8) & 0xFF;
@@ -2475,6 +2481,7 @@ static void olb_apply(const TexState& e, int mainw, bool battle) {
     olb_n++;
 }
 static void ol_reset() {
+    ol_fok = false;
     static int logs = 0;
     if (g3_n[0] && logs < 6) { logs++; printf("cel: brillo BT3 diagnostico, cuadro: %d dibujos de luchador, %d con brillo, %d con brillo y capa, pasada %s\n", g3_n[0], g3_n[1], g3_n[2], g3_n[3] ? "si" : "no"); }
     memset(g3_n, 0, sizeof(g3_n)); memset(g3_lut, 0, sizeof(g3_lut)); g3_any = false; ol_reset2();
@@ -4930,6 +4937,26 @@ static const char* OL_FS =
     "  }\n"
     "  discard;\n"
     "}\n";
+// phones: the picture is smaller than the screen and a line of whole pixels at both sides comes out thick and stepped; here it goes on the far side
+// only, as wide as the screen asks for (olp.w, in pixels) and lighter at the steps. Red: how much line
+static const char* OL_FS2 =
+    "void main(){\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy), mx = ivec2(olr.yz) - 1; int id = idat(p); bool g = gedge(p); float n = 0.0, dn = 1e9;\n"
+    "  const ivec2 D[8] = ivec2[8](ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1),ivec2(1,1),ivec2(-1,1),ivec2(1,-1),ivec2(-1,-1));\n"
+    "  for(int i=0;i<8;i++){ ivec2 q = clamp(p + D[i], ivec2(0), mx); if(idat(q) != id && (g || gedge(q))){ n += i < 4 ? 1.0 : 0.35; dn = min(dn, lin(texelFetch(dep0, q, 0).r)); } }\n"
+    "  if(id == 0 && n == 0.0) discard;\n"
+    "  float lc = lin(texelFetch(dep0, p, 0).r);\n"
+    "  if(n > 0.0){ float c = (lc > dn ? min(olp.w, 1.0) : clamp(olp.w - 1.0, 0.0, 1.0))*min(n, 1.0); if(c <= 0.0) discard; o = vec4(c, 1.0, 0.0, 1.0); return; }\n"
+    "  if(!fighter(id, lc)) discard;\n"
+    "  for(int i=0;i<8;i++){ ivec2 q = clamp(p + D[i], ivec2(0), mx), r = clamp(p - D[i], ivec2(0), mx); int iq = idat(q); float ln = lin(texelFetch(dep0, q, 0).r);\n"
+    "    if(iq != id){ if(!fighter(iq, ln) && ln - lc > olp.z*4.0 && !gedge(q) && !gedge(clamp(p + D[i]*2, ivec2(0), mx))){ o = vec4(min(olp.w, 1.0), 1.0, 0.0, 1.0); return; } continue; }\n"
+    "    float lo = idat(r) == id ? lin(texelFetch(dep0, r, 0).r) : lc;\n"
+    "    if(2.0*lc - lo - ln > olp.z){ o = vec4(min(olp.w, 1.0)*(i < 4 ? 1.0 : 0.5), 1.0, 0.0, 1.0); return; } }\n"
+    "  discard;\n"
+    "}\n";
+static int ol_fine() { static int v = -1; if (v < 0) { const char* e = getenv("TTT_OUTLINE_FINE"); v = e && *e ? atoi(e) : GLR_TILE; } return v; }
+static float ol_wide(int sw) { int dw = 0, dh = 0; psp_window_target(&dw, &dh); return dw > 0 ? outline_width() * sw / dw * std::min(1.0f, dh / 1080.0f) : 9.0f; }   // the line in pixels of the picture
+static GLuint ol_prog2 = 0, ol_ffbo = 0; static GLint ol_u2[7]; static int ol_fw = 0, ol_fh = 0;
 static GLuint ol_prog = 0, ol_dfbo = 0, ol_dtex = 0; static int ol_dw = 0, ol_dh = 0;
 static GLint ol_u_col = -1, ol_u_dep = -1, ol_u_p = -1, ol_u_r = -1, ol_u_m = -1, ol_u_z = -1, ol_u_msk = -1;
 static DestGL* ol_last_b = nullptr; static bool ol_dirty = false;   // the mask was rewritten by the game's first pass
@@ -4942,6 +4969,18 @@ static int ol_mode() {
 }
 static void ol_pass(DestGL* d, DestGL* b) {
     GqZone gqz_(GQ_OL);
+    const float wide = ol_wide(lr_w(d)); bool fine = ol_fine() > 0 && !lr_any && !b->mfbo && !d->mfbo && wide <= 2.2f && ol_prog2 != 0xFFFFFFFFu; ol_fok = false;
+    if (fine && !ol_prog2) {
+        const std::string f(OL_FS); ol_prog2 = gl_program(WAT_VS, (f.substr(0, f.find("void main(){")) + OL_FS2).c_str()); static const char* const N[7] = {"col0", "dep0", "olp", "olr", "olm", "olz", "msk"};
+        if (!ol_prog2) { ol_prog2 = 0xFFFFFFFFu; fine = false; } else for (int k = 0; k < 7; k++) ol_u2[k] = glGetUniformLocation(ol_prog2, N[k]);
+    }
+    if (fine && (ol_fw != b->w || ol_fh != b->h)) {
+        if (!ol_ftex) { glGenTextures(1, &ol_ftex); glGenFramebuffers(1, &ol_ffbo); }
+        glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, ol_ftex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, b->w, b->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, ol_ffbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ol_ftex, 0); ol_fw = b->w; ol_fh = b->h;
+        printf("borde: linea fina de %.2f px sobre %dx%d\n", wide, b->w, b->h); glActiveTexture(GL_TEXTURE0);
+    }
     if (!ol_prog) {
         ol_prog = gl_program(WAT_VS, OL_FS);
         if (!ol_prog) { printf("borde: no pude preparar el programa del delineado absoluto\n"); ol_prog = 0xFFFFFFFFu; return; }
@@ -4979,19 +5018,25 @@ static void ol_pass(DestGL* d, DestGL* b) {
     const int bx0 = box ? std::max(0, (int)std::max(-1e6f, std::floor(olb_x0)) - bm) : 0, by0 = box ? std::max(0, (int)std::max(-1e6f, std::floor(olb_y0)) - bm) : 0;
     const int bx1 = box ? std::min(b->w, (int)std::min(1e6f, std::ceil(olb_x1)) + bm) : b->w, by1 = box ? std::min(b->h, (int)std::min(1e6f, std::ceil(olb_y1)) + bm) : b->h;
     if (box && (bx1 <= bx0 || by1 <= by0)) { glBindFramebuffer(GL_FRAMEBUFFER, glr_current ? dfbo(glr_current) : d->fbo); return; }
+    if (fine) {
+        glBindFramebuffer(GL_FRAMEBUFFER, ol_ffbo); glDisable(GL_SCISSOR_TEST); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+        glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, b->tex);
+    } else {
     if (box && glr_copy && glr_copy_w == b->w && glr_copy_h == b->h) glr_copy_box(b, (float)bx0 - bm, (float)by0 - bm, (float)bx1 + bm, (float)by1 + bm);
     else { glActiveTexture(GL_TEXTURE0 + 6); glr_copy_fb(b); }
     glActiveTexture(GL_TEXTURE0 + 6);   // the game's own edges: the exterior line is added only where it has none
     glBindTexture(GL_TEXTURE_2D, glr_copy);
+    }
     int dw = 0, dh = 0; psp_window_target(&dw, &dh);
     float wpx = dw > 0 ? (float)lr_w(d) / dw : 1.0f, r = std::max(1.0f, std::floor(outline_width() * 0.5f * wpx + 0.5f));
     float th = toon_env("TTT_OUTLINE_DEPTH", 0.35f);
     int vw = std::min(d->w, b->w), vh = std::min(d->h, b->h);
-    glUseProgram(ol_prog);
+    const GLint U[7] = {fine ? ol_u2[0] : ol_u_col, fine ? ol_u2[1] : ol_u_dep, fine ? ol_u2[2] : ol_u_p, fine ? ol_u2[3] : ol_u_r, fine ? ol_u2[4] : ol_u_m, fine ? ol_u2[5] : ol_u_z, fine ? ol_u2[6] : ol_u_msk};
+    glUseProgram(fine ? ol_prog2 : ol_prog);
     glBindVertexArray(wat_vao);
     glActiveTexture(GL_TEXTURE0 + 4); glBindTexture(GL_TEXTURE_2D, d->tex);
     glActiveTexture(GL_TEXTURE0 + 5); glBindTexture(GL_TEXTURE_2D, odir ? d->dtex : ol_dtex);
-    glUniform1i(ol_u_col, 4); glUniform1i(ol_u_dep, 5); glUniform1i(ol_u_msk, 6);
+    glUniform1i(U[0], 4); glUniform1i(U[1], 5); glUniform1i(U[6], 6);
     float mk[8], zr[256]; int nid = 0, nbg = 0;
     uint16_t bg7 = (uint16_t)(1u << 15);   // alpha 0xFF masked: plain scenery
     for (int j = 0; j < 8; j++) {
@@ -5000,15 +5045,15 @@ static void ol_pass(DestGL* d, DestGL* b) {
         for (int b2 = 0; b2 < 16; b2++) { nid += (m >> b2) & 1; nbg += (ol_ids[j] >> b2) & (ol_bg[j] >> b2) & 1; }
     }
     for (int i = 0; i < 128; i++) { zr[i * 2] = ol_zr[i][0]; zr[i * 2 + 1] = ol_zr[i][1]; }
-    glUniform4fv(ol_u_m, 2, mk);
-    glUniform4fv(ol_u_z, 64, zr);
-    glUniform4f(ol_u_p, ol_A, ol_B, th, 0.0f);
-    glUniform4f(ol_u_r, r, (float)vw, (float)vh, 0.0f);
+    glUniform4fv(U[4], 2, mk);
+    glUniform4fv(U[5], 64, zr);
+    glUniform4f(U[2], ol_A, ol_B, th, wide);
+    glUniform4f(U[3], r, (float)vw, (float)vh, 0.0f);
     glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glStencilMask(0); glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glViewport(0, 0, vw, vh);
     if (box) { glEnable(GL_SCISSOR_TEST); glScissor(bx0, by0, bx1 - bx0, by1 - by0); }
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDrawArrays(GL_TRIANGLES, 0, 3); ol_fok = fine;
     glActiveTexture(GL_TEXTURE0 + 5); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindFramebuffer(GL_FRAMEBUFFER, glr_current ? dfbo(glr_current) : d->fbo);
@@ -6336,7 +6381,7 @@ static void glr_flush_queue() {
             uint64_t cs2 = perf_clock();
             olb_apply(states[t.st_tex], mainw, battle);
             jsg[1] = cs1 - cs0; jsg[2] = cs2 - cs1; jsg[3] = perf_clock() - cs2;
-            if (glr_current == ol_last_b) ol_dirty = true;
+            if (glr_current == ol_last_b) { ol_dirty = true; ol_fok = false; }
             if (dump) glr_dump(states[t.st_tex]);
             st_prev = t.st_tex;
             ref_clear = -1;
