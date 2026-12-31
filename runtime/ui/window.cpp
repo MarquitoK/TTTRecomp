@@ -1484,66 +1484,7 @@ double psp_window_clock() {
 }
 
 #else
-
-bool psp_window_init(int esc) { escala = esc; return false; }
-void psp_window_scale(int n) { escala = n; }
-void psp_link_queue(const char*) {}
-void psp_window_wait(volatile bool*) {}
-void psp_window_paint() {}
-void psp_window_frame_ready() {}
-bool psp_window_hook_due() { return false; }
-void psp_window_texture(unsigned, int, int, int, int, void*) {}
-double psp_window_present_gpu(bool) { return -1.0; }
-void psp_window_texture_dual(unsigned) {}
-void psp_window_texture_mid(unsigned, int) {}
-void psp_window_mid_stats(int* n, double* avg, double* mx) { *n = 0; *avg = *mx = 0; }
-double psp_window_mid_due() { return 0.0; }
-void psp_window_mid_paint() {}
-void psp_window_notice(const char* utf8) { if (utf8) printf("%s\n", utf8); }
-void psp_window_repeat(int) {}
-void psp_window_target(int* w, int* h) { *w = 480 * escala; *h = 272 * escala; }
-double psp_window_fps() { return 0; }
-double psp_window_aspect() { return 480.0 / 272.0; }
-uint32_t psp_window_buttons() { return 0; }
-void psp_window_sample() {}
-void psp_window_lat(int, int) {}
-int psp_window_language() { return 1; }
-void psp_window_busy(int, int, int) {}
-void psp_window_rumble(float, float, int) {}
-void psp_window_rumble_set(int, float, float, int) {}
-void psp_window_stick(uint8_t* x, uint8_t* y) { *x = 128; *y = 128; }
-int psp_input_local(int, uint32_t*, uint8_t*, uint8_t*) { return 1; }
-bool psp_window_report_requested() { return false; }
-bool psp_window_capture_requested() { return false; }
-int psp_window_debug() { return 0; }
-int psp_window_aniso() { return 0; }
-int psp_window_bias() { return 0; }
-bool psp_window_dump_requested() { return false; }
-bool psp_window_scene_requested() { return false; }
-bool psp_window_lod_toggle() { return false; }
-void psp_window_osk_open(const char*, const char*, int) {}
-void psp_window_text_capture(int) {}
-int psp_window_text_pop() { return 0; }
-int psp_window_osk_state(char* s, int) { if (s) *s = 0; return 2; }
-bool psp_window_clock_requested() { return false; }
-bool psp_window_rate_requested() { return false; }
-bool psp_window_pos_requested() { return false; }
-void psp_window_sleep(int ms) { (void)ms; }
-void psp_window_bm_end(const char*) { abierta = false; }
-bool psp_swap_hidden() { return false; }
-int psp_swap_gain() { return 256; }
-bool psp_swap_cut() { return false; }
-void psp_swap_sound_on() {}
-bool psp_swap_failed() { return false; }
-bool psp_swap_args(int*, int*, int*, int*) { return false; }
-void psp_swap_request(bool, int, int, int) {}
-void psp_swap_ready() {}
-uint32_t psp_window_ram_mb() { return 0; }
-unsigned psp_window_ms() { return 0; }
-double psp_window_clock() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
+#include "ui/window_mobile.h"
 #endif
 
 bool psp_window_open() { return abierta; }

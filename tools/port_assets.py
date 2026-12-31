@@ -34,7 +34,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--colors', choices=['all', 'original'])
     ap.add_argument('--iso', default=os.path.join(BASE, 'game', 'game.iso'))
+    ap.add_argument('--no-audio', action='store_true')   # sound stays as in the disc: a third of the space, for phones
     a = ap.parse_args()
+    if a.no_audio:
+        STEPS[:] = [s for s in STEPS if s[0] != 'audio']
     assets = os.path.join(BASE, 'assets')
     if not os.path.isfile(a.iso):
         raise SystemExit('missing ISO: ' + a.iso)

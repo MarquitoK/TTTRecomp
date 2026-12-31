@@ -1,6 +1,6 @@
 #include "gpu/backend.h"
 
-#ifdef _WIN32
+#ifdef TTT_GL
 #include <atomic>
 #include <algorithm>
 
@@ -17,26 +17,43 @@ bool gfx_load(void* (*proc)(const char*)) {
     return !missing;
 }
 
+#ifdef _WIN32
 #include "gpu/backend_gl.h"
 
 // OpenGL stays last: it is the engine every PC falls back to
 extern const GfxBackend GFX_VULKAN, GFX_DX12;
 #include "gpu/backend_cmp.h"
 static const GfxBackend* const GFX_ALL[] = {&GFX_VULKAN, &GFX_DX12, &GFX_COMPARE, &GFX_OPENGL};
+#else
+#include "gpu/backend_es.h"
+static const GfxBackend* const GFX_ALL[] = {&GFX_OPENGL};
+#endif
 static const GfxBackend* gfx = nullptr;
 static int gfx_vsync_early = -1;
 
 // an engine chosen in the settings is watched while it starts: the file goes away after its first frames, so finding it means that it hung or closed the game
 static const char* const GFX_TRY = "engine_start.txt";
 static int gfx_try_n = -1; static std::string gfx_bad; static std::atomic<bool> gfx_lost_v{false};
+#ifdef _WIN32
 static unsigned long long gfx_born(HANDLE h) { FILETIME c, x, y, z; return GetProcessTimes(h, &c, &x, &y, &z) ? (unsigned long long)c.dwHighDateTime << 32 | c.dwLowDateTime : 0; }   // a process number is used again, its birth is not
+static unsigned long long gfx_me() { return gfx_born(GetCurrentProcess()); }
+static bool gfx_alive(unsigned long pid, unsigned long long born) {
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!h) return false;
+    const bool a = WaitForSingleObject(h, 0) == WAIT_TIMEOUT && gfx_born(h) == born; CloseHandle(h); return a;
+}
+static unsigned long gfx_pid() { return (unsigned long)GetCurrentProcessId(); }
+static void gfx_quit() { TerminateProcess(GetCurrentProcess(), 3); }
+#else
+static unsigned long long gfx_me() { return 0; }
+static bool gfx_alive(unsigned long, unsigned long long) { return false; }   // one copy of the game at a time
+static unsigned long gfx_pid() { return (unsigned long)getpid(); }
+static void gfx_quit() { _exit(3); }
+#endif
 static bool gfx_try_failed(const char* id) {
     FILE* f = fopen(GFX_TRY, "r"); if (!f) return false;
     char n[32] = ""; unsigned long pid = 0; unsigned long long born = 0; int k = fscanf(f, "%31s %lu %llu", n, &pid, &born); fclose(f);
     if (k != 3 || strcmp(n, id)) return false;
-    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);   // another copy of the game that is starting right now
-    if (h) { bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT && gfx_born(h) == born; CloseHandle(h); if (alive) return false; }
-    return true;
+    return !gfx_alive(pid, born);   // alive: another copy of the game that is starting right now
 }
 void gfx_settled() { if (gfx_try_n >= 0) { gfx_try_n = -1; remove(GFX_TRY); } }
 const char* gfx_failed() { return gfx_bad.empty() ? nullptr : gfx_bad.c_str(); }
@@ -51,7 +68,7 @@ bool gl_init(HWND h) {
     if (!want || !*want) want = "opengl";
     const bool watch = !forced && strcmp(want, "opengl");
     if (watch && gfx_try_failed(want)) { printf("gfx: el motor %s no termino de arrancar la vez anterior, uso opengl\n", want); gfx_bad = want; want = "opengl"; remove(GFX_TRY); }
-    else if (watch) { if (FILE* f = fopen(GFX_TRY, "w")) { fprintf(f, "%s %lu %llu\n", want, (unsigned long)GetCurrentProcessId(), gfx_born(GetCurrentProcess())); fclose(f); gfx_try_n = 0; } }
+    else if (watch) { if (FILE* f = fopen(GFX_TRY, "w")) { fprintf(f, "%s %lu %llu\n", want, gfx_pid(), gfx_me()); fclose(f); gfx_try_n = 0; } }
     const GfxBackend* first = nullptr;
     for (const GfxBackend* b : GFX_ALL) if (!strcmp(b->id, want)) first = b;
     if (!first) printf("gfx: motor \"%s\" desconocido, uso opengl\n", want);
@@ -73,7 +90,7 @@ bool gl_here() { return gfx && gfx->here(); }
 void gl_swap() {
     if (!gfx) return;
     gfx->swap();
-    static int n = 0; if (gfx_fake() > 1 && gfx != &GFX_OPENGL) { n++; if (gfx_fake() == 2 && n == 30) TerminateProcess(GetCurrentProcess(), 3); if (gfx_fake() == 3 && n == 900) gfx_device_lost("a proposito"); }
+    static int n = 0; if (gfx_fake() > 1 && gfx != &GFX_OPENGL) { n++; if (gfx_fake() == 2 && n == 30) gfx_quit(); if (gfx_fake() == 3 && n == 900) gfx_device_lost("a proposito"); }
     if (gfx_try_n >= 0 && !gfx_lost_v && ++gfx_try_n >= 120) gfx_settled();
 }
 void gl_swap_at(int kind, double per) {

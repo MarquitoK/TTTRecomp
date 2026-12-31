@@ -387,7 +387,11 @@ static void cv_arrow(Cv& c, float cx, float cy, float s, int dir, uint32_t rgb) 
     cv_tri(c, v, rgb);
 }
 
-// text through GDI: grey antialiased coverage becomes alpha
+// text: grey antialiased coverage becomes alpha
+#ifndef _WIN32
+#include "platform/text.h"
+static int icon_text_w(const wchar_t* s, int px) { return plat_text_w(s, px); }
+#else
 static HDC icon_dc = nullptr;
 static HFONT icon_font(int px) {   // kept: one per size
     static std::map<int, HFONT> fs;
@@ -403,6 +407,7 @@ static int icon_text_w(const wchar_t* s, int px) {
     SelectObject(icon_dc, o);
     return z.cx;
 }
+#endif
 static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t* s, uint32_t rgb, float hk = 0.72f) {
     int w = (int)(x1 - x0), h = (int)(y1 - y0);
     if (w < 2 || h < 2 || !*s) return;
@@ -410,6 +415,7 @@ static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t
     int tw0 = icon_text_w(s, px);
     if (tw0 > w * 0.9f) px = std::max(4, (int)(px * (w * 0.9f) / tw0));
     while (px > 4 && icon_text_w(s, px) > w * 0.9f) px--;
+#ifdef _WIN32
     if (!icon_dc) icon_dc = CreateCompatibleDC(nullptr);
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -425,6 +431,10 @@ static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t
     GdiFlush();
     const uint32_t* b = (const uint32_t*)bits;
     auto ink = [&](int x, int y) { uint32_t v = b[(size_t)y * w + x]; return std::max({(int)(v & 0xFF), (int)((v >> 8) & 0xFF), (int)((v >> 16) & 0xFF)}); };
+#else
+    const std::vector<uint8_t> cov = plat_text(s, px, w, h);
+    auto ink = [&](int x, int y) { return (int)cov[(size_t)y * w + x]; };
+#endif
     int mx0 = w, mx1 = -1, my0 = h, my1 = -1;
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
@@ -435,8 +445,10 @@ static void cv_text(Cv& c, float x0, float y0, float x1, float y1, const wchar_t
             int g = ink(x, y);
             if (g) cv_put(c, (int)x0 + x + dx, (int)y0 + y + dy, rgb, g / 255.0f);
         }
+#ifdef _WIN32
     SelectObject(icon_dc, of);
     SelectObject(icon_dc, ob); DeleteObject(bm);
+#endif
 }
 
 static void icon_label(uint32_t code, wchar_t* s, int n) {

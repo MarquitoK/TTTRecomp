@@ -68,6 +68,7 @@ static const char* GRAPHICS_DEF =
     "TTT_ENGINE=opengl\nTTT_GLRAST=1\nTTT_VSYNC=0\nTTT_BATTLE_FPS=30\nTTT_SMOOTH=0\nTTT_FPS_COUNTER=0\nTTT_SND_WATER=1\nTTT_AFX_IMPACT=1\nTTT_AFX_OUTLINE=1\nTTT_AFX_TRAIL=1\nTTT_AFX_METAL=1\n";
 // the file the first alpha wrote on its first run (480x272): replaced by the defaults above
 static const char* GRAPHICS_OLD = "TTT_SCALE=1\nTTT_WINDOW=480x272\nTTT_FILTER=2\nTTT_SHARPNESS=0.25\nTTT_OUTLINE=2\nTTT_LOD=4\nTTT_GLRAST=1\nTTT_VSYNC=0\nTTT_BATTLE_FPS=30\n";
+static bool cfg_fixed(const std::string& k) { static const char* e = getenv("TTT_FIXED"); return e && strstr(e, ("," + k + ",").c_str()); }   // the values of a test go before the file
 static void graphics_load() {
     const char* e = getenv("TTT_GRAPHICS");
     if (e && !atoi(e)) return;
@@ -88,7 +89,7 @@ static void graphics_load() {
         size_t ig = l.find('=');
         if (ig == std::string::npos || l.compare(0, 4, "TTT_")) continue;
         std::string k = legacy_env(l.substr(0, ig).c_str()), v = l.substr(ig + 1);
-        env_set(k.c_str(), v.c_str());
+        if (!cfg_fixed(k)) env_set(k.c_str(), v.c_str());
         have.insert(k);
         out += k + "=" + v + "\n";
     }
@@ -100,7 +101,7 @@ static void graphics_load() {
         size_t ig = l.find('=');
         std::string k = l.substr(0, ig);
         if (have.count(k)) continue;
-        env_set(k.c_str(), l.substr(ig + 1).c_str());
+        if (!cfg_fixed(k)) env_set(k.c_str(), l.substr(ig + 1).c_str());
         out += l + "\n";
         added++;
     }
@@ -258,5 +259,6 @@ int main(int argc, char** argv) {
 
     if (!report_done.exchange(true)) report();
     fflush(stdout);
+    app_end();
     _Exit(0);
 }

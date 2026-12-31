@@ -3,8 +3,9 @@
 // Drawing functions of the port, with the OpenGL 3.3 core meaning. The graphics engine chosen at start
 // (gpu/backend.h) fills the table; the rest of the port never talks to a graphics API directly.
 
-#ifdef _WIN32
-#include <windows.h>
+#include "platform/platform.h"
+
+#ifdef TTT_GL
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

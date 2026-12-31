@@ -77,6 +77,19 @@ static void sav_path(uint32_t p, const char* file, char* d, int cap) {
 
 struct SfoField { const char* key; int fmt; const char* txt; uint32_t num; uint32_t cap; };
 
+static int sav_crypt_mode(const char* dir);
+// written aside and put in place whole: closing the game in the middle never leaves half a save
+static bool sav_write(const char* path, const void* d, size_t n) {
+    const std::string t = std::string(path) + ".tmp"; FILE* h = fopen(t.c_str(), "wb"); if (!h) return false;
+    const bool ok = fwrite(d, 1, n, h) == n && !fflush(h);
+#ifndef _WIN32
+    fsync(fileno(h));
+#endif
+    fclose(h); std::error_code ec; if (ok) std::filesystem::rename(t, path, ec);
+    if (!ok || ec) { std::filesystem::remove(t, ec); return false; }
+    return true;
+}
+
 static void sav_write_sfo(const char* path, uint32_t p, const char* dirname, const char* file) {
     char title[160], subtitle[160], detail[1088];
     sav_string(p, SAV_TITLE, title, sizeof(title));
@@ -128,14 +141,11 @@ static void sav_write_sfo(const char* path, uint32_t p, const char* dirname, con
         ko += (uint32_t)strlen(c[i].key) + 1;
         dof += c[i].cap;
     }
-    FILE* h = fopen(path, "wb");
-    if (h) { fwrite(f, 1, data_start + data_size, h); fclose(h); }
+    sav_write(path, f, data_start + data_size);
     free(f);
 }
 
 // --- operations ---
-
-static int sav_crypt_mode(const char* dir);
 
 static uint32_t sav_save(uint32_t p) {
     char dir[320], path[400], file[24], dirname[64];
@@ -151,10 +161,7 @@ static uint32_t sav_save(uint32_t p) {
     uint32_t buf = psp_l32(p + SAV_BUF), size = psp_l32(p + SAV_SIZE);
     if (!buf || !size || size > 0x800000u) { printf("save: parametros invalidos, buf 0x%08X tam %u\n", buf, size); return SAV_NO_DATA; }
     snprintf(path, sizeof(path), "%s/%s", dir, file);
-    FILE* h = fopen(path, "wb");
-    if (!h) { printf("save: no puedo escribir %s\n", path); return SAV_NO_DATA; }
-    fwrite(psp_p(buf), 1, size, h);
-    fclose(h);
+    if (!sav_write(path, psp_p(buf), size)) { printf("save: no puedo escribir %s\n", path); return SAV_NO_DATA; }
     snprintf(path, sizeof(path), "%s/PARAM.SFO", dir);
     sav_write_sfo(path, p, dirname, file);
     printf("save: %s/%s, %u bytes\n", dir, file, size);
