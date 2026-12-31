@@ -1204,6 +1204,7 @@ bool psp_window_init(int esc) {
         if (!e || atoi(e) != 0) usar_gl = gl_init(ventana) && gl_recursos();
         if (!usar_gl && strcmp(gfx_engine(), "opengl") && strcmp(gfx_engine(), "none")) gfx_device_lost("preparacion");
         if (usar_gl) escala = psp_scale_refine((const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER));
+        if (usar_gl) for (GLenum k : {GL_VENDOR, GL_RENDERER}) if (const char* t = (const char*)glGetString(k)) gw_card += std::string(t) + " ";
         if (!usar_gl) printf("gl: presentacion por GDI\n");
     }
     timeBeginPeriod(1);   // sin esto Sleep redondea a 15.6 ms y el ritmo se queda en 32 fps

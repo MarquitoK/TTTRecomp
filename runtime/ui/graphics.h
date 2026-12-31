@@ -11,13 +11,14 @@ static const int GW_MSAA[] = {0, 0, 2, 4, 8, 4}, GW_FXAA[] = {0, 1, 0, 0, 0, 1};
 static const int GW_CURSOR_S[] = {0, 1, 3, 5, 10};
 static const int GW_WATER_V[] = {0, 2, 1, 3};   // TTT_WATER: 0 off, 1 full (the old on), 2 BT3, 3 enhanced (BT3 + water shader)
 
-struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, camtype, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, szper, szsmash, szpow, ultmg, afximp, afxol, afxtr, afxmt, bodych, engine; };
+struct GwValues { int size, scale, filter, sharpness, outline, lod, gpu, vsync, fps, floating, bars, charge, discord, names, soft, cel, bolts, water, smooth, bloom, vfxmap, olmode, msaa, texf, mblur, lip, blink, dyncol, sel3d, genr, genq, skipcr, trwait, blastend, glow, camsil, bt3fx, atm, sun, cursor, hud, barsback, camtype, trwheel, map3d, genm, textn, celglow, sndw, selv, storm, bubbles, haze, rain, wet, chg2, smotion, impact, fpsc, selentry, selstyle, aclash, kaioken, szrev, szper, szsmash, szpow, ultmg, afximp, afxol, afxtr, afxmt, bodych, engine, scaler, scalq, frames; };
 static GwValues gw_v, gw_start, gw_prev;
 static bool gw_loaded = false;   // gw_start read once (this window or the settings menu)
 static int gw_prev_fit = 2; static bool gw_prev_fullscreen = false;
 static const GwValues GW_DEFAULT = {0, 1, 2, 1, 2, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 3, 2, 2, 1, 1, 1, 0, 0, 1, 0, 3, 1, 0, 0, 1, 1, 1, 1, 2, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 0};
 static std::string gw_size_other;
 static const char* const GW_ENGINE[] = {"opengl", "vulkan", "dx12"};
+static std::string gw_card;   // maker and name of the graphics card, for the options that only some have
 
 static int gw_env(const char* k, int def) { const char* e = getenv(k); return e && *e ? atoi(e) : def; }
 
@@ -41,6 +42,9 @@ static void gw_read() {
     gw_v.vsync = gw_env("TTT_VSYNC", 0) != 0;
     { const char* en = getenv("TTT_ENGINE"); gw_v.engine = 0; for (int i = 1; i < 3; i++) if (en && !strcmp(en, GW_ENGINE[i])) gw_v.engine = i; }
     gw_v.fps = gw_env("TTT_BATTLE_FPS", 30) == 60;
+    gw_v.scaler = std::max(0, std::min(3, gw_env("TTT_SCALER", 0)));
+    gw_v.scalq = std::max(0, std::min(3, gw_env("TTT_SCALER_Q", 1)));
+    gw_v.frames = gw_env("TTT_FRAMES", 0) != 0;
     gw_v.floating = gw_env("TTT_FLOAT", 1) != 0;
     gw_v.bars = std::max(0, std::min(3, gw_env("TTT_HUD_BT3", 0)));
     gw_v.charge = gw_env("TTT_CHARGE_LIST", 1) != 0;
@@ -133,6 +137,8 @@ static void gw_save() {
             size, gw_v.filter, GW_SHARP[gw_v.sharpness], gw_v.outline, gw_v.lod ? 4 : 0, gw_v.gpu, gw_v.vsync, gw_v.fps ? 60 : 30, gw_v.floating, gw_v.bars, gw_v.charge, gw_v.discord, gw_v.names, gw_v.soft, GW_CEL[gw_v.cel], gw_v.bolts, gw_v.water,
             GW_SMOOTH[gw_v.smooth], gw_v.bloom, GW_VFXMAP[gw_v.vfxmap], gw_v.olmode, GW_MSAA[gw_v.msaa], GW_FXAA[gw_v.msaa], gw_v.texf, gw_v.mblur, gw_v.lip, gw_v.blink, gw_v.dyncol, gw_v.sel3d);
     fprintf(f, "TTT_ENGINE=%s\n", GW_ENGINE[gw_v.engine]);
+    fprintf(f, "TTT_SCALER=%d\nTTT_SCALER_Q=%d\nTTT_FRAMES=%d\n", gw_v.scaler, gw_v.scalq, gw_v.frames);
+    _putenv_s("TTT_SCALER", std::to_string(gw_v.scaler).c_str()); _putenv_s("TTT_SCALER_Q", std::to_string(gw_v.scalq).c_str()); _putenv_s("TTT_FRAMES", gw_v.frames ? "1" : "0");
     if (gw_loaded && gw_v.engine != gw_start.engine) _putenv_s("TTT_GFX", "");   // the choice of the player wins over the one of this session
     _putenv_s("TTT_ENGINE", GW_ENGINE[gw_v.engine]);
     _putenv_s("TTT_FXAA", GW_FXAA[gw_v.msaa] ? "1" : "0");

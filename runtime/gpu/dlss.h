@@ -124,7 +124,7 @@ static bool ng_run(const GfxUpscale& u, VkTex& c, VkTex& z, VkTex& m, VkTex* k, 
     NgxPar* p = ng.p; bool fresh = false; const int s4[4] = {u.rw, u.rh, u.ow, u.oh}, pr = ng_preset();
     if (!ng.feat || memcmp(s4, ng.sz, sizeof s4) || pr != ng.preset) {
         ng_drop();
-        const double q = (double)u.rw / u.ow; const int pq = q > 0.99 ? 5 : q >= 0.66 ? 2 : q >= 0.57 ? 1 : q >= 0.49 ? 0 : 3;
+        const double q = (double)u.rw / u.ow; const int pq = q > 0.99 ? 5 : q >= 0.64 ? 2 : q >= 0.57 ? 1 : q >= 0.49 ? 0 : 3;
         ng_u(p, "CreationNodeMask", 1); ng_u(p, "VisibilityNodeMask", 1); ng_u(p, "Width", u.rw); ng_u(p, "Height", u.rh); ng_u(p, "OutWidth", u.ow); ng_u(p, "OutHeight", u.oh);
         ng_i(p, "PerfQualityValue", pq); ng_i(p, "DLSS.Feature.Create.Flags", 1 << 1 | 1 << 3); ng_i(p, "DLSS.Enable.Output.Subrects", 0);   // vectors of the small picture, depth 1 = near
         for (const char* n : {"DLAA", "UltraQuality", "Quality", "Balanced", "Performance", "UltraPerformance"}) ng_u(p, (std::string("DLSS.Hint.Render.Preset.") + n).c_str(), (unsigned)pr);
