@@ -80,7 +80,8 @@ static OvImg ov_src[OP_N];
 static bool ov_src_done[OP_N];
 
 static bool ov_es() { return (ov_lang_boot ? ov_lang_boot : language) == 3; }
-static bool ov_need_restart() { return ov_mods_changed || (ov_lang_boot && language != ov_lang_boot) || (gw_loaded && gw_needs_restart()); }
+static bool nv_ready = false;   // files of NVIDIA or AMD arrived in this session
+static bool ov_need_restart() { return ov_mods_changed || nv_ready || (ov_lang_boot && language != ov_lang_boot) || (gw_loaded && gw_needs_restart()); }
 static const char* ov_s(const char* en, const char* es) { return ov_es() ? es : en; }
 
 static const OvImg& ov_piece(int i) {
@@ -654,6 +655,99 @@ static void ov_game_page(std::vector<OvRow>& r, GwValues& g) {
     }
 }
 
+// upscaling and frame generation: the files of NVIDIA and AMD are not in the port, the player downloads them from their official GitHub the first time an option needs them
+struct DlFile { const wchar_t* n; const char* url; const char* sha; unsigned size; };
+static const DlFile DL_FILES[3][3] = {   // 0 NVIDIA, 1 AMD for DirectX 12, 2 AMD for Vulkan
+    {{L"nvngx_dlss.dll", "https://raw.githubusercontent.com/NVIDIA/DLSS/374959484e79a640feaba44c93ac8cfb0a03f5b5/lib/Windows_x86_64/rel/nvngx_dlss.dll", "3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983", 58956912},
+     {L"nvngx_dlssg.dll", "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll", "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7", 7506544}},
+    {{L"amd_fidelityfx_loader_dx12.dll", "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll", "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb", 39184},
+     {L"amd_fidelityfx_upscaler_dx12.dll", "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll", "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace", 57664272},
+     {L"amd_fidelityfx_framegeneration_dx12.dll", "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll", "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6", 29679376}},
+    {{L"amd_fidelityfx_loader_vk.dll", "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_vk.dll", "38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9", 39184},
+     {L"amd_fidelityfx_upscaler_vk.dll", "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_vk.dll", "4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7", 36135696},
+     {L"amd_fidelityfx_framegeneration_vk.dll", "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_vk.dll", "d002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4", 36806928}}};
+static std::atomic<int> dl_st{0}, dl_pct{0};   // 0 nothing, 1 downloading, 2 done, 3 failed
+static int dl_kind = 0, dl_what = 0, dl_val = 0, dl_old[2]; static bool dl_skip = false;   // dl_what: 0 upscaling (dl_val), 1 frame generation, 2 a restart with another engine
+static bool gw_modern() { return strcmp(gfx_engine(), "vulkan") == 0 || strcmp(gfx_engine(), "dx12") == 0; }
+static bool gw_rtx() { return gw_card.find("NVIDIA") != std::string::npos && gw_card.find("RTX") != std::string::npos; }
+static bool gw_rtx40() { size_t p = gw_card.find("RTX "); return gw_rtx() && p != std::string::npos && atoi(gw_card.c_str() + p + 4) >= 4000; }   // the frame generation of NVIDIA starts there
+static std::wstring dl_exe() { wchar_t b[1024]; DWORD k = GetModuleFileNameW(nullptr, b, 1000); while (k && b[k - 1] != L'\\' && b[k - 1] != L'/') k--; return std::wstring(b, k); }
+static const wchar_t* const DL_DIR[2][3] = {{L"dlss\\", L"..\\..\\runtime\\third_party\\dlss\\", L""}, {L"fsr\\", L"..\\..\\runtime\\third_party\\fsr\\bin\\", nullptr}};
+static bool dl_has(int kind) {
+    static bool has[3]; static DWORD t[3]; DWORD now = GetTickCount();
+    if (has[kind] || (t[kind] && now - t[kind] < 1000)) return has[kind];
+    t[kind] = now ? now : 1;
+    for (const wchar_t* d : DL_DIR[kind > 0]) {
+        bool all = d != nullptr;
+        for (const DlFile& f : DL_FILES[kind]) if (all && f.n) all = GetFileAttributesW((dl_exe() + d + f.n).c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (all) has[kind] = true;
+    }
+    return has[kind];
+}
+static int dl_mb(int kind) { uint64_t n = 0; for (const DlFile& f : DL_FILES[kind]) n += f.size; return (int)((n + 500000) / 1000000); }
+static int dl_amd() { return strcmp(gfx_engine(), "vulkan") == 0 ? 2 : 1; }
+static void dl_start(int kind) {
+    if (dl_st == 1) return;
+    dl_st = 1; dl_pct = 0;
+    lb_run([kind] {
+        std::wstring base = dl_exe() + L"..\\..\\runtime\\third_party\\", dir = GetFileAttributesW(base.c_str()) == INVALID_FILE_ATTRIBUTES ? dl_exe() : base;
+        const bool own = dir != base; dir += kind ? L"fsr" : L"dlss"; CreateDirectoryW(dir.c_str(), nullptr);
+        if (kind && !own) { dir += L"\\bin"; CreateDirectoryW(dir.c_str(), nullptr); }
+        dir += L"\\";
+        uint64_t all = 0, got = 0; for (const DlFile& f : DL_FILES[kind]) all += f.size;
+        bool ok = true;
+        for (const DlFile& f : DL_FILES[kind]) {   // all of them arrive whole before any takes its name
+            if (!f.n) continue;
+            FILE* o = _wfopen((dir + f.n + L".part").c_str(), L"wb"); if (!o) { ok = false; break; }
+            LbSha h; LbResp r = lb_http("GET", f.url, "", "", o, [&](uint64_t d, uint64_t) { dl_pct = (int)((got + d) * 100 / all); return abierta != false; }, h.h);
+            ok = fclose(o) == 0 && r.st == 200; std::string sum = h.hex(); got += f.size;
+            if (!ok || sum != f.sha) { printf("descarga: fallo (%d, %s)\n", r.st, sum.substr(0, 12).c_str()); ok = false; break; }
+        }
+        for (const DlFile& f : DL_FILES[kind]) {
+            if (!f.n) continue;
+            if (ok) ok = MoveFileExW((dir + f.n + L".part").c_str(), (dir + f.n).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+            if (!ok) DeleteFileW((dir + f.n + L".part").c_str());
+        }
+        printf("descarga: archivos de %s %s\n", kind ? "AMD" : "NVIDIA", ok ? "listos" : "sin descargar"); fflush(stdout); dl_st = ok ? 2 : 3;
+    });
+}
+static void ov_notice(const std::string& t);
+static void dl_step() {
+    if (dl_st == 1) ov_notice(std::string(ov_s("Downloading the files of ", "Descargando archivos de ")) + (dl_kind ? "AMD: " : "NVIDIA: ") + std::to_string(dl_pct.load()) + "%");
+    else if (dl_st == 2) { dl_st = 0; nv_ready = true; ov_notice(ov_s("Files ready, restart to use them", "Archivos listos, reinicia para usarlos")); }
+    else if (dl_st == 3) { dl_st = 0; if (dl_what < 2) { gw_v.scaler = dl_old[0]; gw_v.frames = dl_old[1]; gw_save(); } ov_notice(ov_s("The download failed, try again", "La descarga falló, inténtalo de nuevo")); }
+}
+static bool dl_ask(int kind, int what, int val) {   // true: the files are missing and the question is on screen
+    if (dl_has(kind)) return false;
+    if (dl_st != 1) { dl_kind = kind; dl_what = what; dl_val = val; ov_confirm = 10; ov_yes = 1; }
+    return true;
+}
+static void dl_answer(bool yes) {
+    auto apply = [] { if (dl_what == 0) gw_v.scaler = dl_val; else gw_v.frames = 1; gw_save(); };
+    if (yes) { dl_old[0] = gw_v.scaler; dl_old[1] = gw_v.frames; if (dl_what < 2) apply(); dl_start(dl_kind); }
+    else if (dl_what == 2) { dl_skip = true; ov_restart(); }
+    else if ((dl_what == 0 && dl_val == 1) || (dl_what == 1 && dl_has(dl_amd()))) apply();   // it works with what there is
+}
+static bool dl_engine() {   // AMD has other files for each engine
+    const int e = gw_v.engine, k = e == 1 ? 2 : 1;
+    if (dl_skip || !gw_loaded || !e || e == gw_start.engine) return false;
+    return ((gw_v.scaler == 2 || (gw_v.scaler == 1 && !gw_rtx())) || (gw_v.frames && !gw_rtx40())) && dl_ask(k, 2, 0);
+}
+static OvRow ov_scaler() {
+    std::vector<std::string> n = ov_names({{"Off", "No"}, {"Automatic", "Automático"}, {"FSR", "FSR"}});
+    if (gw_rtx()) n.push_back("DLSS");
+    const int top = (int)n.size() - 1;
+    return ov_val("Upscaling", "Escalado", [top] { return std::min(gw_v.scaler, top); }, [](int v) {
+        if (v && dl_ask(v == 3 || (v == 1 && gw_rtx()) ? 0 : dl_amd(), 0, v)) return;
+        gw_v.scaler = v; gw_save();
+    }, n, false, gw_modern() && gw_v.gpu != 0);
+}
+static OvRow ov_frames() {
+    return ov_val("Frame generation", "Generación de cuadros", [] { return gw_v.frames; }, [](int v) {
+        if (v && dl_ask(gw_rtx40() ? 0 : dl_amd(), 1, v)) return;
+        gw_v.frames = v; gw_save();
+    }, ov_onoff(), false, gw_modern() && gw_v.gpu != 0);
+}
 static std::vector<OvRow> ov_page() {
     ov_gw_ready();
     std::vector<OvRow> r;
@@ -722,6 +816,8 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_gw("Hide cursor", "Ocultar cursor", &g.cursor, lv({{"Off", "No"}, {"1 s", "1 s"}, {"3 s", "3 s"}, {"5 s", "5 s"}, {"10 s", "10 s"}})));
         r.push_back(ov_head("Image", "Imagen"));
         r.push_back(ov_gw("Internal resolution", "Resolución interna", &g.scale, scales));
+        r.push_back(ov_scaler());
+        r.push_back(ov_gw("Upscaling quality", "Calidad del escalado", &g.scalq, lv({{"Native", "Nativa"}, {"Quality", "Calidad"}, {"Balanced", "Equilibrada"}, {"Performance", "Rendimiento"}}), false, gw_modern() && g.gpu != 0 && g.scaler != 0));
         r.push_back(ov_gw("Antialiasing", "Antialiasing", &g.msaa, lv({{"Off", "No"}, {"FXAA", "FXAA"}, {"MSAA 2x", "MSAA 2x"}, {"MSAA 4x", "MSAA 4x"}, {"MSAA 8x", "MSAA 8x"}, {"MSAA 4x + FXAA", "MSAA 4x + FXAA"}}), false, g.gpu != 0));
         r.push_back(ov_gw("Texture filter", "Filtro de texturas", &g.texf, lv({{"Original", "Original"}, {"xBR 2x", "xBR 2x"}, {"xBR 4x", "xBR 4x"}}), false, g.gpu != 0));
         r.push_back(ov_val("Screen filter", "Filtro de pantalla", [] { return gw_v.filter; }, [](int v) { gw_v.filter = v; filtro_var = v; gw_save(); },
@@ -778,9 +874,11 @@ static std::vector<OvRow> ov_page() {
         r.push_back(ov_act("Map renders", "Renders de mapas", ov_queued[1] ? q1 : q0, [] { char nb[16]; snprintf(nb, sizeof(nb), "%d", gw_env("TTT_GEN_MAP_RENDERS_GO", 0) + 1); _putenv_s("TTT_GEN_MAP_RENDERS_GO", nb); ov_queued[1] = true; }, g.genm != 0));
     } else {
         r.push_back(ov_head("Performance", "Rendimiento"));
+        r.push_back(ov_gw("Graphics engine", "Motor gráfico", &g.engine, lv({{"OpenGL", "OpenGL"}, {"Vulkan", "Vulkan"}, {"DirectX 12", "DirectX 12"}}), true));
         r.push_back(ov_gw("GPU rendering", "Dibujo por GPU", &g.gpu, OFF(), true));
         r.push_back(ov_norec(ov_gw("Vertical sync", "Sincronía vertical", &g.vsync, OFF())));
-        r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60 (experimental)", "60 (experimental)"}})));
+        r.push_back(ov_gw("Frame rate", "Cuadros por segundo", &g.fps, lv({{"30 (original)", "30 (original)"}, {"60", "60"}})));
+        r.push_back(ov_frames());
         r.push_back(ov_gw("Smooth motion", "Movimiento suave", &g.smotion, lv({{"Off", "No"}, {"On", "Sí"}, {"On (low latency)", "Sí (baja latencia)"}})));
         r.push_back(ov_gw("FPS counter", "Contador de FPS", &g.fpsc, lv({{"Off", "No"}, {"Top left", "Arriba izquierda"}, {"Top right", "Arriba derecha"}, {"Bottom left", "Abajo izquierda"}, {"Bottom right", "Abajo derecha"}})));
         r.push_back(ov_act("Benchmark", "Prueba de rendimiento", ov_s("Start", "Iniciar"), [] { SetEnvironmentVariableA("TTT_BENCHMARK", "1"); _putenv_s("TTT_BENCHMARK", "1"); ov_restart(); }, !ov_net));
@@ -802,6 +900,9 @@ static const OvDesc OV_DESC[] = {
     {"Fullscreen", "Switches between window and fullscreen.", "Alterna entre ventana y pantalla completa."},
     {"Hide cursor", "Hides the mouse cursor after it stays still for this time.", "Oculta el cursor del ratón cuando queda quieto durante este tiempo."},
     {"Internal resolution", "Resolution the game is drawn at. Higher is sharper but needs a stronger graphics card.", "Resolución a la que se dibuja el juego. Más alta se ve más nítida pero exige más a la tarjeta gráfica."},
+    {"Upscaling", "Draws the battle smaller and rebuilds it, for more FPS. Automatic chooses by your card. Needs Vulkan or DirectX 12.", "Dibuja el combate más pequeño y lo reconstruye, para ganar FPS. Automático elige según tu tarjeta. Necesita Vulkan o DirectX 12."},
+    {"Upscaling quality", "Native keeps the full size and only smooths the edges. The others draw at 67%, 59% and 50%.", "Nativa conserva el tamaño completo y solo suaviza los bordes. Las demás dibujan al 67%, 59% y 50%."},
+    {"Frame generation", "Adds a frame between every two in battle. Needs Vulkan or DirectX 12 and a monitor of 90 Hz or more at 60 FPS.", "Agrega un cuadro entre cada dos en combate. Necesita Vulkan o DirectX 12 y un monitor de 90 Hz o más a 60 FPS."},
     {"Antialiasing", "Smooths jagged edges. MSAA is cleaner, FXAA is lighter. Needs GPU rendering.", "Suaviza los bordes dentados. MSAA es más limpio, FXAA es más ligero. Requiere dibujo por GPU."},
     {"Texture filter", "Scales the textures with xBR so they look smoother. Needs GPU rendering.", "Escala las texturas con xBR para que se vean más suaves. Requiere dibujo por GPU."},
     {"Screen filter", "How the final image is scaled to the window.", "Cómo se escala la imagen final a la ventana."},
@@ -864,11 +965,12 @@ static const OvDesc OV_DESC[] = {
     {"3D map in select", "Shows the 3D map in the map select.", "Muestra el mapa 3D en la selección de mapa."},
     {"Character select style", "Layout of the select. BT3: both sides on one screen. Sparking: map first.", "Diseño de la selección. BT3: ambos lados en una sola pantalla. Sparking: primero el mapa."},
     {"Names as text", "Draws the names in the select screens as text instead of pictures.", "Dibuja los nombres en las pantallas de selección como texto en lugar de imágenes."},
+    {"Graphics engine", "How the game talks to the graphics card. All of them look the same: try another one if the game runs badly or fails.", "La forma en que el juego usa la tarjeta gráfica. Todos se ven igual: prueba otro si el juego va mal o falla."},
     {"GPU rendering", "Draws the game with the graphics card. Needed by most effects.", "Dibuja el juego con la tarjeta gráfica. La necesitan la mayoría de los efectos."},
     {"Vertical sync", "Syncs the image with the monitor to avoid tearing. Not recommended: it still shows problems.", "Sincroniza la imagen con el monitor para evitar cortes. No recomendado: aún presenta problemas."},
     {"FPS counter", "Shows the frames per second in a corner of the screen.", "Muestra los cuadros por segundo en una esquina de la pantalla."},
     {"Benchmark", "Restarts the game and plays a fixed 2 vs 2 battle for 60 s with your settings. The results open in benchmark.txt.", "Reinicia el juego y juega un combate fijo de 2 contra 2 durante 60 s con tus ajustes. Los resultados se abren en benchmark.txt."},
-    {"Frame rate", "60 makes the game smoother. Experimental: some actions may still behave differently.", "60 hace el juego más fluido. Experimental: algunas acciones aún pueden comportarse distinto."},
+    {"Frame rate", "60 makes the game smoother.", "60 hace el juego más fluido."},
     {"Smooth motion", "Interpolates the movement between frames. Low latency answers faster.", "Interpola el movimiento entre cuadros. Baja latencia responde más rápido."},
     {"Sound", "Original stereo or 3D stereo that places the sounds around you.", "Estéreo original o estéreo 3D que ubica los sonidos a tu alrededor."},
     {"Underwater sound", "Muffles the sound when the camera is under the water.", "Amortigua el sonido cuando la cámara está bajo el agua."},
@@ -909,7 +1011,10 @@ static void ov_close() {
     ov_open = false; ov_confirm = 0; ov_hold = true;
     printf("ajustes: menu cerrado\n");
 }
-static void ov_restart() { restart_requested = true; ov_open = false; ov_confirm = 0; ov_hold = true; printf("ajustes: reinicio desde el menu%s\n", ov_need_restart() ? " (requerido)" : ""); }
+static void ov_restart() {
+    if (dl_st == 1 || dl_engine()) return;
+    restart_requested = true; ov_open = false; ov_confirm = 0; ov_hold = true; printf("ajustes: reinicio desde el menu%s\n", ov_need_restart() ? " (requerido)" : "");
+}
 static void ov_change(const OvRow& r, int d) {
     if (!r.on || r.kind != RK_VALUE || r.names.empty()) return;
     int n = (int)r.names.size(), v = ((r.get() + d) % n + n) % n;
@@ -924,6 +1029,7 @@ static void ov_press(const OvRow& r) {
 static void ov_confirm_do(bool yes) {
     int c = ov_confirm;
     ov_confirm = 0;
+    if (c == 10) { dl_answer(yes); return; }
     if (!yes) return;
     if (c == 2) { ov_open = false; ov_hold = true; abierta = false; }
     else if (c == 4) ov_restart();
@@ -1064,6 +1170,7 @@ static float ov_prompt(uint32_t code, const char* label, float x, float y);
 static void ov_step() {
     if (ov_cap >= 0) { ov_cap_step(); return; }
     if (!ov_net) lb_poll();
+    dl_step();
     unsigned now = GetTickCount();
     bool wheel_on = now < wheel_until[0] || now < wheel_until[1];
     uint32_t b = ov_buttons();
@@ -1095,12 +1202,13 @@ static void ov_step() {
         if (input_mode != ov_dev) { input_mode = ov_dev; ov_im_prev = ov_dev; }
     }
     if (pr) ov_mouse = false;
+    if (ov_confirm == 10 && ((pr & PB_SQU) || (click && my >= 173 && my < 188 && mx >= 150 && mx < 330))) { ShellExecuteA(nullptr, "open", dl_kind ? "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md" : "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt", nullptr, nullptr, SW_SHOWNORMAL); return; }
     if (ov_confirm) {
         bool in0 = my >= 152 && my < 167 && mx >= 156 && mx < 236, in1 = my >= 152 && my < 167 && mx >= 244 && mx < 324;
         if (moved && (in0 || in1)) ov_yes = in0 ? 1 : 0;
         if (pr & (PB_LEFT | PB_RIGHT)) ov_yes = !ov_yes;
         if ((pr & PB_CRO) || (click && (in0 || in1))) ov_confirm_do(ov_yes != 0);
-        else if ((pr & PB_CIR) || rclick) ov_confirm = 0;
+        else if ((pr & PB_CIR) || rclick) ov_confirm_do(false);
         return;
     }
     OvIn in = {pr, click, rclick, moved, lb, mx, my, wheel};
@@ -1557,11 +1665,16 @@ static void ov_draw(int cw, int ch) {
                                                                                      : ov_s("Restart required to apply the changes", "Se requiere reiniciar para aplicar los cambios");
         std::string sub, yes = ov_confirm == 4 ? ov_s("Accept", "Aceptar") : ov_confirm == 6 ? ov_s("Remove", "Quitar") : ov_s("Yes", "Sí");
         if (ov_confirm == 6) sub = ov_s("Its folder in mods is deleted. Original assets are not touched.", "Se borra su carpeta de mods. Los assets originales no se tocan.");
-        if (ov_confirm >= 7) ol_confirm_text(ov_confirm, q, sub, yes);
+        if (ov_confirm == 10) {
+            const std::string sz = std::string(dl_kind ? "AMD (" : "NVIDIA (") + std::to_string(dl_mb(dl_kind)) + " MB)";
+            q = ov_s("This option needs files of ", "Esta opción necesita archivos de ") + sz + ov_s(". Download them?", ". ¿Descargarlos?"); yes = ov_s("Accept", "Aceptar");
+            sub = dl_kind ? ov_s("From its official GitHub, MIT licence.", "Desde su GitHub oficial, con licencia MIT.") : ov_s("From its official GitHub. Accepting means you accept its licence.", "Desde su GitHub oficial. Al aceptar, aceptas su licencia.");
+            ov_prompt(ov_bind(A_M_SWITCH, pad), ov_s("Read the licence", "Leer la licencia"), 290, 174);
+        } else if (ov_confirm >= 7) ol_confirm_text(ov_confirm, q, sub, yes);
         float qy = 99;
         for (const std::string& l : ov_wrap(q, OV_TS, 180, 3)) { ov_txt(0, OV_TS, l, 150, qy, 180, 12, 1, 0xFFFFFF); qy += 12; }
         if (!sub.empty()) for (const std::string& l : ov_wrap(sub, 0.5f, 180, 3)) { ov_txt(0, 0.5f, l, 150, qy + 1, 180, 10, 1, 0x9DB4D6); qy += 10; }
-        const char* no = ov_confirm == 4 ? ov_s("Cancel", "Cancelar") : ov_s("No", "No");
+        const char* no = ov_confirm == 4 || ov_confirm == 10 ? ov_s("Cancel", "Cancelar") : ov_s("No", "No");
         for (int k = 0; k < 2; k++) {
             bool on = (k == 0) == (ov_yes != 0);
             float x = k == 0 ? 156.0f : 244.0f;

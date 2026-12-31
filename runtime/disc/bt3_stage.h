@@ -589,7 +589,7 @@ static bool stage_surf(const uint8_t* d12, size_t n12, const uint8_t* mapd, size
     const uint8_t* f = d12 ? surf_file(d12, n12, &fn) : nullptr;
     if (!f) return false;
     uint32_t nt = u32(f + 0x10), nmesh = u32(f + 0x18), to = u32(f + 0x14), mo = u32(f + 0x1C);
-    if (!nt || !nmesh) return false;
+    if (!nmesh) return false;   // no textures: every mesh reflects (Glacier)
     float wy = 0; uint32_t hw = 0;
     if (mapd && nm >= 0x18 && !memcmp(mapd, "MAPD", 4)) { uint32_t io = u32(mapd + 0x14); if (io && io + 16 <= nm && (u32(mapd + io + 4) & 2)) { hw = 1; wy = -f32(mapd + io + 8); } }
     Out w;
@@ -606,7 +606,7 @@ static bool stage_surf(const uint8_t* d12, size_t n12, const uint8_t* mapd, size
         const uint8_t* m = f + mo + 96 * (size_t)i;
         uint32_t tex = u32(m), cnt = u32(m + 4), tri = u32(m + 8), fl = u32(m + 0x20);
         size_t e = 32 + 8 * (size_t)nt + 64 * (size_t)i;
-        if (tex >= nt || cnt > 0x10000 || (size_t)tri + 144 * (size_t)cnt > fn) { w.w(e + 4, 0); continue; }
+        if ((tex >= nt && !(fl & 0x800)) || cnt > 0x10000 || (size_t)tri + 144 * (size_t)cnt > fn) { w.w(e + 4, 0); continue; }
         if (fl & 0x800) si.surf_skipped++;
         size_t src = w.put(36 * 3 * (size_t)cnt);
         for (uint32_t k = 0; k < 3 * cnt; k++) {

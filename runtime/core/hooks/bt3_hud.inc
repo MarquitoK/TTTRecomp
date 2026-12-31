@@ -18,6 +18,7 @@ static bool bh_stock_vis[2] = {false, false}, bh_team_has[2] = {false, false};  
 static uint32_t bh_top_f[2], bh_bot_f[2];   // panel fighters (left, right), top and bottom copies
 static int bh_pn = 0;   // bar being drawn (0..3): its own trails, lamps, icons and portrait capture
 static float bh_oy = 0;   // BT3 y offset of the panel being drawn (bottom copies)
+static float bh_dx = 0;   // screen x shift of the panel being drawn (story map: slides with TTT's own bar)
 static const float BH_BOT = 372;   // BT3 y offset of the bottom copies: panel at screen y 231..257, its name under it
 static uint32_t bh_vbuf = 0, bh_vpos = 0, bh_cur_tex = 0;
 static const uint32_t BH_VSIZE = 4 * 0x8000 + 512;   // the ring wraps by position: its last block can pass the end by up to 287 bytes
@@ -160,6 +161,7 @@ static void bh_nt_reset();
 static void sz_warm();
 static bool bh_msg_off();
 // decided at the HUD root load: Life bars = BT3 (2) or Sparking Zero (3) with its mod installed; split screen and network too
+static void bh_kit(bool sz, bool on);
 static void bh_battle_start(bool want, int lay, bool wlan) {
     const char* e = getenv("TTT_HUD_BT3");
     int mode = e ? atoi(e) : 0;
@@ -168,16 +170,26 @@ static void bh_battle_start(bool want, int lay, bool wlan) {
     bh_on = bh_sz || (want && mode == 2 && bh_mod());
     bh_views = bh_on && lay != 0;
     bh_lay = bh_on ? lay : 0;
+    bh_kit(bh_sz, bh_on);
+    bh_on = bh_on && (bh_sz || bh_ok);
+    bh_late = bh_on;
+    bh_reset_combo();
+    for (int s = 0; s < 4; s++) { bh_hp_shown[s] = bh_ki_shown[s] = -1; bh_hp_drain[s] = 100; bh_ki_drain[s] = 400; bh_vb_last[s] = 0; bh_aura[s] = 0; }
+    static int logs = 0;
+    if (logs++ < 20) printf("hud bt3: memoria del HUD %u KB en uso, reserva libre %u KB\n", psp_alloc_used() / 1024, psp_reserve_left() / 1024);
+    if (logs < 20) printf("hud bt3: %s%s\n", bh_sz ? "barras SZ" : bh_on ? "barras BT3 reales" : mode >= 2 ? "sin el mod: barras estilo BT3" : "apagado", !bh_on ? "" : lay == 4 ? " (4 vistas)" : lay == 2 ? " (2 vistas)" : wlan ? " (red)" : "");
+}
+static void bh_kit(bool sz, bool on) {   // textures of the chosen bars in the pool, the other mod's out of it
     int lang = psp_window_language() == 3 ? 1 : 0;
     bool sz_was = bh_sz_kit;
-    bh_sz_kit = bh_sz;
-    if (bh_sz) bh_drop([](const std::string& n) { return n.compare(0, 5, "T_UI_") != 0; });   // the other HUD mod's pieces go back to the pool
-    else if (sz_was || !bh_on) { bh_drop([](const std::string& n) { return n.compare(0, 5, "T_UI_") == 0; }); sz_release(); }
-    if (!bh_on) bh_drop([](const std::string&) { return true; });
-    if (bh_sz && lang != bh_lang) { bh_lang = lang; bh_drop([](const std::string& n) { return n == "T_UI_ComboTxt_L_00" || n == "T_UI_ComboTxt_R_00"; }); }
-    if (bh_sz && !bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
-    if (bh_sz) sz_warm();
-    if (bh_on && !bh_sz && (!bh_loaded || lang != bh_lang)) {
+    bh_sz_kit = sz;
+    if (sz) bh_drop([](const std::string& n) { return n.compare(0, 5, "T_UI_") != 0; });   // the other HUD mod's pieces go back to the pool
+    else if (sz_was || !on) { bh_drop([](const std::string& n) { return n.compare(0, 5, "T_UI_") == 0; }); sz_release(); }
+    if (!on) bh_drop([](const std::string&) { return true; });
+    if (sz && lang != bh_lang) { bh_lang = lang; bh_drop([](const std::string& n) { return n == "T_UI_ComboTxt_L_00" || n == "T_UI_ComboTxt_R_00"; }); }
+    if (sz && !bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
+    if (sz) sz_warm();
+    if (on && !sz && (!bh_loaded || lang != bh_lang)) {
         bh_lang = lang;
         bh_drop([](const std::string& n) { return !n.compare(0, 6, "notice") || !n.compare(0, 5, "combo"); });
         if (!bh_vbuf) bh_vbuf = psp_reserve(BH_VSIZE);
@@ -189,13 +201,6 @@ static void bh_battle_start(bool want, int lay, bool wlan) {
         bh_loaded = true;
         printf("hud bt3: %d/%d texturas cargadas (%s)\n", n, (int)(sizeof N / sizeof *N), lang ? "es" : "en");
     }
-    bh_on = bh_on && (bh_sz || bh_ok);
-    bh_late = bh_on;
-    bh_reset_combo();
-    for (int s = 0; s < 4; s++) { bh_hp_shown[s] = bh_ki_shown[s] = -1; bh_hp_drain[s] = 100; bh_ki_drain[s] = 400; bh_vb_last[s] = 0; bh_aura[s] = 0; }
-    static int logs = 0;
-    if (logs++ < 20) printf("hud bt3: memoria del HUD %u KB en uso, reserva libre %u KB\n", psp_alloc_used() / 1024, psp_reserve_left() / 1024);
-    if (logs < 20) printf("hud bt3: %s%s\n", bh_sz ? "barras SZ" : bh_on ? "barras BT3 reales" : mode >= 2 ? "sin el mod: barras estilo BT3" : "apagado", !bh_on ? "" : lay == 4 ? " (4 vistas)" : lay == 2 ? " (2 vistas)" : wlan ? " (red)" : "");
 }
 
 static void bh_w(uint32_t cmd, uint32_t arg) {
@@ -227,6 +232,7 @@ static void bh_spr(const BhTex* t, float u0, float u1, float v0, float v1, float
 }
 // one sprite in screen units (480x272)
 static void bh_quad(const BhTex* t, float u0, float u1, float v0, float v1, float X0, float X1, float Y0, float Y1, uint32_t col, bool add) {
+    X0 += bh_dx; X1 += bh_dx;
     if (t->a != bh_cur_tex) {
         bh_w(0xA0, t->a); bh_w(0xA8, ((t->a >> 24) & 0xF) << 16 | (uint32_t)t->w);
         bh_w(0xB8, (uint32_t)(__builtin_ctz(t->h) << 8 | __builtin_ctz(t->w))); bh_w(0xCB, 0);
@@ -333,11 +339,14 @@ bool psp_bt3_face(int side, uint32_t have, uint32_t* gen, uint32_t* seq, int* di
 void psp_render_bt3_geo(const float* g);
 struct BhFace { uint32_t gen = 0, seq = 0, buf[2] = {0, 0}, cap = 0; int cur = 0, idle = 0, w = 0, h = 0, side = -1; float uv[4] = {}, oy = -1; };
 static BhFace bh_fc[4];
+static bool shu_face(const BhPng** raw);   // story map: generated render of the character
 // the game's portrait is captured by the GPU (marker FA), its alpha multiplied by the panel silhouette (tex 7, as BT3) and drawn by the port
 static void bh_face(const Ctx& c, uint32_t o, int side) {
-    uint32_t h = psp_l32(o + 0x9C), in = h ? psp_l32(h) : 0, sl = h ? psp_l32(h + 8) : 0;
+    uint32_t h = psp_l32(o + (shu_v.on ? 0x8C : 0x9C)), in = h ? psp_l32(h) : 0, sl = h ? psp_l32(h + 8) : 0;
     const BhTex* m = bh_getk("gauge_07");
     if (!in || !m) return;
+    const BhPng* raw = nullptr;
+    if (shu_v.on && !shu_face(&raw)) return;
     FReg m1; m1.u = sl ? psp_l32(sl + 0x54) : 0;
     float hh = sl ? (float)(int)psp_l32(sl + 0xF0) : 0, nat = sl && m1.f > 0.01f && hh > 0 ? hh / m1.f : 64;
     float k = 1.66f * 64 * BH_SY / nat, x = -1.0f, y = 3.4f + bh_oy * BH_SY;   // larger than the window on every side: the picture's own edges never show
@@ -353,9 +362,10 @@ static void bh_face(const Ctx& c, uint32_t o, int side) {
     if (f.idle > 3) return;
     if (gen != f.gen) {
         int pw = dim[0], ph = dim[1];
+        if (raw) { px = raw->px; pw = raw->w; ph = raw->h; }
         float tw = (float)dim[2], th = (float)dim[3];
         if (g[4] <= 1.01f && g[5] <= 1.01f && g[6] <= 1.01f && g[7] <= 1.01f && tw > 2) { g[4] *= tw; g[5] *= tw; g[6] *= th; g[7] *= th; }
-        if (!side && bh_oy == 0 && tw > 2 && th > 2) { float gn[8] = {g[0], g[1], g[2], g[3], g[4] / tw, g[5] / tw, g[6] / th, g[7] / th}; psp_render_bt3_geo(gn); }
+        if (!shu_v.on && !side && bh_oy == 0 && tw > 2 && th > 2) { float gn[8] = {g[0], g[1], g[2], g[3], g[4] / tw, g[5] / tw, g[6] / th, g[7] / th}; psp_render_bt3_geo(gn); }
         int OW = std::min(512, (int)std::ceil((g[1] - g[0]) * 4)), OH = std::min(256, (int)std::ceil((g[3] - g[2]) * 4)), W = 1, H = 1;   // 4 texels per screen pixel: smooth edges at any internal resolution
         while (W < OW) W <<= 1;
         while (H < OH) H <<= 1;
@@ -406,7 +416,7 @@ static void bh_face(const Ctx& c, uint32_t o, int side) {
         if (logs++ < 4) printf("hud bt3: retrato lado %d recortado %dx%d (textura %dx%d) escala %.3f, silueta alfa maximo %u\n", side, OW, OH, W, H, k, mmax);
     }
     BhTex t{f.buf[f.cur], f.w, f.h};
-    float kt = kai_tint(psp_l32(o + 0x6C));
+    float kt = shu_v.on ? 0.0f : kai_tint(psp_l32(o + 0x6C));
     bh_begin();
     bh_quad(&t, f.uv[0], f.uv[1], f.uv[2], f.uv[3], g[0], g[1], g[2], g[3], kt > 0 ? kai_col_mul(col, kt) : col);
     if (kt > 0) bh_quad(&t, f.uv[0], f.uv[1], f.uv[2], f.uv[3], g[0], g[1], g[2], g[3], kai_col_add(col, kt), true);   // Kaio-ken red
@@ -464,9 +474,10 @@ static void bh_stat(const Ctx& c, uint32_t f, int side, float px, float py) {
 // one fighter's panel (gauge part of the spec, sections 3.1 to 3.3): side 0 left, 1 right
 static void bh_panel(const Ctx& c, uint32_t f, int side) {
     HUD_COST("hud bt3: panel");
-    int hp = std::max(0, (int)psp_l32(f + 0x1A34)), ki = std::max(0, (int)psp_l32(f + 0x1A40)), sp = (int)psp_l32(f + 0x1A54);
-    bool spk = psp_l8(f + 0xDDB) != 0;
-    int bl = std::max(0, cl_energy(c, f));
+    const bool st = shu_v.on;
+    int hp = st ? shu_v.hp : std::max(0, (int)psp_l32(f + 0x1A34)), ki = st ? shu_v.ki : std::max(0, (int)psp_l32(f + 0x1A40)), sp = st ? 0 : (int)psp_l32(f + 0x1A54);
+    bool spk = !st && psp_l8(f + 0xDDB) != 0;
+    int bl = st ? shu_v.en : std::max(0, cl_energy(c, f));
     bh_step(bh_pn, hp, ki, spk);
     int trail = std::max(hp, bh_hp_shown[bh_pn]), kis = std::max(ki, bh_ki_shown[bh_pn]);
     const float px = -2, py = 8;
@@ -543,7 +554,7 @@ static void bh_panel(const Ctx& c, uint32_t f, int side) {
         int fl = (bl % 100000) * 25 / 100000;
         if (fl > 0) bh_spr(bh_strip(1), 161, (float)(161 + fl), 0, 6, bx + 5, bx + 5 + fl, by + 3, by + 9, side);
     }
-    bh_stat(c, f, side, px, py);
+    if (!st) bh_stat(c, f, side, px, py);
     if (auto* t = bh_getk("gauge_14")) bh_spr(t, (float)(n % 4 * 32), (float)(n % 4 * 32 + 32), (float)(n / 4 * 32), (float)(n / 4 * 32 + 32), bx - 22, bx + 10, by - 16, by + 16, side, 0xFFFFFFFFu, false, true);
     {
         static BhRamp gf[4]; static int n0[4] = {-1, -1, -1, -1}; static uint32_t gvb[4] = {0, 0, 0, 0};
@@ -561,7 +572,7 @@ static void bh_panel(const Ctx& c, uint32_t f, int side) {
             bh_spr(t, (float)(n % 4 * 32), (float)(n % 4 * 32 + 32), (float)(n / 4 * 32), (float)(n / 4 * 32 + 32), bx - 22, bx + 10, by - 16, by + 16, side, (uint32_t)(std::min(1.0f, gf[pn].v) * 255) << 24 | 0xFFFFFF, false, true);
     }
     static int logs = 0;
-    if (logs++ < 6) printf("hud bt3: panel %d vida %d/%d ki %d naranja %d (%s) energia %d\n", side, hp, (int)psp_l32(f + 0x1A38), ki, sp, spk ? "sparking" : "normal", bl);
+    if (logs++ < 6) printf("hud bt3: panel %d vida %d/%d ki %d naranja %d (%s) energia %d\n", side, hp, st ? shu_v.hpm : (int)psp_l32(f + 0x1A38), ki, sp, spk ? "sparking" : "normal", bl);
 }
 
 // senzu of each team under its blast digit: drawn by the port (cp_inst) with the game's holders, slots and digit object
@@ -1249,11 +1260,11 @@ static void bh_combo_frame(const Ctx& c) {
 }
 
 // bar names (Graphics "Life bar names", always the Steam name online): under the panel, after the status icons' row
+static void bh_name_put(const Ctx& c, uint32_t font, uint32_t str, int x, int y);
 static void bh_name(const Ctx& c, uint32_t f, int side, bool bot = false) {
-    bool player;
-    uint32_t str = nm_text(c, f, &player), font = psp_l32(0x08A78EECu);
+    bool player = false;
+    uint32_t str = shu_v.on ? shu_v.name : nm_text(c, f, &player), font = psp_l32(0x08A78EECu);
     if (!str || !font || (!player && !nm_want())) return;
-    if (!nm_mem) nm_mem = psp_reserve(0x40);
     const float k = 1.0f;
     int tw = (int)hud_guest(c, 0x08831F68u, font, str);
     if (tw <= 0) return;
@@ -1263,6 +1274,7 @@ static void bh_name(const Ctx& c, uint32_t f, int side, bool bot = false) {
     float y = 41, e = bh_sz_edge[side];   // centred on the senzu icon
     if (bot) { y = (BH_BOT + 8) * BH_SY + 26; e = side ? 456.5f : 24.0f; }   // bottom copies: under the panel (text 259..269), clear of the blast digit (x 3..26)
     int x = side ? (int)lroundf(e >= 0 ? e - 4.5f - vw : 448 - vw) : (int)lroundf(e >= 0 ? e + 4 : 32);
+    if (shu_v.on) x += (int)lroundf(bh_dx);
     if (!bot && pd_live && bh_team_has[side]) {   // PD with a bench: beside the blast digit; slides right of the stock bar (screen 17.7..51.7) while it shows
         static float k[2] = {0, 0};
         static uint32_t vb0[2] = {0, 0};
@@ -1274,20 +1286,24 @@ static void bh_name(const Ctx& c, uint32_t f, int side, bool bot = false) {
         y = 30;
         x = side ? (int)lroundf(458 - off - vw) : (int)lroundf(22 + off);
     }
+    bh_name_put(c, font, str, x, (int)lroundf(y));
+    static int logs = 0;
+    if (logs++ < 4) printf("hud bt3: nombre bajo el panel %d (%s) x %d ancho %d\n", side, player ? "jugador" : "personaje", x, tw);
+}
+static void bh_name_put(const Ctx& c, uint32_t font, uint32_t str, int x, int y) {   // white with TTT's dark outline
+    if (!nm_mem) nm_mem = psp_reserve(0x40);
     uint32_t st = nm_mem;
     psp_s32(st, 0); psp_s32(st + 4, 0); psp_s32(st + 8, 0xFFFFFFFFu); psp_s32(st + 0xC, 1);
     psp_s32(st + 0x10, 1); psp_s32(st + 0x14, 1); psp_s32(st + 0x18, 0xFF404040u); psp_s32(st + 0x1C, 2);
     uint32_t list = hud_guest(c, 0x08838054u, 0);
     hud_guest(c, 0x08832448u, font);
     hud_guest(c, 0x088321ECu, font, st);
-    cl_call(c, 0x08832530u, font, (uint32_t)x, (uint32_t)lroundf(y), str, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    cl_call(c, 0x08832530u, font, (uint32_t)x, (uint32_t)y, str, 0xFFFFFFFFu, 0xFFFFFFFFu);
     psp_s32(st + 8, 0xFFFFFFFFu); psp_s32(st + 0xC, 0); psp_s32(st + 0x18, 0xFF404040u); psp_s32(st + 0x1C, 0);
     hud_guest(c, 0x088321ECu, font, st);
     hud_guest(c, 0x08832500u, font);
     hud_guest(c, 0x08838120u, list);
     hud_guest(c, 0x08837F54u, 0x08B4E690u, list, 0);
-    static int logs = 0;
-    if (logs++ < 4) printf("hud bt3: nombre bajo el panel %d (%s) x %d ancho %d\n", side, player ? "jugador" : "personaje", x, tw);
 }
 
 // names after the senzu draw (the last TTT piece of the panels), never between the game's own pieces
@@ -1723,3 +1739,4 @@ static bool bh_timer(uint32_t tobj) {
 }
 
 #include "core/hooks/sz_hud.inc"
+#include "core/hooks/story_hud.inc"

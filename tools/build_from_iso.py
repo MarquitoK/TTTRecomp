@@ -13,7 +13,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 OWN = ['recompiler', 'patchers', 'games', 'runtime', 'tools']
 DISC_ID, EBOOT_SHA = 'ULUS10537', 'eb7bffa629a689df'
 OVERLAYS = [7, 11, 13, 17, 21, 24, 32, 48, 56, 65, 13933]
-LAYERS = 'base,anim,move,actions,actions5,float,camera,wlan,struggle,input,debris'
+LAYERS = 'base,anim,move,actions,actions2,actions5,float,camera,wlan,struggle,input,debris,blend,combat'
 PATCHES = [('patch_border.py', ['--nivel', '2']), ('patch_name.py', ['--sin-aviso']), ('patch_boot.py', []), ('patch_limits.py', []), ('patch_unlock.py', []),
            ('patch_60fps.py', ['--layers', LAYERS]), ('patch_roster.py', [])]
 STEPS = ['iso', 'juego', 'parches', 'traducir', 'compilar', 'assets']

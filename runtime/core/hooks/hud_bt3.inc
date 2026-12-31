@@ -14,6 +14,7 @@ static bool bh_on = false, bh_sz = false, bh_views = false;   // bh_views: split
 static int bh_vpass = -1, bh_lay = 0;   // bh_lay: split layout of the battle (0, 2 or 4 views)   // HUD pass being walked: -1 full screen, >= 0 a player's view
    // bh_sz: the port-drawn HUD is the SZ one (mod sz_hud)
 static int sz_senzu[2] = {-1, -1};
+static struct { bool on = false; int hp = 0, hpm = 0, ki = 0, en = 0, senzu = -1, s = -1; uint32_t name = 0; } shu_v;   // story map (story_hud.inc): values of the bar being drawn, there is no battle fighter
 static bool sz_load();
 static void sz_panel(const Ctx& c, uint32_t f, int side, int slot, float dy);
 static const float SZ_BOT = 210;   // screen y offset of the SZ bottom copies: without energy and senzu the portrait mask ends at 61.2, about 1 px above the edge
@@ -407,6 +408,7 @@ static void hud_refresh01(const Ctx& c, uint32_t o, int idx) {
 // item 48: with BT3 bars (no split screen) battle voice subtitles go centred like the intro ones (global 0x08A7B71C), not in the HUD tab
 static const uint32_t SUB_G = 0x08A7B71Cu;
 static uint32_t sub_id = 0xFFFFFFFFu, sub_name = 0, sub_mem = 0;
+static bool sub_story = false;   // a story battle line: the game's own current line (0x08B615AE) says when it ends
 static std::chrono::steady_clock::time_point sub_t0;
 static int32_t sub_snd = -1;
 static std::chrono::steady_clock::time_point sub_end;
@@ -418,7 +420,9 @@ static bool sub_want() {
 static void sub_clear() {
     if (psp_l32(SUB_G) == sub_id) psp_s32(SUB_G, 0xFFFFFFFFu);
     sub_id = 0xFFFFFFFFu;
+    sub_story = false;
 }
+static bool sub_story_on() { return sub_story && psp_l16(0x08B615AEu) == (sub_id & 0xFFFF) && psp_l32(SUB_G) == sub_id; }
 // item 50: a voice stream channel never reports its end in the port (the player stays in state 4 after the last frame), so the
 // fighter intros and victory poses wait for their phase timeout (12 s) and the game never clears the centred subtitle. Watchdog:
 // each voice start (sound callback 0x0885332C, kind 1, op 1, a1 = channel) gets the entry's real duration; a channel still playing
@@ -427,8 +431,7 @@ bool psp_snd_wav(int idx);
 static struct { int32_t snd; std::chrono::steady_clock::time_point end; bool on; } vw_ch[8];
 static double vw_seconds(const Ctx& c, int32_t snd) {
     uint32_t sz = hud_guest(c, 0x08831CACu, (uint32_t)snd);
-    bool wav = psp_snd_wav(snd);
-    return (double)(sz / 0x98u) * (wav ? 2048.0 : 1024.0) / 44100.0;
+    return (double)(sz / 0x98u) * 2048.0 / 44100.0;
 }
 static void vw_event(const Ctx& c, uint32_t op, uint32_t ch, int32_t snd) {
     static int on = -1, ms = 300, logs = 0;
@@ -444,6 +447,14 @@ static void vw_event(const Ctx& c, uint32_t op, uint32_t ch, int32_t snd) {
 }
 static void vw_request(const Ctx& c) {   // 0x0883A430(mgr, 1, channel, id): a voice asked on a watched channel starts some ticks later (event 1 sets its own end); the old one's end must not stop it
     uint32_t ch = c.r[6];
+    int bk = psp_bank_current();
+    if (c.r[5] == 2 && ch == 5 && bk >= 0 && BANKS[bk].indice == 13932) {   // story battles: a speaker who is not on the field; no event 1 (item 125, his subtitle tab stayed up to 6 s)
+        double sec = vw_seconds(c, (int16_t)c.r[7]);
+        vw_ch[ch].on = sec > 0.0 && sec <= 30.0;
+        vw_ch[ch].snd = (int16_t)c.r[7];
+        vw_ch[ch].end = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(sec * 1000.0) + 400);
+        return;
+    }
     if (c.r[5] != 1 || ch >= 8 || !vw_ch[ch].on) return;
     vw_ch[ch].end = std::max(vw_ch[ch].end, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500));
 }
@@ -463,6 +474,7 @@ static void vw_tick(const Ctx& c) {
 
 static bool sub_wrap(uint32_t dir, Ctx& c) {
     if (dir == 0x08853290u) {
+        if (sub_story && !sub_story_on()) sub_clear();
         if (sub_id != 0xFFFFFFFFu && std::chrono::steady_clock::now() >= sub_end) sub_clear();
         return false;
     }
@@ -475,6 +487,7 @@ static bool sub_wrap(uint32_t dir, Ctx& c) {
         if (sub_id == (uint32_t)txt) sub_clear();
         return false;
     }
+    if (sub_story_on()) { c.r[2] = 0; return true; }   // a taunt does not cut a story line
     // game rule: entry size / 0x98 frames of 1024 samples; a WAV-backed voice entry holds 2048 per frame
     uint32_t sz = hud_guest(c, 0x08831CACu, snd);
     bool wav = psp_snd_wav(snd);
@@ -492,12 +505,44 @@ static bool sub_wrap(uint32_t dir, Ctx& c) {
     c.r[2] = 0;
     return true;
 }
+static uint32_t nm_text(const Ctx& c, uint32_t f, bool* player);
+static bool sub_story_wrap(Ctx& c) {   // 0x089C9FB4(-, text, name, sound, slot): story battle line, would open the HUD tab
+    int32_t txt = (int32_t)c.r[5], nid = (int32_t)c.r[6], snd = (int16_t)c.r[7], slot = (int32_t)c.r[8];
+    if (txt < 0 || !sub_want() || !hud_guest(c, 0x0885AC68u, 0)) return false;
+    if (snd != -1 && !hud_guest(c, 0x08831CACu, (uint32_t)(int32_t)snd)) return false;
+    bool scene = c.r[31] == 0x089CC494u || c.r[31] == 0x089CC4B4u;   // scene lines bring no name: team s2, member s3
+    uint32_t t = psp_l32(0x08A7DBC8u), who = 0;
+    int n = t ? (int)psp_l32(t) : 0;
+    if (n > 8) n = 8;
+    for (int i = 0; i < n && !who; i++) {
+        uint32_t f = psp_l32(t + 4) + 0x1A90u * i;
+        if (!psp_l32(f + 0xC)) continue;
+        if (scene ? psp_l32(f + 4) == c.r[18] && psp_l32(f + 8) == c.r[19] : (int32_t)psp_l32(f + 0x2C) == slot) who = f;
+    }
+    uint32_t name = 0;
+    bool player;
+    if (nid >= 0 && nid <= 0xFFFF && !(nid == 0x43C && who)) name = hud_guest(c, 0x0883EE74u, (uint32_t)nid, 0xFFFFFFFFu);
+    else if (who) name = nm_text(c, who, &player);
+    if (name && !psp_l16(name)) name = 0;
+    psp_s16(0x08B615AEu, (uint16_t)txt);
+    psp_s16(0x08B615B0u, (uint16_t)nid);
+    psp_s32(SUB_G, (uint32_t)txt);
+    sub_id = (uint32_t)txt;
+    sub_name = name;
+    sub_snd = snd;
+    sub_story = true;
+    sub_t0 = std::chrono::steady_clock::now();
+    sub_end = std::chrono::steady_clock::time_point::max();
+    static int logs = 0;
+    if (logs++ < 40) { uint64_t h = 0; bool g = false; printf("hud: dialogo de historia centrado, texto %d, sonido %d, puesto %d, nombre %d (%s)%s\n", txt, snd, slot, nid, name ? text_show(name, &h, &g).c_str() : "-", scene ? ", escena" : ""); }
+    return true;
+}
 // with bottom bars (3+ fighters) the redirected subtitle goes up to clear them (bars at y 231 in root 279);
 // the speaker's name (character, or Steam name online) goes first in orange
 static uint32_t sub_speaker(const Ctx& c, int ms);
 static void cl_scaled_call(const Ctx& c, uint32_t fn, uint32_t font, int x, int y, uint32_t str, float s, float ax, float ay);
 static void sub_text(Ctx& c, void (*orig)(Ctx&)) {
-    if (sub_id == 0xFFFFFFFFu || !sub_want()) { orig(c); return; }
+    if (sub_id == 0xFFFFFFFFu || psp_l32(SUB_G) != sub_id || !sub_want()) { orig(c); return; }
     uint32_t t = psp_l32(0x08A7DBC8u);
     int n = t ? (int)psp_l32(t) : 0;
     static int y = -1, on = -1;
@@ -506,7 +551,7 @@ static void sub_text(Ctx& c, void (*orig)(Ctx&)) {
     if (n >= 3 && n <= 8) c.r[6] = (uint32_t)y;
     uint32_t font = c.r[4], str = c.r[7];
     int el = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - sub_t0).count();
-    if (on && !sub_name && el < 1000) {
+    if (on && !sub_name && !sub_story && el < 1000) {
         sub_name = sub_speaker(c, el + 300);
         static int logs = 0;
         if (sub_name && logs++ < 12) { uint64_t h = 0; bool g = false; printf("hud: subtitulo de %s\n", text_show(sub_name, &h, &g).c_str()); }
@@ -599,6 +644,7 @@ static bool hud_wrap(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089F6060u && bh_on) return true;   // BT3 bars: the blast stock replaces the union counter
     if (dir == 0x089D839Cu && bh_on && !bh_sz && bh_lay != 4 && !bh_msg_off()) return true;   // "¡Potenciación!" show: the BT3 "¡MEJORADA!" replaces it
     if ((dir == 0x0885332Cu || dir == 0x08853290u) && sub_wrap(dir, c)) return true;
+    if (dir == 0x089C9FB4u) return sub_story_wrap(c);
     if (dir == 0x088404D8u) {
         if (c.r[31] == 0x08A30A28u) { uint32_t pak = c.r[5], rhg = c.r[7]; orig(c); av_plate_loaded(pak, rhg); return true; }   // name plate: own avatar
         if (c.r[31] == 0x089E82C0u && hud_on) { c.r[6] = 0x2F; c.r[7] = 0x30; return false; }

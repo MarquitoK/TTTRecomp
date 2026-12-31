@@ -1,5 +1,7 @@
 // benchmark (TTT_BENCHMARK=1: --benchmark or Graphics > Performance): fixed 2v2 COM battle on Island, 60 s, benchmark.txt, then quits
-#include <cpuid.h>
+#include "platform/cpu.h"
+#include "platform/prof.h"
+void psp_gpu_config(int scale, int msaa, int texf, float outline, int lod);
 extern volatile uint32_t psp_ctrl_inject;
 std::string psp_gpu_bm(bool reset);
 std::string psp_gpu_bm_cpu(bool reset);
@@ -20,10 +22,16 @@ struct BmState {
     double last = 0, t_run = 0;
     int slow_n = 0;
     uint64_t tsub_prev = 0;
+    std::vector<std::string> plan; size_t phase = 0; std::string phases;
 };
 static BmState bm;
 static const auto bm_proc_t0 = std::chrono::steady_clock::now();
-static double bm_secs(std::chrono::steady_clock::time_point a) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(); }
+#ifdef TTT_LINUX
+static const double BM_K = 0.01;   // the test build is slow
+#else
+static const double BM_K = 1.0;
+#endif
+static double bm_secs(std::chrono::steady_clock::time_point a) { return BM_K * std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(); }
 static bool bm_active() {
     if (bm.st < 0) { const char* e = getenv("TTT_BENCHMARK"); bm.st = e && (*e == '1' || *e == '2') ? BM_BOOT : BM_OFF; bm.detail = e && *e == '2'; if (bm.st) { bm.t0 = std::chrono::steady_clock::now(); printf("benchmark: activo, va solo al combate de prueba\n"); } }
     return bm.st > BM_OFF && bm.st < BM_DONE;
@@ -136,12 +144,38 @@ static void bm_start_run() {
     perf_pico_lines = 0; perf_pico_big = 0;   // the peak lines go to the measured window
 }
 
+static std::string bm_kv(const std::string& t, const char* key) {
+    size_t k = t.find(std::string(key) + "=");
+    if (k == std::string::npos) return "";
+    k += strlen(key) + 1;
+    return t.substr(k, t.find('\n', k) - k);
+}
+// TTT_BM_PLAN: parts of one battle measured apart, "seconds option=value ...; seconds ...": scale=N, cores=big|all, prof=samples per second
+static std::string bm_opt(const std::string& p, const char* k) { const size_t i = p.find(std::string(" ") + k + "="); if (i == std::string::npos) return ""; const size_t a = i + strlen(k) + 2; return p.substr(a, p.find(' ', a) - a); }
+static double bm_len() { return bm.phase < bm.plan.size() ? atof(bm.plan[bm.phase].c_str()) : 60.0; }
+static void bm_part_on() {
+    if (bm.plan.empty()) if (const char* e = getenv("TTT_BM_PLAN")) { std::string l = e; for (size_t i = 0; i < l.size();) { size_t j = l.find(';', i); if (j == std::string::npos) j = l.size(); bm.plan.push_back(" " + l.substr(i, j - i)); i = j + 1; } }
+    if (bm.phase >= bm.plan.size()) return;
+    const std::string& p = bm.plan[bm.phase]; const std::string sc = bm_opt(p, "scale"), co = bm_opt(p, "cores");
+    auto num = [](const char* k, double d) { const char* e = getenv(k); return e && *e ? atof(e) : d; };
+    if (!sc.empty()) psp_gpu_config(atoi(sc.c_str()), (int)num("TTT_MSAA", 0), (int)num("TTT_TEXFILTER", 0), (float)num("TTT_OUTLINE", 2), (int)num("TTT_LOD", 4));
+    if (!co.empty()) { const uint32_t m = co == "big" ? plat_big_cores() : 0; printf("benchmark: nucleos 0x%X%s\n", m, plat_cores(m) ? "" : ", el sistema no deja"); }
+}
+static void bm_part_end() {
+    prof_stop();
+    const size_t n = bm.dt.size(); if (bm.plan.empty() || n < 10) return;
+    double wall = 0, work = 0; uint64_t tot = 0; for (float x : bm.dt) wall += x; for (auto x : bm.acc) tot += x; for (float x : bm.work) work += x;
+    const double k = tot ? wall / (double)tot / (double)n : 0; static const char* ZN[PZ_N] = {"generado", "resolucion", "hle", "ge", "raster", "texturas", "presenta", "planif", "espera", "intercambio"};
+    char b[600]; int o = snprintf(b, sizeof b, "parte %d [%s ] x%d: %.1f FPS, trabajo %.1f ms |", (int)bm.phase + 1, bm.plan[bm.phase].c_str(), psp_scale(), n * 1000.0 / wall, work * k);
+    for (int z = 0; z < PZ_N && o < 500; z++) if (bm.acc[z] * k >= 0.1) o += snprintf(b + o, sizeof b - o, " %s %.1f", ZN[z], bm.acc[z] * k);
+    const std::string gpu = psp_gpu_bm(false); if (!bm_kv(gpu, "gpu_ts").empty()) o += snprintf(b + o, sizeof b - o, " | GPU %s ms", bm_kv(gpu, "gpu_ts").c_str());
+    std::string l = b; const std::string sp = plat_speeds(); if (!sp.empty()) l += " | MHz " + sp;
+    printf("benchmark: %s\n", l.c_str()); bm.phases += l + "\n";
+}
+
 static std::string bm_cpu() {
-    char b[49] = {};
-#if defined(__x86_64__) || defined(__i386__)
-    unsigned r[4];
-    for (unsigned i = 0; i < 3; i++) if (__get_cpuid(0x80000002u + i, &r[0], &r[1], &r[2], &r[3])) memcpy(b + 16 * i, r, 16);
-#endif
+    char b[49];
+    plat_cpu_name(b);
     std::string s = b;
     while (!s.empty() && s[0] == ' ') s.erase(0, 1);
     return s.empty() ? "?" : s;
@@ -152,17 +186,12 @@ static std::string bm_read(const char* path) {
     t.erase(std::remove(t.begin(), t.end(), '\r'), t.end());
     return t;
 }
-static std::string bm_kv(const std::string& t, const char* key) {
-    size_t k = t.find(std::string(key) + "=");
-    if (k == std::string::npos) return "";
-    k += strlen(key) + 1;
-    return t.substr(k, t.find('\n', k) - k);
-}
 
 static void bm_finish(const char* why) {
     perf_frame_hook = nullptr;
     psp_ctrl_inject = 0;
     bm.st = BM_DONE;
+    bm_part_end();
     const bool es = bm.es;
     auto L = [es](const char* e, const char* s) { return es ? s : e; };
     std::string o;
@@ -241,6 +270,7 @@ static void bm_finish(const char* why) {
         add("%s:", L("GE parts (ms per frame)", "Partes del GE (ms por cuadro)"));
         for (int i = 0; i < perf_sub_n; i++) if (bm.sub[i] * cm >= 0.01) add("  %-34s %6.3f ms", perf_sub[i].name, bm.sub[i] * cm);
     }
+    if (!bm.phases.empty()) o += "\n" + bm.phases;
     o += "\n";
     if (bm.boot_s >= 0) add("%s: %.1f s", L("Start to main menu (with the automatic presses)", "Inicio hasta el menu principal (con las pulsaciones automaticas)"), bm.boot_s);
     if (bm.load_s >= 0) add("%s: %.1f s", L("Battle load (map confirm to intro)", "Carga del combate (confirmacion del mapa a la intro)"), bm.load_s);
@@ -301,20 +331,43 @@ static void bm_tick(Ctx& c) {
             if (bm.load_s < 0) { bm.load_s = bm_secs(bm.tl); printf("benchmark: combate cargado en %.1f s, se saltan las intros\n", bm.load_s); }
             psp_ctrl_inject = bm.f % 16 < 3 ? 0x0008u : 0u;
         } else psp_ctrl_inject = 0;
-        if (ph == 4) { bm.st = BM_WARM; bm.tw = std::chrono::steady_clock::now(); printf("benchmark: combate en curso\n"); }
+        if (ph == 4) { bm_part_on(); bm.st = BM_WARM; bm.tw = std::chrono::steady_clock::now(); printf("benchmark: combate en curso\n"); }
         else if (bm_secs(bm.tl) > 150) bm_fail("the battle did not start in 150 s / el combate no empezo en 150 s");
         break;
     }
     case BM_WARM:
         psp_ctrl_inject = 0;
         if (bh_phase() >= 5) { bm_fail("the battle ended before the measure / el combate termino antes de medir"); break; }
-        if (bm_secs(bm.tw) >= 1.0) bm_start_run();
+        if (bm_secs(bm.tw) >= (bm.phase ? 2.0 : 1.0)) { bm_start_run(); if (bm.phase < bm.plan.size()) { const int hz = atoi(bm_opt(bm.plan[bm.phase], "prof").c_str()); if (hz > 0) prof_start(hz); } }
         break;
     case BM_RUN: {
         int ph = bh_phase();
         if (ph >= 5 || ph < 0) { bm.ko = true; bm_finish("fin del combate"); }
-        else if (bm_secs(bm.tr) >= 60.0) bm_finish("60 s");
+        else if (bm_secs(bm.tr) >= bm_len()) {
+            if (bm.phase + 1 >= bm.plan.size()) { bm_finish("60 s"); break; }
+            perf_frame_hook = nullptr; bm_part_end(); bm.phase++; bm_part_on(); bm.st = BM_WARM; bm.tw = std::chrono::steady_clock::now();
+        }
         break;
     }
     }
+}
+
+// TTT_FIGHT_LOG=1 (pelea.csv): state of every fighter on every battle frame
+static void fl_tick() {
+    static int on = -1; static FILE* f = nullptr; static uint32_t lv = 0;
+    if (on < 0) { const char* e = getenv("TTT_FIGHT_LOG"); on = e && atoi(e) > 0; }
+    if (!on || psp_l32(0x08A78E14u) == lv) return;
+    lv = psp_l32(0x08A78E14u);
+    uint32_t tb = psp_l32(0x08A7DBC8u), base = guest_ptr(tb) ? psp_l32(tb + 4) : 0; int n = base ? (int)psp_l32(tb) : 0;
+    if (!guest_ptr(base)) return;
+    if (!f && !(f = fopen("pelea.csv", "w"))) { on = 0; return; }
+    if (ftell(f) == 0) fprintf(f, "vb,fps60,k,obj,act,sub,tk,x,y,z,vh,vy,yaw,hp,a34,flags,input,afr,asp,r,h\n");
+    for (int i = 0; i < n && i < 4; i++) {
+        uint32_t cb = base + i * 0x1A90u, en = entity_of(cb), pr = en ? psp_l32(en + 0x91C) : 0;
+        if (!psp_l32(cb + 0xC) || !en) continue;
+        fprintf(f, "%u,%d,%d,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.4f,%d,%.3f,%02X%02X%X,%08X,%.2f,%.3f,%.2f,%.2f\n", lv, psp_fps60(), i, psp_l32(cb + 0x2C), psp_l32(cb + 0x984), psp_l32(cb + 0x408), psp_l32(cb + 0x40C),
+                lf(cb + 0x40), lf(cb + 0x44), lf(cb + 0x48), lf(cb + 0xD8), lf(cb + 0xDC), lf(cb + 0x54), (int)psp_l32(cb + 0x1A34), lf(cb + 0xA34), psp_l8(cb + 0xDDA), psp_l8(cb + 0xF7C), psp_l32(cb + 0x400), psp_l32(cb + 0x780),
+                lf(en + 0xB60 + 0x138), lf(en + 0xB60 + 0x140), guest_ptr(pr) ? lf(pr + 0xC) : -9.0f, lf(en + 0x1034));
+    }
+    if ((lv & 63) == 0) fflush(f);
 }

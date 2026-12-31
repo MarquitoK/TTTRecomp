@@ -3,6 +3,7 @@
 // says so in its PONG, the host decides at phase 12 and sends it with the input delay (P_DELAY bit 16); TTT_NET_FPS60=0 never
 static int fps60_v = -1;
 static int fps60_env() { const char* e = getenv("TTT_BATTLE_FPS"); return e && atoi(e) == 60; }
+static bool fps30_now = false;  // a logic tick of the story field is running: 30 fps code (story60.inc)
 static bool net60_on = false;   // decided for this network session
 int psp_fps60_want() {
     static int off = -1;
@@ -13,7 +14,7 @@ int psp_fps60_want() {
 int psp_fps60() {
     int& v = fps60_v;
     if (v < 0) v = fps60_env();
-    if (!v) return 0;
+    if (!v || fps30_now) return 0;
     uint32_t m = psp_l32(0x08B48A28u);
     if (m >= 11 && m <= 13 && !net60_on) {
         static uint32_t told = 0;

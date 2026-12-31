@@ -9,6 +9,7 @@
 # EBOOT functions wrapped by psp_wrap (core/hooks/wrappers60.inc)
 [wrappers]
 0x08946110 0x0894660C 0x08946658 0x089B0374 0x08915E70  # homing dash, gravity, vertical flight, animation blend and advance
+0x0884EAE4 0x089AF124 0x089D06EC  # story field at 60: script tick, entity update, windows (story60.inc, items 110, 122)
 0x08901E10 0x08901ECC             # task-tree walkers
 0x089CFA54                        # phase timer
 0x089D839C                        # power-up prompt show (BT3 HUD message 4 replaces it)
@@ -127,6 +128,7 @@
 0x089FF8C8                        # select form selector draw: thumbnails and cursor at the AGS 35 slot scale (3D layout)
 0x089D1B94                        # AGS instance draw: the character select's big render shown (item 33)
 0x0885332C 0x08853290             # battle voice subtitle: start/stop handler, centred draw (item 48, BT3 bars)
+0x089C9FB4                        # story battle dialogue: centred subtitle instead of the HUD tab (BT3 / SZ bars)
 0x08A00D20                        # Free battle background with characters (W+0x300) draw: the item 90 mode menu goes above it
 0x089A1FB8                        # technique flags getter: ultimates without the minigame (item 99, bit 0x20000)
 0x08832448 0x08834518             # font begin and centred text: the centred subtitle draws without depth test, above the bottom bars
@@ -134,6 +136,8 @@
 # overlay functions wrapped by psp_wrap: <overlay> <addresses>
 [ovl_wrappers]
 7_7 0x08A82B1C                    # credits player update: skip the intro credits (option)
+13933_366D 0x08A87B54 0x08A87BAC 0x08A84694  # story field: update, draw, camera (story60.inc)
+13933_366D 0x08AD49C0 0x08AD4E74 0x08AD3C94 0x08AD6310  # story field HUD: load, delete, life bar draw, draw (story_hud.inc)
 17_11 0x08A81DC0 0x08A83508 0x08A83554 0x08A836F0  # main menu: input, wheel rotation, list load, list unload (Character Reference item)
 21_15 0x08A90930 0x08A8F1C4 0x08A8F450 0x08A8F7A0 0x08A8FB70 0x08A8FC08 0x08A8FE70 0x08A8FFC4  # Options audio page: init, selection, music bar, input, open, close, update, draw
 24_18 0x08A822E8 0x08A82578 0x08A82F74 0x08A83638  # Free battle mode menu (item 90): W update, setup, page callback, free

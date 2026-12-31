@@ -38,6 +38,7 @@ struct Defs {
     std::vector<Rename> renames;
     std::vector<std::vector<int>> layout;
     std::string layout_mod, layout_err;
+    std::vector<std::pair<std::string, std::vector<std::vector<int>>>> more;   // layouts of the mods below: only their own characters join the first one
     std::vector<std::string> keyrefs;   // [layout] tokens given as keys: stored as -(2 + index) until load resolves them
     std::map<int, std::array<std::string, 2>> ftext;   // transformation texts: id < 100 = a row of games/ttt/names/forms.txt given another text, >= 100 = new
 };
@@ -182,6 +183,7 @@ inline void read_file(const std::string& path, const std::string& mod, bool take
     std::vector<std::vector<int>> lay;
     std::string err;
     bool first = true;
+    std::map<int, int> ftm;   // text ids (100..) already taken by another mod with another text
     while (fgets(line, sizeof(line), f)) {
         ln++;
         std::string s = line;
@@ -234,11 +236,18 @@ inline void read_file(const std::string& path, const std::string& mod, bool take
             size_t a = s.find('|'), b = a == std::string::npos ? a : s.find('|', a + 1);
             if (b == std::string::npos) continue;
             int id = atoi(s.c_str());
-            if (id < 0 || d.ftext.count(id)) continue;   // a higher-priority mod first
-            d.ftext[id] = {trim(s.substr(a + 1, b - a - 1)), trim(s.substr(b + 1))};
+            if (id < 0) continue;
+            std::array<std::string, 2> tx = {trim(s.substr(a + 1, b - a - 1)), trim(s.substr(b + 1))};
+            auto had = d.ftext.find(id);
+            if (had == d.ftext.end()) { d.ftext[id] = tx; continue; }
+            if (id < FORM_NEW || had->second == tx) continue;   // a higher-priority mod first
+            int to = -1, top = FORM_NEW;
+            for (auto& x : d.ftext) { top = std::max(top, x.first + 1); if (x.first >= FORM_NEW && x.second == tx) to = x.first; }
+            if (to < 0) { to = top; d.ftext[to] = tx; }
+            ftm[id] = to;
             continue;
         }
-        if (sec == 1 && take_layout) {
+        if (sec == 1) {
             std::vector<int> cell;
             size_t p = 0;
             while (p < s.size()) {
@@ -301,12 +310,40 @@ inline void read_file(const std::string& path, const std::string& mod, bool take
         int n = FORM_NEW; for (auto& e : d.ftext) n = std::max(n, e.first + 1);
         d.ftext[n] = {fo[0], fo[1]}; *id = n;
     };
+    if (!ftm.empty()) {
+        for (auto& c : d.chars) if (c.mod == mod && ftm.count(c.form)) c.form = ftm[c.form];
+        for (auto& r : d.renames) if (r.mod == mod && ftm.count(r.form)) r.form = ftm[r.form];
+    }
     for (auto& c : d.chars) if (c.mod == mod && c.form == -2) old_text(c.form_old, &c.form);
     for (auto& r : d.renames) if (r.mod == mod && r.form == -2) old_text(r.form_old, &r.form);
-    if (take_layout && !lay.empty()) {
-        if (err.empty()) { d.layout = lay; d.layout_mod = mod; }
+    if (!lay.empty()) {
+        if (err.empty() && take_layout) { d.layout = lay; d.layout_mod = mod; }
+        else if (err.empty()) d.more.push_back({mod, lay});
         else printf("roster: %s: %s, plantilla ignorada\n", mod.c_str(), err.c_str());
     }
+}
+
+// the characters of a lower mod missing from the layout: next to the ones of their cell already placed, or a cell of their own
+inline void join_layout(Defs& d, const std::string& mod, const std::vector<std::vector<int>>& lay) {
+    auto cell_of = [&](int v) { for (size_t i = 0; i < d.layout.size(); i++) for (int x : d.layout[i]) if (x == v) return (int)i; return -1; };
+    int in = 0, own = 0;
+    for (auto& src : lay) {
+        std::vector<int> c;
+        for (int v : src) { const Char* n = v >= 0 ? find(v) : nullptr; if (v >= 0 && (cell_of(v) >= 0 || (n && n->mod == mod))) c.push_back(v); }
+        std::vector<int> left;
+        for (size_t j = 0; j < c.size(); j++) {
+            if (cell_of(c[j]) >= 0) continue;
+            int at = -1; size_t pos = 0;
+            for (size_t k = j; k-- > 0 && at < 0;) if ((at = cell_of(c[k])) >= 0) pos = std::find(d.layout[at].begin(), d.layout[at].end(), c[k]) - d.layout[at].begin() + 1;
+            for (size_t k = j + 1; k < c.size() && at < 0; k++) if ((at = cell_of(c[k])) >= 0) pos = std::find(d.layout[at].begin(), d.layout[at].end(), c[k]) - d.layout[at].begin();
+            if (at < 0 || d.layout[at].size() >= 5) { left.push_back(c[j]); continue; }
+            d.layout[at].insert(d.layout[at].begin() + pos, c[j]); in++;
+        }
+        if (left.empty()) continue;
+        auto rnd = std::find_if(d.layout.begin(), d.layout.end(), [](const std::vector<int>& x) { return x[0] == -1; });
+        d.layout.insert(rnd, left); own++;
+    }
+    printf("roster: %s: %d personajes unidos a casillas de %s, %d casillas propias\n", mod.c_str(), in, d.layout_mod.c_str(), own);
 }
 
 inline void load(const std::string& root, const std::vector<std::string>& ids) {
@@ -346,16 +383,20 @@ inline void load(const std::string& root, const std::vector<std::string>& ids) {
         printf("roster: %s: no existe el personaje '%s'\n", who.c_str(), t.c_str());
         return -2;
     };
-    for (auto& cell : d.layout) {
-        std::vector<int> nc;
-        for (int v : cell) {
-            if (v >= -1) { nc.push_back(v); continue; }
-            int s = ref(d.keyrefs[-v - 2], d.layout_mod + " [layout]");
-            if (s >= 0) nc.push_back(s);
+    auto keys = [&](std::vector<std::vector<int>>& lay, const std::string& mod) {
+        for (auto& cell : lay) {
+            std::vector<int> nc;
+            for (int v : cell) {
+                if (v >= -1) { nc.push_back(v); continue; }
+                int s = ref(d.keyrefs[-v - 2], mod + " [layout]");
+                if (s >= 0) nc.push_back(s);
+            }
+            cell = nc;
         }
-        cell = nc;
-    }
-    d.layout.erase(std::remove_if(d.layout.begin(), d.layout.end(), [](const std::vector<int>& c) { return c.empty(); }), d.layout.end());
+        lay.erase(std::remove_if(lay.begin(), lay.end(), [](const std::vector<int>& c) { return c.empty(); }), lay.end());
+    };
+    keys(d.layout, d.layout_mod);
+    for (auto& m : d.more) { keys(m.second, m.first); if (!d.layout.empty()) join_layout(d, m.first, m.second); }
     for (auto& c : d.chars) {
         std::string who = c.mod + " " + (c.key.empty() ? std::to_string(c.sysid) : c.key);
         for (int i = 0; i < 4; i++) c.tf[i] = ref(c.tf_key[i], who);

@@ -3,8 +3,12 @@
 // Included from ui/window.cpp.
 #define DIRECTINPUT_VERSION 0x0800
 #include <algorithm>
+#ifdef _WIN32
 #include <initguid.h>
 #include <dinput.h>
+#else
+#include "platform/compat.h"
+#endif
 #include <cwchar>
 #include "patches/all.h"
 
@@ -252,6 +256,7 @@ static int pad_family = 1;                    // 1 Xbox, 2 PlayStation, 3 generi
 static int input_mode = 0;                    // last device used: 0 keyboard and mouse, 1 controller
 static volatile LONG pad_press_n = 0;         // controller presses, for the cursor hide
 
+#ifdef _WIN32
 static int inst_claim() {
     if (inst_id >= 0) return inst_id;
     for (int i = 0; i < 4 && inst_id < 0; i++) {
@@ -282,6 +287,11 @@ static int inst_count() {
     return n;
 }
 
+#else
+static int inst_claim() { return inst_id = 0; }
+static int inst_count() { return 1; }
+#endif
+
 // pad slot of this instance among n connected pads; -1 = shared (first pad, only while focused)
 static int pad_slot(int n) {
     if (!patch_pad_background.val) return -1;
@@ -297,6 +307,7 @@ static XiState xi_state;
 static int xi_used = -1;
 static volatile LONG xi_present = 0;          // bit per connected slot, kept by the device thread
 
+#ifdef _WIN32
 static void xi_init() {
     if (xi_loaded) return;
     xi_loaded = true;
@@ -418,6 +429,11 @@ static void di_enumerate() {
     }
 }
 
+#else
+#include "input/input_mobile.h"
+#endif
+
+#ifdef _WIN32
 // device thread: XInput presence (an empty slot costs milliseconds per query) and DirectInput changes, never on the game thread
 static DWORD WINAPI input_dev_thread(LPVOID) {
     for (;;) {
@@ -463,16 +479,22 @@ static bool di_read() {
     return true;
 }
 
+#endif
+
 // mouse: the wheel arrives by message and is held 90 ms so the game sees it
 static unsigned wheel_until[2] = {0, 0};
 static volatile LONG wheel_acc = 0, wheel_pd = 0;
 static void input_wheel(int delta) { wheel_until[delta > 0 ? 0 : 1] = GetTickCount() + 90; InterlockedAdd(&wheel_acc, delta > 0 ? 1 : -1); InterlockedAdd(&wheel_pd, delta > 0 ? 1 : -1); }
 
 static bool cursor_in(HWND h) {
+#ifdef _WIN32
     POINT p;
     RECT r;
     if (!GetCursorPos(&p) || !ScreenToClient(h, &p) || !GetClientRect(h, &r)) return false;
     return p.x >= r.left && p.y >= r.top && p.x < r.right && p.y < r.bottom;
+#else
+    return false;
+#endif
 }
 
 static float deadzone(float v) {
@@ -497,6 +519,7 @@ static void pad_from_xi(const XiState& s) {
     pad_axes(s.lx / 32767.0f, s.ly / 32767.0f, s.rx / 32767.0f, s.ry / 32767.0f);
 }
 
+#ifdef _WIN32
 // DirectInput in DualShock order (HID reads are decoded to the same order)
 static void pad_from_di(const DIJOYSTATE& s) {
     static const int map[12] = {P_WEST, P_SOUTH, P_EAST, P_NORTH, P_L1, P_R1, P_L2, P_R2, P_SELECT, P_START, P_L3, P_R3};
@@ -507,6 +530,7 @@ static void pad_from_di(const DIJOYSTATE& s) {
     padv[P_DLEFT] = c && a > 18000 && a < 36000; padv[P_DRIGHT] = c && a > 0 && a < 18000;
     pad_axes(s.lX / 1000.0f, -s.lY / 1000.0f, s.lZ / 1000.0f, -s.lRz / 1000.0f);
 }
+#endif
 
 // chooses and reads this instance's controller: XInput pads first, then DirectInput
 static void pad_update(bool focused) {
@@ -560,11 +584,15 @@ struct Engine {
 static Engine eng_st[4];
 static Engine* eng = &eng_st[0];
 static double eng_ms() {
+#ifdef _WIN32
     static LARGE_INTEGER f = {};
     LARGE_INTEGER t;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t);
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 
 static void macro_raw(const Macro& m) {
@@ -967,6 +995,7 @@ int input_charge_held() {
     return (e.act_v[A_B_CHARGE][0] >= 0.25f && !e.charge_eaten[0]) || (e.act_v[A_B_CHARGE][1] >= 0.25f && !e.charge_eaten[1]) ? 1 : 0;
 }
 
+#ifdef _WIN32
 // Shift, Ctrl and similar keys held or tapped as game controls open the sticky/filter/toggle keys prompts:
 // their shortcuts are turned off while the game runs (only when the feature itself is off) and restored at exit
 static STICKYKEYS sk_saved = {sizeof(STICKYKEYS), 0};
@@ -998,6 +1027,10 @@ static void input_shortcuts_off() {
     printf("input: atajos de teclas especiales de Windows desactivados mientras corre el juego\n");
 }
 
+#else
+static void input_shortcuts_off() {}
+#endif
+
 static void input_init() {
     cfg_cargar();
     input_shortcuts_off();
@@ -1010,10 +1043,12 @@ static void input_init() {
         for (int i = 0; i < 4; i++) if (xi_get((DWORD)i, &e) == 0) bits |= 1 << i;
         xi_present = bits;
     }
+#ifdef _WIN32
     di_enumerate();
     input_devices_changed = false;
     HANDLE h = CreateThread(nullptr, 0, input_dev_thread, nullptr, 0, nullptr);
     if (h) { SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); }
+#endif
 }
 
 static void icons_update(int ctx);
@@ -1291,9 +1326,13 @@ static void code_name(uint32_t code, wchar_t* s, int n, bool brief = false) {
             case VK_BACK: wcsncpy(s, L"Backspace", n); return;
             case VK_ESCAPE: wcsncpy(s, L"Esc", n); return;
         }
+#ifdef _WIN32
         UINT sc = MapVirtualKeyW(v, MAPVK_VK_TO_VSC);
         bool ext = (v >= VK_PRIOR && v <= VK_HELP) || v == VK_DIVIDE || v == VK_NUMLOCK;
         if (!GetKeyNameTextW((LONG)((sc << 16) | (ext ? 1 << 24 : 0)), s, n)) swprintf(s, n, L"Key %u", v);
+#else
+        swprintf(s, n, v >= 32 && v < 127 ? L"%c" : L"Key %u", v);
+#endif
         return;
     }
     if (t == 2) {

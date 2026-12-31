@@ -1373,6 +1373,11 @@ int net_avatar(const char* name, uint8_t* rgba) {
 
 #else
 #include "net/online.h"
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_STDIO
+#define STBI_NO_FAILURE_STRINGS
+#include "third_party/stb_image.h"
+void net_online_set_players(int) {}
 bool net_online_on() { return false; }
 void net_online_start() {}
 void net_online_send(const void*, int) {}

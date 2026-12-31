@@ -79,11 +79,13 @@ static void settings_load() {
 }
 
 void psp_voice_store(const std::string& id) { voice_id = id; psp_voice_want(id); settings_save(); }
+#include "ui/settings_file.h"
 
 static void fullscreen_switch() { alternar_completa(); settings_save(); }
 static bool restart_requested = false;
 
 static void restart() {
+    gfx_settled();
     SetEnvironmentVariableA("TTT_RANKED_ENV", nullptr);   // a normal restart brings every mod back
     STARTUPINFOA si;
     memset(&si, 0, sizeof(si));

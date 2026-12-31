@@ -1,11 +1,11 @@
 #pragma once
 
-// OpenGL 3.3 core context and pointer loading. Everything comes from opengl32.dll at run
-// time, so neither -lopengl32 nor system headers are needed.
-// One translation unit defines TTT_GL_IMPL before including this file.
+// Drawing functions of the port, with the OpenGL 3.3 core meaning. The graphics engine chosen at start
+// (gpu/backend.h) fills the table; the rest of the port never talks to a graphics API directly.
 
-#ifdef _WIN32
-#include <windows.h>
+#include "platform/platform.h"
+
+#ifdef TTT_GL
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -147,10 +147,6 @@ typedef struct __GLsync* GLsync;
 #define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
 #define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
 
-#define WGL_CONTEXT_MAJOR_VERSION_ARB 0x2091
-#define WGL_CONTEXT_MINOR_VERSION_ARB 0x2092
-#define WGL_CONTEXT_PROFILE_MASK_ARB 0x9126
-#define WGL_CONTEXT_CORE_PROFILE_BIT_ARB 0x0001
 
 #define TTT_GL_FUNCS \
     X(void,   glClear,                 (GLbitfield)) \
@@ -259,200 +255,21 @@ GLuint gl_program(const char* vs, const char* fs);
 void gl_prewarm(const char* vs, const char* fs);
 void* gl_proc(const char* n);
 
-#ifdef TTT_GL_IMPL
+// temporal upscaler of the engine (gl_proc "tttUpscale", null without one): the scene drawn small, shifted a little each frame, to the output size
+struct GfxUpscale { GLuint color, depth, motion, mask, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, sharp; bool reset; };
+// one generated picture between two real ones: first the data of the scene, then the finished picture
+struct GfxFrameGen { GLuint depth, motion, clean, color, out; int rw, rh, ow, oh; float jx, jy, ms, znear, fov, eye[3], right[3], up[3], fwd[3]; bool reset; uint64_t id; float mt[4][16]; };   // mt: view to clip and back, clip to the last clip and back; row vectors, the first row of the picture on top
+void gl_swap_at(int kind, double per);   // shown by a thread at its time: kind 0 the generated picture, 1 the real one, half of per seconds later
 
-#define X(ret, nombre, args) T_##nombre nombre = nullptr;
-TTT_GL_FUNCS
-#undef X
+// second window (local multiplayer on two monitors)
+bool gfx_second_open(HWND h);
+bool gfx_second_begin();
+void gfx_second_present();
+void gfx_second_close();
+const char* gfx_engine();
+const char* gfx_failed();   // the engine of the settings that could not start (OpenGL took its place), or null
+bool gfx_lost();            // the card stopped answering in the middle of the game
+void gfx_device_lost(const char* why);
+void gfx_settled();         // the engine works, or the player is leaving
 
-typedef HGLRC(__stdcall* T_create_attribs)(HDC, HGLRC, const int*);
-typedef BOOL(__stdcall* T_swap_interval)(int);
-typedef PROC(__stdcall* T_getproc)(LPCSTR);
-typedef HGLRC(__stdcall* T_wglCreate)(HDC);
-typedef BOOL(__stdcall* T_wglMakeCurrent)(HDC, HGLRC);
-typedef BOOL(__stdcall* T_wglDelete)(HGLRC);
-
-static HMODULE gl_dll = nullptr;
-static HDC gl_dc = nullptr;
-static HGLRC gl_rc = nullptr;
-static T_getproc gl_getproc = nullptr;
-static bool gl_ok = false;
-
-// every drawing thread needs its own context; objects are shared with the main one
-static T_create_attribs gl_create_attr = nullptr;
-static T_wglCreate gl_create_basic = nullptr;
-static T_wglMakeCurrent gl_activate = nullptr;
-static unsigned long gl_main_thread = 0;
-static std::mutex gl_mtx;
-static thread_local HGLRC gl_rc_thread = nullptr;
-#define GL_RESERVA 4
-static HGLRC gl_pool[GL_RESERVA] = {nullptr, nullptr, nullptr, nullptr};
-static bool gl_pool_warned = false;
-
-
-static void* gl_find(const char* n) {
-    void* p = nullptr;
-    if (gl_getproc) p = (void*)gl_getproc(n);
-    if (p == nullptr || p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1)
-        p = (void*)GetProcAddress(gl_dll, n);
-    return p;
-}
-
-bool gl_ready() { return gl_ok; }
-void* gl_proc(const char* n) { return gl_ok ? gl_find(n) : nullptr; }
-
-static T_swap_interval gl_interval = nullptr;
-static std::atomic<int> gl_vs_want{-1};
-static int gl_vs_now = 0;
-static void gl_vsync_apply(int v) {
-    if (!gl_interval) return;
-    typedef const char*(__stdcall* T_wgl_ext)(void);
-    T_wgl_ext ext = (T_wgl_ext)gl_getproc("wglGetExtensionsStringEXT");
-    const char* tv = getenv("TTT_VSYNC_TEAR");
-    const char* es = ext ? ext() : nullptr;
-    bool tear = v > 0 && (!tv || !*tv || atoi(tv) != 0) && es && strstr(es, "WGL_EXT_swap_control_tear");
-    BOOL ok = gl_interval(tear ? -v : v);
-    if (!ok && tear) { tear = false; gl_interval(v); }
-    gl_vs_now = v;
-    printf("gl: sincronia vertical %d%s\n", v, tear ? ", adaptativa (un cuadro tarde se muestra sin esperar)" : v > 0 ? ", fija" : "");
-}
-void gl_vsync_set(int v) { gl_vs_want = v; }   // applied by the thread that swaps
-void gl_swap() {
-    if (!gl_ok) return;
-    int v = gl_vs_want.exchange(-1);
-    if (v >= 0 && v != gl_vs_now) gl_vsync_apply(v);
-    SwapBuffers(gl_dc);
-}
-
-bool gl_init(HWND h) {
-    printf("gl: runtime compilado %s %s\n", __DATE__, __TIME__);
-    gl_dll = LoadLibraryA("opengl32.dll");
-    if (!gl_dll) { printf("gl: no encuentro opengl32.dll\n"); return false; }
-    gl_getproc = (T_getproc)GetProcAddress(gl_dll, "wglGetProcAddress");
-    T_wglCreate create = (T_wglCreate)GetProcAddress(gl_dll, "wglCreateContext");
-    T_wglMakeCurrent activate = (T_wglMakeCurrent)GetProcAddress(gl_dll, "wglMakeCurrent");
-    T_wglDelete clear_fb = (T_wglDelete)GetProcAddress(gl_dll, "wglDeleteContext");
-    if (!gl_getproc || !create || !activate || !clear_fb) { printf("gl: opengl32.dll incompleta\n"); return false; }
-
-    gl_dc = GetDC(h);
-    PIXELFORMATDESCRIPTOR pfd;
-    memset(&pfd, 0, sizeof(pfd));
-    pfd.nSize = sizeof(pfd);
-    pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-    pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 32;
-    pfd.cAlphaBits = 8;
-    int pf = ChoosePixelFormat(gl_dc, &pfd);
-    if (!pf || !SetPixelFormat(gl_dc, pf, &pfd)) { printf("gl: sin formato de pixel\n"); return false; }
-
-    HGLRC old = create(gl_dc);
-    if (!old || !activate(gl_dc, old)) { printf("gl: no puedo crear el contexto inicial\n"); return false; }
-
-    T_create_attribs create_attr = (T_create_attribs)gl_getproc("wglCreateContextAttribsARB");
-    if (create_attr) {
-        const int attr[] = {WGL_CONTEXT_MAJOR_VERSION_ARB, 3, WGL_CONTEXT_MINOR_VERSION_ARB, 3,
-                            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB, 0};
-        HGLRC created = create_attr(gl_dc, nullptr, attr);
-        // shared contexts must be created now, while the main one is not current yet
-        if (created) {
-            int n = 0;
-            for (int i = 0; i < GL_RESERVA; i++) { gl_pool[i] = create_attr(gl_dc, created, attr); if (gl_pool[i]) n++; }
-            if (!n) printf("gl: sin contextos compartidos (error %lu)\n", (unsigned long)GetLastError());
-            activate(nullptr, nullptr); clear_fb(old); activate(gl_dc, created); gl_rc = created;
-        } else gl_rc = old;
-    } else gl_rc = old;
-
-    const char* missing = nullptr;
-#define X(ret, nombre, args) nombre = (T_##nombre)gl_find(#nombre); if (!nombre && !missing) missing = #nombre;
-    TTT_GL_FUNCS
-#undef X
-    if (missing) { printf("gl: falta %s, vuelvo a GDI\n", missing); return false; }
-
-    gl_interval = (T_swap_interval)gl_getproc("wglSwapIntervalEXT");
-    if (gl_interval) { const char* e = getenv("TTT_VSYNC"); gl_vsync_apply(e ? atoi(e) : 0); }
-    else printf("gl: sincronia vertical sin control (wglSwapIntervalEXT no disponible)\n");
-
-    printf("gl: %s | %s | %s\n", (const char*)glGetString(GL_VENDOR),
-           (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
-    gl_create_attr = create_attr; gl_create_basic = create; gl_activate = activate;
-    gl_main_thread = GetCurrentThreadId();
-    gl_rc_thread = gl_rc;
-    gl_ok = true;
-    return true;
-}
-
-bool gl_here() {
-    if (!gl_ok) return false;
-    if (gl_rc_thread) return true;
-    if (GetCurrentThreadId() == gl_main_thread) { gl_rc_thread = gl_rc; return true; }
-    std::lock_guard<std::mutex> g(gl_mtx);
-    for (int i = 0; i < GL_RESERVA; i++) {
-        if (!gl_pool[i]) continue;
-        HGLRC r = gl_pool[i];
-        gl_pool[i] = nullptr;
-        if (!gl_activate(gl_dc, r)) continue;
-        gl_rc_thread = r;
-        printf("gl: contexto compartido %d para el hilo %lu\n", i, (unsigned long)GetCurrentThreadId());
-        return true;
-    }
-    if (!gl_pool_warned) { gl_pool_warned = true; printf("gl: no queda contexto compartido libre (error %lu)\n", (unsigned long)GetLastError()); }
-    return false;
-}
-
-static GLuint gl_compile(GLenum type, const char* src) {
-    GLuint s = glCreateShader(type);
-    glShaderSource(s, 1, &src, nullptr);
-    glCompileShader(s);
-    GLint ok = 0;
-    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024];
-        glGetShaderInfoLog(s, sizeof(log), nullptr, log);
-        printf("gl: error compilando shader: %s\n", log);
-        glDeleteShader(s);
-        return 0;
-    }
-    return s;
-}
-
-static GLuint gl_build(const char* vs, const char* fs);
-// programs compiled ahead (gl_prewarm at the first frame) are handed out once to the pass that asks for the same sources
-static std::map<std::string, GLuint> gl_warm;
-static std::mutex gl_warm_mx;
-GLuint gl_program(const char* vs, const char* fs) {
-    {
-        std::lock_guard<std::mutex> g(gl_warm_mx);
-        auto it = gl_warm.find(std::string(vs) + '\x01' + fs);
-        if (it != gl_warm.end()) { GLuint p = it->second; gl_warm.erase(it); return p; }
-    }
-    return gl_build(vs, fs);
-}
-void gl_prewarm(const char* vs, const char* fs) {
-    GLuint p = gl_build(vs, fs);
-    if (!p) return;
-    std::lock_guard<std::mutex> g(gl_warm_mx);
-    gl_warm[std::string(vs) + '\x01' + fs] = p;
-}
-static GLuint gl_build(const char* vs, const char* fs) {
-    PERF_SUB("compilar programa GL");
-    GLuint a = gl_compile(GL_VERTEX_SHADER, vs), b = gl_compile(GL_FRAGMENT_SHADER, fs);
-    if (!a || !b) return 0;
-    GLuint p = glCreateProgram();
-    glAttachShader(p, a); glAttachShader(p, b);
-    glLinkProgram(p);
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    glDeleteShader(a); glDeleteShader(b);
-    if (!ok) {
-        char log[1024];
-        glGetProgramInfoLog(p, sizeof(log), nullptr, log);
-        printf("gl: error enlazando programa: %s\n", log);
-        glDeleteProgram(p);
-        return 0;
-    }
-    return p;
-}
-
-#endif
 #endif
