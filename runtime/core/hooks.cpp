@@ -1,5 +1,6 @@
 #include "core/hooks/banks.inc"
 #include "core/hooks/coverage.inc"
+#include "core/hooks/font_adv.inc"
 #include "core/hooks/traces.inc"
 #include "core/hooks/dispatch.inc"
 #include "core/hooks/rumble.inc"
