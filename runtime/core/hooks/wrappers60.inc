@@ -2388,8 +2388,11 @@ static void psp_wrap_body(uint32_t dir, Ctx& c, void (*orig)(Ctx&)) {
     if (dir == 0x089F6688u) { ms_page(c, orig); return; }
     if ((dir == 0x089D15F0u || dir == 0x089D161Cu) && box_wrap(dir, c, orig)) return;
     if (dir >= 0x088404D8u && dir <= 0x089F6474u && hud_wrap(dir, c, orig)) return;
-    if (dir == 0x08A642D4u && lmp_tflip) lmp_text_flip(c);
-    if (dir == 0x08A642D4u && cl_gu(c, orig)) return;
+    if (dir == 0x08A642D4u) {
+        bool scaled = cl_gu(c);
+        if (lmp_tflip) lmp_text_flip(c);   // after the scaling: it keeps the address of the vertices that are drawn
+        if (scaled) { orig(c); cl_gu_end(); return; }
+    }
     if (dir == 0x0880E480u && sh_wrap(c, orig)) return;
     if (dir == 0x088B540Cu) { uint32_t an = c.r[4], ak = c.r[5]; cel_aura(c); ch_aura(c, orig); kai_aura(an, ak); if (ak < 8) lv_node[ak] = an; return; }
     if (dir == 0x088B446Cu) { ch_aura_spawn(c, orig); return; }
