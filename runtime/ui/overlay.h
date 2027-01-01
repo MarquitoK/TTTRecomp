@@ -583,6 +583,14 @@ static std::vector<int> ov_mopt_items(int k) {   // 4 = update from the library
     return v;
 }
 static std::string ov_mopt_txt(int k, int c) { return c == 4 ? ov_s("Update to v", "Actualizar a v") + lb_upd_ver(ov_mods[k]) : ov_s(OV_MOPT[c][0], OV_MOPT[c][1]); }
+static void ov_open_dir(const std::string& dir) {   // ShellExecute rejects relative paths with '/'
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(std::filesystem::u8path(dir), ec).lexically_normal().make_preferred();
+    int r = (int)(INT_PTR)ShellExecuteW(ventana, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (r > 32) return;
+    printf("ajustes: no se pudo abrir la carpeta %s (error %d)\n", p.u8string().c_str(), r);
+    ov_notice(ov_s("Could not open the folder", "No se pudo abrir la carpeta"));
+}
 static void ov_mopt_do(int i) {
     int k = ov_opts;
     ov_opts = -1;
@@ -597,7 +605,7 @@ static void ov_mopt_do(int i) {
         lb_get(lb_link(m), mw_name(m), lb_upd_ver(m), m.id);
         return;
     }
-    if (i == 0) ShellExecuteW(ventana, L"open", mw_w(ov_mroot + "/" + ov_mods[k].id).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (i == 0) ov_open_dir(ov_mroot + "/" + ov_mods[k].id);
     else if (i == 1) ov_mod_export(k);
     else if (i == 2) ov_library(ov_mods[k].id);
     else if (i == 3) { ov_rm = k; ov_confirm = 6; ov_yes = 0; }
