@@ -245,10 +245,42 @@ static int cl_vlayout(uint32_t vt, int* posoff, int* possz) {
     return (off + maxa - 1) / maxa * maxa;
 }
 
-static bool cl_gu(Ctx& c, void (*orig)(Ctx&)) {
+// 16-bit vertices are drawn from a copy with float positions: rounding each letter to a whole PSP pixel made the spacing uneven
+static const uint32_t CL_VRING = 0x40000;
+static uint32_t cl_vring(uint32_t n) {
+    static uint32_t buf = 0, pos = 0;
+    if (!buf && !(buf = psp_reserve(CL_VRING))) return 0;
+    if (pos + n > CL_VRING) pos = 0;
+    uint32_t a = buf + pos;
+    pos += n;
+    return a;
+}
+static uint32_t cl_restore = 0;   // vertex format to give back after the scaled draw
+// scales the vertices of the draw; c gets the address and format of the copy. True if the draw is one of the scaled texts
+static bool cl_gu(Ctx& c) {
+    cl_restore = 0;
     uint32_t n = c.r[6], v = c.r[8], vt = c.r[5] ? c.r[5] : cl_vt;   // font sprites keep the font's own format
     if (!cl_gu_on || !v || c.r[7] || !(vt & 0x800000u)) return false;
     int po, ps, st = cl_vlayout(vt, &po, &ps);
+    if (ps == 2 && n <= 64) {
+        uint32_t vf = (vt & ~0x180u) | 0x180u;
+        int fo, fs, ft = cl_vlayout(vf, &fo, &fs);
+        if (uint32_t d = cl_vring(n * ft)) {
+            for (uint32_t i = 0; i < n; i++) {
+                uint32_t a = v + i * st, o = d + i * ft;
+                memcpy(psp_p(o), psp_p(a), po);
+                FReg x, y, z;
+                x.f = cl_ax + ((float)(int16_t)psp_l16(a + po) - cl_ax) * cl_sx;
+                y.f = cl_ay + ((float)(int16_t)psp_l16(a + po + 2) - cl_ay) * cl_sy;
+                z.f = (float)psp_l16(a + po + 4);   // unsigned in through mode
+                if (x.f < cl_m0) cl_m0 = x.f;
+                if (x.f > cl_m1) cl_m1 = x.f;
+                psp_s32(o + fo, x.u); psp_s32(o + fo + 4, y.u); psp_s32(o + fo + 8, z.u);
+            }
+            c.r[5] = vf; c.r[8] = d; cl_restore = vt;
+            return true;
+        }
+    }
     for (uint32_t i = 0; i < n && i < 4096; i++) {
         uint32_t a = v + i * st + po;
         if (ps == 2) {
@@ -266,8 +298,12 @@ static bool cl_gu(Ctx& c, void (*orig)(Ctx&)) {
             psp_s32(a, x.u); psp_s32(a + 4, y.u);
         }
     }
-    orig(c);
     return true;
+}
+static void cl_gu_end() {   // the font draws its next letters without giving a format
+    uint32_t g = cl_restore ? psp_l32(0x08B478D0u) : 0, p = g ? psp_l32(g + 8) : 0;
+    if (p) { psp_s32(p, 0x12000000u | (cl_restore & 0xFFFFFFu)); psp_s32(g + 8, p + 4); }
+    cl_restore = 0;
 }
 
 // battle phase [[0x08A7D880]]: 0..3 map intro, fighter intros, banners, Ready; 4 combat; 5 KO, 6 victory poses, 7 end menu
