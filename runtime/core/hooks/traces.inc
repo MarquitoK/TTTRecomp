@@ -133,6 +133,7 @@ static std::string text_show(uint32_t s, uint64_t* hash, bool* glyph) {
 }
 static bool text_probe(uint32_t pc, Ctx& c) {
     int reg;
+    if (pc != 0x08AADCF8u) font_adv();
     switch (pc) {
         // story field update (overlay 13933); the address falls mid-function in 56_38
         case 0x08AADCF8u: {

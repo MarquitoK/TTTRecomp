@@ -23,8 +23,7 @@ static const ft::Font& font_atlas(uint32_t i) {
         ready = true;
         static const char* NM[FONT_N] = {"text_004", "text_005", "text_006"};
         for (int k = 0; k < FONT_N; k++) {
-            f[k] = ft::load(std::string("../../assets/fonts_hd/") + NM[k]);   // the user's own, not in git
-            if (!f[k].ok) f[k] = ft::load(std::string("../../games/ttt/fonts/") + NM[k]);
+            f[k] = ft::load(std::string("../../games/ttt/fonts/") + NM[k]);
             for (auto it = f[k].g.begin(); it != f[k].g.end();) {   // an edited font.fnt may point outside the image
                 const ft::Glyph& g = it->second;
                 bool in = g.x >= 0 && g.y >= 0 && g.w >= 0 && g.h >= 0 && g.x + g.w <= f[k].fw && g.y + g.h <= f[k].fh;
